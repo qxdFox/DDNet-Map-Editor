@@ -68,6 +68,46 @@ pub fn follow(session: &mut Session, layer: Id, index: u8, area: [i32; 4]) {
     }
 }
 
+/// Removes the simple game tiles that players could not see in the design, as none of the other
+/// layers that move together with the game has a tile there. Returns how many there were.
+pub fn clean_up(session: &mut Session) -> usize {
+    let map = session.map();
+    let Some(game) = map.physics_layer(TilesKind::Game) else {
+        return 0;
+    };
+    let others = map.layers().filter(|l| l.id != game.id);
+    let others: Vec<_> = others
+        .filter_map(|l| {
+            let tiles = l.tiles()?;
+            let offset = match tiles.kind.is_physics() {
+                true => [0, 0],
+                false => offset(map, l.id)?,
+            };
+            Some((tiles, offset))
+        })
+        .collect();
+    let Some(tiles) = game.tiles() else {
+        return 0;
+    };
+    let mut cells = vec![];
+    for (i, _) in (tiles.cells.iter().enumerate()).filter(|(_, c)| matches!(c.index, 1..=3)) {
+        let (x, y) = (i as u32 % tiles.width, i as u32 / tiles.width);
+        let is_visible = others.iter().any(|(tiles, offset)| {
+            let x = (x as i32).saturating_sub(offset[0]);
+            let y = (y as i32).saturating_sub(offset[1]);
+            tiles.get(x, y).is_some_and(|c| c.index != 0)
+        });
+        if !is_visible {
+            cells.push((x as u16, y as u16, Cell::default()));
+        }
+    }
+    let (layer, count) = (game.id, cells.len());
+    if count > 0 {
+        session.edit("Clean up game tiles", Op::SetCells { layer, cells });
+    }
+    count
+}
+
 fn source(session: &Session, layer: Id) -> Option<(Tiles, [i32; 2])> {
     let map = session.map();
     // Only the reference to the tiles is copied.
@@ -186,6 +226,23 @@ mod tests {
         s.edit("", Op::SetCells { layer, cells });
         follow(&mut s, layer, 1, [0, 0, 1, 1]);
         assert_eq!((at(&s, game, 0, 0), at(&s, game, 3, 3)), (0, 1));
+    }
+
+    #[test]
+    fn cleaning_up_keeps_tiles_with_a_design() {
+        let (mut s, layer, game) = session([4, 4], [-32, 0]);
+        construct(&mut s, layer, 1);
+        let tile = |index| Cell {
+            index,
+            ..Default::default()
+        };
+        // Freeze is also useful where it cannot be seen.
+        let cells = vec![(0, 0, tile(1)), (2, 0, tile(3)), (3, 0, tile(9))];
+        s.edit("", Op::SetCells { layer: game, cells });
+        assert_eq!(clean_up(&mut s), 2);
+        let row = [0, 1, 2, 3].map(|x| at(&s, game, x, 0));
+        assert_eq!((row, at(&s, game, 4, 3)), ([0, 1, 0, 9], 1));
+        assert_eq!(clean_up(&mut s), 0);
     }
 
     #[test]

@@ -32,9 +32,13 @@ Only Windows has been tested so far.
 | Shift + wheel | Change the number of tele, switch and tune tiles, or the angle of speedups |
 | Ctrl + A | Add everything of another map |
 | Ctrl + U | Allow tiles that DDNet does not use in the physics layers |
+| Alt (hold) | Move the brush in a straight line |
+| Ctrl + T | Show the values of new tele, switch, tune and speedup tiles |
+| Shift + Ctrl + I | Tile numbers in hexadecimal |
 | Ctrl + F | Give the tele, switch and tune tiles of the brush numbers that are not used yet |
 | Ctrl + Z, Ctrl + Y | Undo, redo |
 | Ctrl + S, Shift + Ctrl + S, Ctrl + O, Ctrl + N | Save, save as, open, new |
+| Shift + Ctrl + Alt + S | Save a copy, and keep working on the old file |
 | Ctrl + H, M, G, I, D | High detail, animation, grid, tile numbers, destructive brush |
 | Shift + G | Show or hide the physics layers |
 | Up, Down | Select another layer |

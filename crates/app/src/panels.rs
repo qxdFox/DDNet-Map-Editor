@@ -1,6 +1,6 @@
 //! Menu bar, toolbar, layer and image lists, status bar.
 
-use crate::app::{Editor, Mode, Panel};
+use crate::app::{Editor, Mode, Panel, SaveTo, TileInfo};
 use crate::assets;
 use crate::automap::Action as Automap;
 use crate::images::fits_tiles;
@@ -61,7 +61,7 @@ impl Editor {
         };
         let file = item(&mut bar, ui, "File");
         Popup::menu(&file).gap(-1.0).show(|ui| {
-            ui.set_width(130.0);
+            ui.set_width(160.0);
             let item = |ui: &mut Ui, text, keys| {
                 let button = eframe::egui::Button::new(text).shortcut_text(keys);
                 ui.add(button).clicked()
@@ -75,11 +75,13 @@ impl Editor {
             if item(ui, "Append", "Ctrl+A") {
                 self.choose_map_to_append();
             }
-            for (text, keys, choose) in
-                [("Save", "Ctrl+S", false), ("Save as", "Ctrl+Shift+S", true)]
-            {
+            for (text, keys, to) in [
+                ("Save", "Ctrl+S", SaveTo::SameFile),
+                ("Save as", "Ctrl+Shift+S", SaveTo::NewFile),
+                ("Save copy", "Ctrl+Shift+Alt+S", SaveTo::Copy),
+            ] {
                 if item(ui, text, keys) {
-                    self.save(choose);
+                    self.save(to);
                 }
             }
             if item(ui, "Close", "Ctrl+F4") {
@@ -106,6 +108,25 @@ impl Editor {
             checkbox(ui, &mut settings.dark_mode, "Dark mode");
             checkbox(ui, &mut settings.align_quads, "Align quads");
             checkbox(ui, &mut settings.show_quad_bounds, "Show quads bounds");
+            checkbox(ui, &mut settings.brush_colors, "Brush coloring");
+            checkbox(ui, &mut settings.select_layers, "Select layers by tile");
+            ui.horizontal(|ui| {
+                ui.label("Show info");
+                for (info, text, tooltip) in [
+                    (TileInfo::Off, "Off", "Do not show tile information."),
+                    (TileInfo::Decimal, "Dec", "[Ctrl+I] Show tile information."),
+                    (
+                        TileInfo::Hex,
+                        "Hex",
+                        "[Ctrl+Shift+I] Show tile information in hexadecimal.",
+                    ),
+                ] {
+                    let choice = ui.selectable_value(&mut self.tile_info, info, text);
+                    if choice.hovered() {
+                        set_tooltip(ui.ctx(), tooltip);
+                    }
+                }
+            });
             if settings != self.settings {
                 self.change_settings(settings);
             }
@@ -140,13 +161,12 @@ impl Editor {
         {
             self.quit();
         }
-        let tooltip = "Open the DDNet Wiki page about mapping in a web browser.";
+        let tooltip = "[F1] Open the DDNet Wiki page about mapping in a web browser.";
         if Button::new("?", Look::Normal, tooltip)
             .show(ui, help, "help")
             .clicked()
         {
-            let page = "https://wiki.ddnet.org/wiki/Mapping";
-            ui.ctx().open_url(eframe::egui::OpenUrl::new_tab(page));
+            self.show_help();
         }
 
         let [x, y] = mouse.unwrap_or_default().map(|v| v / 32.0);
@@ -165,6 +185,11 @@ impl Editor {
             FontId::proportional(10.0),
             Color32::WHITE,
         );
+    }
+
+    pub fn show_help(&self) {
+        let page = "https://wiki.ddnet.org/wiki/Mapping";
+        self.ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
     }
 
     fn show_tabs(&mut self, ui: &mut Ui, row: Rect) {
@@ -532,16 +557,20 @@ impl Editor {
             self.destructive ^= true;
         }
         bottom.cut_left(5.0);
+        let open_numbers = std::mem::take(&mut self.open_numbers);
         if let Some(
             kind @ (TilesKind::Tele | TilesKind::Switch | TilesKind::Speedup | TilesKind::Tune),
         ) = kind
         {
-            let tooltip = "Values of new tiles and of the brush.";
+            let tooltip = "[Ctrl+T] Values of new tiles and of the brush.";
             let response = Button::new(kind.name(), Look::Normal, tooltip).show(
                 ui,
                 bottom.cut_left(60.0),
                 "numbers",
             );
+            if open_numbers {
+                Popup::open_id(ui.ctx(), Popup::default_response_id(&response));
+            }
             popup(&response, false, 130.0, |ui| self.edit_numbers(ui, kind));
         }
     }
@@ -742,6 +771,18 @@ impl Editor {
                 self.doc.session.edit("Delete group", Op::RemoveGroup(id));
                 ui.close();
             }
+            if is_game {
+                let button = ui.button("Clean up game tiles");
+                if button.hovered() {
+                    let text = "Remove hookable, unhookable and death tiles without a tile in another layer.";
+                    set_tooltip(ui.ctx(), text);
+                }
+                if button.clicked() {
+                    let removed = session::game_tiles::clean_up(&mut self.doc.session);
+                    self.notify(format!("Removed {removed} game tiles"));
+                    ui.close();
+                }
+            }
         });
     }
 
@@ -924,6 +965,12 @@ impl Editor {
                 p.color = p.color.map(|c| c.clamp(0, 255));
                 ui.label("Color env.");
                 choose_envelope(ui, map, &mut p.color_env, 4);
+                ui.end_row();
+                ui.label("Color TO");
+                let offset = ui.add(DragValue::new(&mut p.color_env_offset).suffix(" ms"));
+                if offset.hovered() {
+                    set_tooltip(ui.ctx(), "How far the layer is ahead in the envelope.");
+                }
                 ui.end_row();
             }
         });

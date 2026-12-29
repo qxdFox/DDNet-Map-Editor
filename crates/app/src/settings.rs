@@ -9,6 +9,10 @@ pub struct Settings {
     pub dark_mode: bool,
     pub align_quads: bool,
     pub show_quad_bounds: bool,
+    /// Whether Ctrl+right click selects the layer of a tile
+    pub select_layers: bool,
+    /// Whether the brush has the color of the layer
+    pub brush_colors: bool,
 }
 
 impl Default for Settings {
@@ -17,16 +21,20 @@ impl Default for Settings {
             dark_mode: false,
             align_quads: true,
             show_quad_bounds: false,
+            select_layers: true,
+            brush_colors: true,
         }
     }
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, &mut bool); 3] {
+    fn entries(&mut self) -> [(&'static str, &mut bool); 5] {
         [
             ("dark_mode", &mut self.dark_mode),
             ("align_quads", &mut self.align_quads),
             ("show_quad_bounds", &mut self.show_quad_bounds),
+            ("select_layers", &mut self.select_layers),
+            ("brush_colors", &mut self.brush_colors),
         ]
     }
 

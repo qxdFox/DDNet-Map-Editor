@@ -1,14 +1,14 @@
 //! The map view: camera, painting, the tile picker and everything drawn on top of the map.
 
-use crate::app::Editor;
+use crate::app::{Editor, TileInfo};
 use crate::coop::peer_color;
 use crate::explanations::explain;
 use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, Renderer, Scene, peer_brush};
 use crate::widgets::{is_free, line_width, set_tooltip, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
-    Align2, Color32, FontId, Key, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2, vec2,
+    Align2, Color32, Context, FontId, Key, Painter, PointerButton, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use session::brush::{Brush, paint};
@@ -41,6 +41,8 @@ pub struct State {
     pub sources: crate::sources::State,
     pub quads: crate::quads::State,
     uploaded_brush: Vec<Brush>,
+    /// Where Alt was pressed, and the direction in which the brush moves since then
+    axis: Option<([f32; 2], Option<usize>)>,
     /// The brushes of others, by client number
     uploaded_peers: HashMap<u32, Tiles>,
     /// What the others are told about the mouse
@@ -212,12 +214,17 @@ impl Editor {
         };
         let active = if picking { picker } else { world };
         self.use_layer_tools(&response);
+        let mut at = [0.0; 2];
         let on_proof = !picking && self.use_proof(&response, &game);
         if on_proof {
             self.canvas.quads.hot = None;
             self.canvas.sources.stop_pointing();
         } else if let (true, Some(mouse)) = (on_tiles, mouse) {
-            self.use_tool(&response, active.world(mouse), picking);
+            at = active.world(mouse);
+            if !picking {
+                at = self.lock_axis(&ctx, at);
+            }
+            self.use_tool(&response, at, picking);
         } else if on_quads {
             self.use_quads(&response, &world, typing);
         } else if on_sources {
@@ -296,14 +303,7 @@ impl Editor {
                     self.draw_quad_tool(&mut renderer, &painter, &world, at, &mut show);
                 }
             } else if hovered && !on_sources {
-                self.draw_tool(
-                    &mut renderer,
-                    &painter,
-                    &active,
-                    active.world(mouse),
-                    picking,
-                    &mut show,
-                );
+                self.draw_tool(&mut renderer, &painter, &active, at, picking, &mut show);
             }
         }
         renderer.end_frame();
@@ -386,7 +386,7 @@ impl Editor {
             self.canvas.drag = Drag::None;
         }
         if command && is_free(response) {
-            if secondary {
+            if secondary && self.settings.select_layers {
                 self.select_layer_at(response);
             }
             if pressed {
@@ -571,7 +571,37 @@ impl Editor {
             renderer.upload_tiles(BRUSH, &palette.tiles);
             self.canvas.uploaded_brush = vec![palette];
         }
-        show(renderer.draw_tiles(BRUSH, kind, image, [1.0; 4], t.view, [0.0; 2], None));
+        let color = self.brush_color(self.selected_layer());
+        show(renderer.draw_tiles(BRUSH, kind, image, color, t.view, [0.0; 2], None));
+    }
+
+    /// The color of a layer, which is never transparent for the brush
+    fn brush_color(&self, layer: Option<&Layer>) -> [f32; 4] {
+        match layer.filter(|_| self.settings.brush_colors) {
+            Some(layer) => {
+                let [r, g, b, _] = layer.props.color.map(|c| c as f32 / 255.0);
+                [r, g, b, 1.0]
+            }
+            None => [1.0; 4],
+        }
+    }
+
+    /// While Alt is held, the brush only moves in the direction in which it was moved first.
+    fn lock_axis(&mut self, ctx: &Context, mouse: [f32; 2]) -> [f32; 2] {
+        if !ctx.input(|i| i.modifiers.alt) || self.brush.is_empty() {
+            self.canvas.axis = None;
+            return mouse;
+        }
+        let (start, axis) = self.canvas.axis.get_or_insert((mouse, None));
+        let moved = [0, 1].map(|i| (mouse[i] - start[i]).abs());
+        if axis.is_none() && moved.iter().any(|m| *m > TILE) {
+            *axis = Some((moved[1] > moved[0]) as usize);
+        }
+        match axis {
+            Some(0) => [mouse[0], start[1]],
+            Some(_) => [start[0], mouse[1]],
+            None => mouse,
+        }
     }
 
     /// The brush at the mouse, or the area that is being selected.
@@ -626,7 +656,8 @@ impl Editor {
             let (kind, image) = (tiles.kind, layer.and_then(|l| l.props.image));
             let id = render::brush(if several { i } else { 0 });
             let at = [x as f32, y as f32];
-            show(renderer.draw_tiles(id, kind, image, [1.0; 4], t.view, at, None));
+            let color = self.brush_color(layer);
+            show(renderer.draw_tiles(id, kind, image, color, t.view, at, None));
             let tiles = Tiles {
                 kind,
                 ..brush.tiles.clone()
@@ -680,10 +711,14 @@ impl Editor {
         if let Some(LayerContent::Tiles(tiles)) = self.selected_layer().map(|l| &l.content) {
             let size = [0, 0, tiles.width as i32, tiles.height as i32];
             outline(painter, world.tiles(size), Color32::WHITE);
-            if self.show_info {
+            if self.tile_info != TileInfo::Off {
                 each_visible(painter, world, tiles, [0, 0], |rect, cell| {
                     let font = FontId::proportional(rect.height() * 0.3);
-                    painter.text(rect.min, Align2::LEFT_TOP, cell.index, font, Color32::WHITE);
+                    let text = match self.tile_info {
+                        TileInfo::Hex => format!("{:02X}", cell.index),
+                        _ => cell.index.to_string(),
+                    };
+                    painter.text(rect.min, Align2::LEFT_TOP, text, font, Color32::WHITE);
                 });
             }
         }

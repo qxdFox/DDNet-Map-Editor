@@ -43,11 +43,29 @@ enum Action {
     Quit,
 }
 
+/// Where a map is saved
+#[derive(Clone, Copy, PartialEq)]
+pub enum SaveTo {
+    SameFile,
+    NewFile,
+    Copy,
+}
+
+/// How the numbers of tiles are shown
+#[derive(Clone, Copy, PartialEq)]
+pub enum TileInfo {
+    Off,
+    Decimal,
+    Hex,
+}
+
 /// A map and warnings about it
 type Loaded = Result<(Map, Vec<String>), String>;
 
 struct Saved {
     path: PathBuf,
+    /// The map still belongs to its old file.
+    is_copy: bool,
     revision: u64,
     document: u64,
     result: Result<(), String>,
@@ -97,7 +115,9 @@ pub struct Editor {
     pub toolbox_width: f32,
     pub panel_height: f32,
     pub show_grid: bool,
-    pub show_info: bool,
+    pub tile_info: TileInfo,
+    /// Opens the values of new tiles.
+    pub open_numbers: bool,
     pub show_interface: bool,
     pub settings: Settings,
     pub rule_files: crate::automap::RuleFiles,
@@ -216,7 +236,8 @@ impl Editor {
             toolbox_width: 100.0,
             panel_height: 250.0,
             show_grid: false,
-            show_info: false,
+            tile_info: TileInfo::Off,
+            open_numbers: false,
             show_interface: true,
             settings: Settings::load(assets::data_folder().as_deref()),
             rule_files: Default::default(),
@@ -339,12 +360,16 @@ impl Editor {
     }
 
     /// Saves the map that is shown. Returns whether this was started.
-    pub fn save(&mut self, choose_path: bool) -> bool {
-        let path = match (&self.doc.path, choose_path) {
-            (Some(path), false) => path.clone(),
+    pub fn save(&mut self, to: SaveTo) -> bool {
+        let path = match (&self.doc.path, to) {
+            (Some(path), SaveTo::SameFile) => path.clone(),
             _ => {
                 let name = format!("{}.map", self.doc.file_name());
-                match self.file_dialog().set_file_name(name).save_file() {
+                let path = match cfg!(feature = "script") {
+                    true => assets::choose_target("Maps", "map", &name),
+                    false => self.file_dialog().set_file_name(name).save_file(),
+                };
+                match path {
                     Some(path) => path,
                     None => return false,
                 }
@@ -359,6 +384,7 @@ impl Editor {
             let result = write_map(&map, &path);
             let _ = sender.send(Saved {
                 path,
+                is_copy: to == SaveTo::Copy,
                 revision,
                 document,
                 result,
@@ -381,7 +407,7 @@ impl Editor {
             };
             document.saving -= 1;
             let close = std::mem::take(&mut document.close_after_save);
-            if saved.result.is_ok() {
+            if saved.result.is_ok() && !saved.is_copy {
                 document.saved_revision = saved.revision;
                 document.path = Some(saved.path);
                 if close && !document.is_modified() {
@@ -530,7 +556,9 @@ impl Editor {
         self.confirm = None;
         match action {
             // Asking has selected the tab of this map.
-            Action::Close(_) if save => self.doc.close_after_save = self.save(false),
+            Action::Close(_) if save => {
+                self.doc.close_after_save = self.save(SaveTo::SameFile);
+            }
             Action::Close(id) if proceed => self.close_document(id),
             Action::Quit if proceed => self.quit_now(),
             _ => {}
@@ -600,6 +628,10 @@ impl Editor {
         let free_numbers = pressed(ctrl, Key::F);
         let append = pressed(ctrl, Key::A);
         let unused = pressed(ctrl, Key::U);
+        let save_copy = pressed(ctrl | shift | Modifiers::ALT, Key::S);
+        let hex = pressed(ctrl | shift, Key::I);
+        let numbers = pressed(ctrl, Key::T);
+        let help = pressed(none, Key::F1);
         let more_layers =
             pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
         let brush_keys = [Key::N, Key::M, Key::R, Key::T].map(|k| pressed(none, k));
@@ -622,14 +654,19 @@ impl Editor {
             match key {
                 0 => self.new_map(),
                 1 => self.choose_maps(),
-                2 => drop(self.save(false)),
-                3 => drop(self.save(true)),
+                2 => drop(self.save(SaveTo::SameFile)),
+                3 => drop(self.save(SaveTo::NewFile)),
                 4 => self.undo(),
                 5 => self.redo(),
                 6 => self.doc.show_detail ^= true,
                 7 => self.doc.animate ^= true,
                 8 => self.show_grid ^= true,
-                9 => self.show_info ^= true,
+                9 => {
+                    self.tile_info = match self.tile_info {
+                        TileInfo::Decimal => TileInfo::Off,
+                        _ => TileInfo::Decimal,
+                    }
+                }
                 10 => self.destructive ^= true,
                 11 => self.show_interface ^= true,
                 12 => self.doc.camera.refocus(self.doc.proof.focus()),
@@ -644,6 +681,21 @@ impl Editor {
         }
         if append {
             self.choose_map_to_append();
+        }
+        if save_copy {
+            self.save(SaveTo::Copy);
+        }
+        if hex {
+            self.tile_info = match self.tile_info {
+                TileInfo::Hex => TileInfo::Off,
+                _ => TileInfo::Hex,
+            };
+        }
+        if help {
+            self.show_help();
+        }
+        if numbers {
+            self.open_numbers = true;
         }
         if unused {
             self.toggle_unused();
