@@ -107,6 +107,7 @@ pub struct Editor {
     pub shift_by: i32,
     pub numbers: Numbers,
     pub destructive: bool,
+    pub text_mode: Option<crate::text_mode::TextMode>,
     pub canvas: canvas::State,
     pub picker_pinned: bool,
 
@@ -140,7 +141,7 @@ pub struct Editor {
     script: Option<crate::script::Script>,
 }
 
-fn load_texture(ctx: &Context, name: &str) -> TextureHandle {
+pub fn load_texture(ctx: &Context, name: &str) -> TextureHandle {
     let pixels = assets::editor_image(name);
     let size = [pixels.width as usize, pixels.height as usize];
     let options = TextureOptions {
@@ -229,6 +230,7 @@ impl Editor {
             shift_by: 1,
             numbers: Numbers::default(),
             destructive: true,
+            text_mode: None,
             canvas: Default::default(),
             picker_pinned: false,
             mode: Mode::Layers,
@@ -567,16 +569,18 @@ impl Editor {
 
     /// Whether nothing is being dragged that would become something else by undoing
     fn is_idle(&self) -> bool {
-        self.canvas.is_idle() && self.doc.envelopes.is_idle()
+        self.canvas.is_idle() && self.text_mode.is_none() && self.doc.envelopes.is_idle()
     }
 
     pub fn undo(&mut self) {
+        self.stop_text_mode();
         if self.is_idle() {
             self.doc.session.undo();
         }
     }
 
     pub fn redo(&mut self) {
+        self.stop_text_mode();
         if self.is_idle() {
             self.doc.session.redo();
         }
@@ -593,7 +597,7 @@ impl Editor {
         self.load_next
             .extend(dropped.into_iter().filter_map(|f| Some((f.path?, None))));
         let tab_key = self.tab_key.take();
-        if typing {
+        if typing || self.use_text_mode() {
             return;
         }
         let pressed = |modifiers: Modifiers, key: Key| {
@@ -695,7 +699,11 @@ impl Editor {
             self.show_help();
         }
         if numbers {
-            self.open_numbers = true;
+            let tiles = self.selected_layer().and_then(Layer::tiles);
+            match tiles.is_some_and(|t| t.kind.is_physics()) {
+                true => self.open_numbers = true,
+                false => self.start_text_mode(),
+            }
         }
         if unused {
             self.toggle_unused();

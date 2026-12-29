@@ -48,6 +48,9 @@ Only Windows has been tested so far.
 
 Right click groups and layers for their options. Right click an eye to show only that one.
 
+Ctrl + T on a tile layer with the image of a font starts text mode, where the keyboard writes with its tiles
+until Escape is pressed. A click moves the cursor, and Ctrl + V inserts copied text.
+
 On quads layers:
 
 | Input | Action |

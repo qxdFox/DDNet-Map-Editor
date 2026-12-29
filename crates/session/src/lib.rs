@@ -14,6 +14,7 @@ mod op;
 mod session;
 pub mod settings;
 pub mod tiles;
+pub mod typing;
 
 pub use op::Op;
 pub use session::{Change, Session};

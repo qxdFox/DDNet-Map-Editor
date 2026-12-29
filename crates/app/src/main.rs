@@ -31,6 +31,7 @@ mod settings;
 mod smooth;
 mod sounds;
 mod sources;
+mod text_mode;
 mod tools;
 mod widgets;
 

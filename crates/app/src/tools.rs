@@ -31,6 +31,8 @@ pub enum Dialog {
     ImportImage(Id, Vec<PathBuf>),
     /// A sound that is still used
     RemoveSound(Id),
+    /// Whether to start writing on a layer, and at which tile
+    TextMode(Id, [i32; 2]),
     ImportSound(Id, Vec<PathBuf>),
 }
 
@@ -370,6 +372,10 @@ impl Editor {
                     });
                     "Remove"
                 }
+                Dialog::TextMode(..) => {
+                    ui.label("Enable text mode? Pressing letters and numbers on your keyboard will place tiles.");
+                    "Enable"
+                }
                 Dialog::RemoveSound(_) => {
                     ui.label("This sound is still used by a layer. Remove it anyway?");
                     "Remove"
@@ -426,6 +432,7 @@ impl Editor {
             }
             Dialog::RemoveImages(images) if confirm => self.remove_images(&images),
             Dialog::RemoveSound(sound) if confirm => self.remove_sound(sound),
+            Dialog::TextMode(layer, at) if confirm => self.write_on(layer, at),
             Dialog::ImportSound(sound, mut files) if confirm => {
                 self.import_sound(sound, files.swap_remove(0));
             }

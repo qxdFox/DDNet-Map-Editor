@@ -37,6 +37,8 @@ pub struct Document {
     pub automap_references: HashMap<Id, usize>,
     /// Which game tiles were made of a layer, and whether they follow its changes
     pub game_tiles: HashMap<Id, (u8, bool)>,
+    /// Layers that were written on in text mode
+    pub text_layers: HashSet<Id>,
     pub show_detail: bool,
     pub animate: bool,
     pub millis: f64,
@@ -69,6 +71,7 @@ impl Document {
             collapsed: HashSet::new(),
             automap_references: HashMap::new(),
             game_tiles: HashMap::new(),
+            text_layers: HashSet::new(),
             show_detail: true,
             animate: false,
             millis: 0.0,
@@ -219,6 +222,7 @@ impl Editor {
 
     /// Shows a document and returns the one that was shown before.
     fn show_document(&mut self, new: Document) -> Document {
+        self.stop_text_mode();
         self.doc.session.end_group();
         self.doc.envelopes.stop();
         let mut old = std::mem::replace(&mut self.doc, new);

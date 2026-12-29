@@ -1156,6 +1156,8 @@ impl Editor {
             ui.ctx()
                 .request_repaint_after(shown.saturating_sub(time.elapsed()));
             message
+        } else if self.text_mode.is_some() {
+            "Type on your keyboard to insert letters and numbers. Press Escape to end text mode."
         } else if self.quads().is_some() {
             match self.quad_brush.is_empty() {
                 true if self.canvas.quads.has_selection() => {

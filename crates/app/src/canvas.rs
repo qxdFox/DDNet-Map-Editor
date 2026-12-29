@@ -90,12 +90,12 @@ impl Transform {
         Rect::from_min_max(self.screen([x, y]), self.screen([x + w, y + h]))
     }
 
-    fn tiles(&self, [x, y, w, h]: [i32; 4]) -> Rect {
+    pub fn tiles(&self, [x, y, w, h]: [i32; 4]) -> Rect {
         self.rect([x, y, w, h].map(|v| v as f32 * TILE))
     }
 }
 
-fn tile_at(world: [f32; 2]) -> [i32; 2] {
+pub fn tile_at(world: [f32; 2]) -> [i32; 2] {
     world.map(|v| (v / TILE).floor() as i32)
 }
 
@@ -153,7 +153,7 @@ impl Editor {
         let aspect = window.width() / window.height();
         let response = ui.interact(area, ui.id().with("canvas"), Sense::click_and_drag());
         let ctx = ui.ctx().clone();
-        let typing = ctx.wants_keyboard_input();
+        let typing = ctx.wants_keyboard_input() || self.text_mode.is_some();
         let (seconds, space) =
             ctx.input(|i| (i.stable_dt.min(0.1), i.key_down(Key::Space) && !typing));
 
@@ -216,7 +216,8 @@ impl Editor {
         self.use_layer_tools(&response);
         let mut at = [0.0; 2];
         let on_proof = !picking && self.use_proof(&response, &game);
-        if on_proof {
+        self.click_in_text(&response, mouse.map(|m| world.world(m)));
+        if self.text_mode.is_some() || on_proof {
             self.canvas.quads.hot = None;
             self.canvas.sources.stop_pointing();
         } else if let (true, Some(mouse)) = (on_tiles, mouse) {
@@ -231,7 +232,8 @@ impl Editor {
             self.use_sources(&response, &world, typing);
         }
 
-        let hovered = response.hovered() && !on_proof || !self.canvas.is_idle();
+        let writing = self.text_mode.is_some();
+        let hovered = response.hovered() && !on_proof && !writing || !self.canvas.is_idle();
         // Changes have to be uploaded after all edits of this frame were made.
         let changes = self.doc.session.take_changes();
         self.update_proof(&changes);
@@ -269,6 +271,7 @@ impl Editor {
                 window: pixels.into(),
             }));
             self.draw_overlays(&painter, &world, &game, &selected_group);
+            self.draw_text_cursor(&painter, &world);
             self.draw_quad_handles(&mut renderer, &painter, &world, &mut show);
             self.draw_sources(&painter, window);
             self.draw_source_tool(&painter, &world, mouse.filter(|_| hovered));
