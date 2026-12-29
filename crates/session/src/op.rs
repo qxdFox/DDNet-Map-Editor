@@ -55,6 +55,14 @@ pub enum Op {
         image: Box<Image>,
     },
     RemoveImage(Id),
+    /// Replaces the image with the same id.
+    SetImage(Box<Image>),
+    /// Changes an image without sending its pixels.
+    SetImageProps {
+        image: Id,
+        name: String,
+        external: bool,
+    },
     /// Replaces quads by those with the same id. Quads that are gone are skipped.
     SetQuads {
         layer: Id,
@@ -131,6 +139,12 @@ fn valid_envelope(envelope: &Envelope) -> bool {
 /// Texts end with a zero in the file.
 fn valid_text(text: &[u8]) -> bool {
     text.len() <= MAX_TEXT && !text.contains(&0)
+}
+
+fn valid_image(image: &Image) -> bool {
+    let size = image.width as u64 * image.height as u64 * 4;
+    let pixels = image.pixels.as_ref();
+    pixels.is_none_or(|p| p.len() as u64 == size) && valid_text(image.name.as_bytes())
 }
 
 fn quads_mut(map: &mut Map, layer: Id) -> Option<&mut Vec<Quad>> {
@@ -359,14 +373,36 @@ impl Op {
                 })
             }
             Op::InsertImage { index, image } => {
-                let size = image.width as u64 * image.height as u64 * 4;
-                let valid = image.pixels.as_ref().is_none_or(|p| p.len() as u64 == size);
-                if !valid || map.images.len() >= MAX_IMAGES || id_taken(map, image.id) {
+                if !valid_image(image) || map.images.len() >= MAX_IMAGES || id_taken(map, image.id)
+                {
                     return None;
                 }
                 map.images
                     .insert((*index as usize).min(map.images.len()), (**image).clone());
                 Some(Op::RemoveImage(image.id))
+            }
+            Op::SetImage(image) => {
+                let current = map.images.iter_mut().find(|i| i.id == image.id)?;
+                if !valid_image(image) {
+                    return None;
+                }
+                let old = std::mem::replace(current, (**image).clone());
+                Some(Op::SetImage(Box::new(old)))
+            }
+            Op::SetImageProps {
+                image: id,
+                name,
+                external,
+            } => {
+                let image = map.images.iter_mut().find(|i| i.id == *id)?;
+                if !valid_text(name.as_bytes()) {
+                    return None;
+                }
+                Some(Op::SetImageProps {
+                    image: *id,
+                    name: std::mem::replace(&mut image.name, name.clone()),
+                    external: std::mem::replace(&mut image.external, *external),
+                })
             }
             Op::RemoveImage(id) => {
                 let index = map.images.iter().position(|i| i.id == *id)?;
@@ -564,6 +600,19 @@ impl Op {
             (Op::SetEnvelope(envelope), _) => {
                 (map.envelope(envelope.id)? == &**envelope).then(|| inverse.clone())
             }
+            (Op::SetImage(image), _) => map.images.contains(image).then(|| inverse.clone()),
+            (
+                Op::SetImageProps {
+                    image,
+                    name,
+                    external,
+                },
+                _,
+            ) => {
+                let same = |i: &Image| i.name == *name && i.external == *external;
+                let current = map.images.iter().find(|i| i.id == *image)?;
+                same(current).then(|| inverse.clone())
+            }
             (Op::SetInfo(info), _) => (map.info == **info).then(|| inverse.clone()),
             (Op::SetSetting(setting), _) => map.settings.contains(setting).then(|| inverse.clone()),
             _ => Some(inverse.clone()),
@@ -576,6 +625,7 @@ impl Op {
             (Op::SetLayerProps { layer: a, .. }, Op::SetLayerProps { layer: b, .. }) => a == b,
             (Op::SetGroupProps { group: a, .. }, Op::SetGroupProps { group: b, .. }) => a == b,
             (Op::SetEnvelope(a), Op::SetEnvelope(b)) => a.id == b.id,
+            (Op::SetImageProps { image: a, .. }, Op::SetImageProps { image: b, .. }) => a == b,
             (
                 Op::SetQuads { layer: a, quads },
                 Op::SetQuads {

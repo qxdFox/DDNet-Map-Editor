@@ -125,6 +125,37 @@ fn random_envelope_edit(session: &mut Session, random: &mut Random) {
     session.edit("envelope", op);
 }
 
+fn random_image_edit(session: &mut Session, random: &mut Random) {
+    let index = random.below(4) as u32;
+    let some = session.map().images.get(index as usize).map(|i| i.id);
+    let name = random.below(9).to_string();
+    let size = 1 + random.below(3) as u32;
+    let image = |id, name| {
+        Box::new(Image {
+            id,
+            name,
+            width: size,
+            height: 1,
+            external: false,
+            pixels: Some(vec![size as u8; size as usize * 4].into()),
+        })
+    };
+    let op = match (random.below(5), some) {
+        (0 | 1, _) | (_, None) => {
+            let image = image(session.new_id(), name);
+            Op::InsertImage { index, image }
+        }
+        (2, Some(id)) => Op::RemoveImage(id),
+        (3, Some(id)) => Op::SetImage(image(id, name)),
+        (_, Some(image)) => Op::SetImageProps {
+            image,
+            name,
+            external: random.below(2) == 0,
+        },
+    };
+    session.edit("image", op);
+}
+
 fn random_setting_edit(session: &mut Session, random: &mut Random) {
     let index = random.below(5) as u32;
     let some = session.map().settings.get(index as usize).map(|s| s.id);
@@ -155,8 +186,9 @@ fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
     let layer = layers[random.below(layers.len() as u64) as usize];
     let group = groups[random.below(groups.len() as u64) as usize];
     let index = random.below(4) as u32;
-    match random.below(28) {
+    match random.below(30) {
         26 | 27 => random_setting_edit(session, random),
+        28 | 29 => random_image_edit(session, random),
         0 => {
             let kind =
                 [TilesKind::Front, TilesKind::Tele, TilesKind::Switch][random.below(3) as usize];

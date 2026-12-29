@@ -7,11 +7,10 @@ edited yet.
 
 In the suggested order:
 
-1. Removing, replacing and embedding images
-2. Sounds: list, sources and playback
-3. Moving layers to other groups by dragging, selecting several layers
-4. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-5. Appending maps, tile explanations, other entity tilesets
+1. Sounds: list, sources and playback
+2. Moving layers to other groups by dragging, selecting several layers
+3. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
+4. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

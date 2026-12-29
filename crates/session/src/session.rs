@@ -249,6 +249,7 @@ impl Session {
             | Op::InsertEnvelope { .. }
             | Op::RemoveEnvelope(_)
             | Op::MoveEnvelope { .. }
+            | Op::SetImageProps { .. }
             | Op::SetInfo(_)
             | Op::InsertSetting { .. }
             | Op::RemoveSetting(_)
@@ -303,6 +304,11 @@ impl Session {
             self.undo.iter().map(|t| t.label.as_str()),
             self.redo.iter().rev().map(|t| t.label.as_str()),
         )
+    }
+
+    /// Whether a group was begun and not ended
+    pub fn is_editing(&self) -> bool {
+        self.group_open
     }
 
     pub fn is_online(&self) -> bool {

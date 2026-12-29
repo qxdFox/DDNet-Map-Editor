@@ -4,14 +4,15 @@ use crate::app::{Editor, Mode, Panel};
 use crate::assets;
 use crate::automap::Action as Automap;
 use crate::coop::peer_color;
+use crate::images::fits_tiles;
 use crate::proof::Mode as Proof;
 use crate::quads::choose_envelope;
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    Align2, Color32, ColorImage, DragValue, FontId, Grid, Popup, PopupCloseBehavior, Rect,
-    Response, ScrollArea, TextEdit, TextureHandle, Ui, UiBuilder, vec2,
+    Align2, Color32, DragValue, FontId, Grid, Popup, PopupCloseBehavior, Rect, Response,
+    ScrollArea, TextEdit, Ui, UiBuilder, vec2,
 };
 use session::Op;
 use session::brush::add_physics_layer;
@@ -20,7 +21,7 @@ use std::time::Duration;
 const ROW: f32 = 12.0;
 
 /// A popup that stays open while its values are being edited.
-fn popup(response: &Response, context: bool, width: f32, content: impl FnOnce(&mut Ui)) {
+pub fn popup(response: &Response, context: bool, width: f32, content: impl FnOnce(&mut Ui)) {
     let popup = if context {
         Popup::context_menu(response)
     } else {
@@ -940,6 +941,14 @@ impl Editor {
                 });
         }
         let mut automap = Automap::None;
+        if is_design && p.image != old.image {
+            let mut images = self.doc.session.map().images.iter();
+            let image = images.find(|i| Some(i.id) == p.image);
+            if image.is_some_and(|i| !fits_tiles(i)) {
+                p.image = old.image;
+                self.notify_unsuitable();
+            }
+        }
         if let (true, Some(image)) = (is_design, p.image) {
             if p.image != old.image {
                 // The rules of another image have nothing in common with these.
@@ -1032,48 +1041,6 @@ impl Editor {
         });
     }
 
-    fn show_images(&mut self, ui: &mut Ui) {
-        let map = self.doc.session.map();
-        let used = |id| map.layers().any(|l| l.props.image == Some(id));
-        let images: Vec<_> = map
-            .images
-            .iter()
-            .map(|i| (i.id, i.name.clone(), i.external, used(i.id)))
-            .collect();
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let width = ui.available_width();
-        for external in [false, true] {
-            ui.vertical_centered(|ui| ui.label(if external { "External" } else { "Embedded" }));
-            for (id, name, _, used) in images.iter().filter(|i| i.2 == external) {
-                let rect = ui.allocate_space(vec2(width, ROW)).1;
-                let look = match (self.doc.selected_image == Some(*id), used) {
-                    (true, _) => Look::Selected,
-                    (false, true) => Look::Normal,
-                    (false, false) => Look::Dim,
-                };
-                let tooltip = if *used {
-                    "Select image."
-                } else {
-                    "Select image. No layer uses it."
-                };
-                let button = Button::new(name, look, tooltip).margin(5.0);
-                let response = button.show(ui, rect, ("image", id));
-                if response.clicked() {
-                    self.doc.selected_image = Some(*id);
-                }
-                response.on_hover_ui(|ui| self.preview_image(ui, *id));
-            }
-            ui.add_space(4.0);
-        }
-        let rect = ui.allocate_space(vec2(width, ROW)).1;
-        if Button::new("Add image", Look::Normal, "Load a PNG image into the map.")
-            .show(ui, rect, "add")
-            .clicked()
-        {
-            self.add_image();
-        }
-    }
-
     fn show_sounds(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         let width = ui.available_width();
@@ -1084,66 +1051,6 @@ impl Editor {
             Button::new(&sound.name, Look::Normal, tooltip)
                 .margin(5.0)
                 .show(ui, rect, ("sound", index));
-        }
-    }
-
-    fn preview_image(&self, ui: &mut Ui, id: Id) {
-        let Some(image) = self.doc.session.map().images.iter().find(|i| i.id == id) else {
-            return;
-        };
-        ui.label(format!("{}x{}", image.width, image.height));
-        let Some(pixels) = &image.pixels else {
-            ui.label("The image file was not found.");
-            return;
-        };
-        let key = ui.id().with(("preview", id, pixels.as_ptr()));
-        let cached = ui.data(|d| d.get_temp::<TextureHandle>(key));
-        let texture = cached.unwrap_or_else(|| {
-            let size = [image.width as usize, image.height as usize];
-            let texture = ui.ctx().load_texture(
-                "preview",
-                ColorImage::from_rgba_unmultiplied(size, pixels),
-                Default::default(),
-            );
-            ui.data_mut(|d| d.insert_temp(key, texture.clone()));
-            texture
-        });
-        ui.add(eframe::egui::Image::new(&texture).max_size(vec2(256.0, 256.0)));
-    }
-
-    fn add_image(&mut self) {
-        let Some(path) = assets::choose_file("PNG images", &["png"], "mapres") else {
-            return;
-        };
-        match assets::load_image(&path, self.doc.session.new_id()) {
-            Ok(image)
-                if self
-                    .doc
-                    .session
-                    .map()
-                    .images
-                    .iter()
-                    .any(|i| i.name == image.name) =>
-            {
-                self.notify(format!(
-                    "The map already has an image called '{}'",
-                    image.name
-                ));
-            }
-            Ok(image) => {
-                let index = self.doc.session.map().images.len() as u32;
-                self.doc.selected_image = Some(image.id);
-                if !self.doc.session.edit(
-                    "Add image",
-                    Op::InsertImage {
-                        index,
-                        image: Box::new(image),
-                    },
-                ) {
-                    self.notify(format!("A map can have at most {MAX_IMAGES} images"));
-                }
-            }
-            Err(e) => self.notify(format!("Could not load the image: {e}")),
         }
     }
 

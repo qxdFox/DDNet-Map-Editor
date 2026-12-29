@@ -8,6 +8,7 @@ use ddmap::*;
 use eframe::egui::{DragValue, Grid, Key, Modal, TextEdit, Ui};
 use session::Op;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// From how many quads or tiles on it asks whether that is really wanted
@@ -24,6 +25,10 @@ pub enum Dialog {
     TileArt(TileArt, String),
     RemoveEnvelopes(Vec<Id>),
     Details([String; 4]),
+    /// Images, of which one may still be used
+    RemoveImages(Vec<Id>),
+    /// Which of these files to load for an image
+    ImportImage(Id, Vec<PathBuf>),
 }
 
 /// The texts of the map details, with the bytes that DDNet has room for
@@ -92,7 +97,8 @@ fn short(name: &str) -> String {
     cut(name, 11)
 }
 
-fn cut(text: &str, bytes: usize) -> String {
+/// The part of a text that has at most this many bytes
+pub fn cut(text: &str, bytes: usize) -> String {
     let fits = text
         .char_indices()
         .take_while(|(i, c)| i + c.len_utf8() <= bytes);
@@ -120,6 +126,13 @@ impl Editor {
             match unused.is_empty() {
                 true => self.notify("All envelopes are used.".into()),
                 false => self.dialog = Some(Dialog::RemoveEnvelopes(unused)),
+            }
+        }
+        if ui.button("Remove unused images").clicked() {
+            let unused = self.unused_images();
+            match unused.is_empty() {
+                true => self.notify("All images are used.".into()),
+                false => self.dialog = Some(Dialog::RemoveImages(unused)),
             }
         }
         ui.separator();
@@ -294,7 +307,7 @@ impl Editor {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
-        let (mut confirm, mut cancel) = (false, false);
+        let (mut confirm, mut cancel, mut import) = (false, false, false);
         Modal::new("tool".into()).show(&self.ctx, |ui| {
             let action = match &mut dialog {
                 Dialog::Goto(position) => {
@@ -344,6 +357,30 @@ impl Editor {
                     ui.label(format!("Remove {count} unused envelopes from this map?"));
                     "Remove"
                 }
+                Dialog::RemoveImages(images) => {
+                    let count = images.len();
+                    ui.label(match images[..] {
+                        [image] if self.is_image_used(image) => {
+                            "This image is still used by a layer. Remove it anyway?".into()
+                        }
+                        _ => format!("Remove {count} unused images from this map?"),
+                    });
+                    "Remove"
+                }
+                Dialog::ImportImage(_, files) => {
+                    ui.label("Select the wanted image:");
+                    let mut chosen = None;
+                    for (i, file) in files.iter().enumerate() {
+                        if ui.button(file.display().to_string()).clicked() {
+                            chosen = Some(i);
+                        }
+                    }
+                    if let Some(chosen) = chosen {
+                        files.swap(0, chosen);
+                        import = true;
+                    }
+                    ""
+                }
                 Dialog::Details(texts) => {
                     ui.label("Map details");
                     Grid::new("details").num_columns(2).show(ui, |ui| {
@@ -358,7 +395,9 @@ impl Editor {
                 }
             };
             ui.horizontal(|ui| {
-                confirm = ui.button(action).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                confirm = import
+                    || !action.is_empty()
+                        && (ui.button(action).clicked() || ui.input(|i| i.key_pressed(Key::Enter)));
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
@@ -377,6 +416,10 @@ impl Editor {
                     self.doc.session.edit("Delete envelope", op);
                 }
                 self.doc.session.end_group();
+            }
+            Dialog::RemoveImages(images) if confirm => self.remove_images(&images),
+            Dialog::ImportImage(image, mut files) if confirm => {
+                self.import_image(image, files.swap_remove(0));
             }
             Dialog::Details(texts) if confirm => self.change_details(texts),
             dialog => self.dialog = Some(dialog),

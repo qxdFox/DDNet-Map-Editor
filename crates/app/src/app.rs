@@ -596,7 +596,9 @@ impl Editor {
                 }
             }
         }
-        if layer_step != 0 {
+        if layer_step != 0 && self.mode == Mode::Images {
+            self.step_image(layer_step);
+        } else if layer_step != 0 {
             let layers: Vec<Id> = self.doc.session.map().layers().map(|l| l.id).collect();
             let current = layers
                 .iter()
@@ -768,7 +770,13 @@ impl eframe::App for Editor {
                         (self.panel != Panel::None).then(|| area.cut_bottom(self.panel_height));
                     bars = Some((menu, toolbar, toolbox, status, panel));
                 }
-                let mouse = self.show_canvas(ui, area);
+                let shows_image = self.show_interface
+                    && self.mode == Mode::Images
+                    && self.show_selected_image(ui, area);
+                let mouse = match shows_image {
+                    true => self.hide_canvas(),
+                    false => self.show_canvas(ui, area),
+                };
                 // Maps can show thousands of numbers, which have a cheaper shadow.
                 let layer = ui.layer_id();
                 background = (layer, ctx.graphics_mut(|g| g.entry(layer).next_idx().0));

@@ -1,6 +1,6 @@
 //! Files that are part of the program, and finding images on the disk.
 
-use ddmap::{Image, Map};
+use ddmap::Map;
 use include_dir::{Dir, include_dir};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -132,23 +132,47 @@ fn external_image(name: &str) -> Option<Pixels> {
     decode_png(&std::fs::read(ddnet_folder()?.join("mapres").join(file)).ok()?).ok()
 }
 
-pub fn load_image(path: &Path, id: ddmap::Id) -> Result<Image, String> {
-    let pixels = decode_png(&std::fs::read(path).map_err(|e| e.to_string())?)?;
-    let name = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    // Images that every client has do not need to be stored in the map.
-    let external = MAPRES.get_file(format!("{name}.png")).is_some();
-    Ok(Image {
-        id,
-        name,
-        width: pixels.width,
-        height: pixels.height,
-        external,
-        pixels: Some(Arc::new(pixels.data)),
-    })
+pub fn load_pixels(path: &Path) -> Result<Pixels, String> {
+    decode_png(&std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+/// Every file with this name in DDNet's folder for images and sounds
+pub fn find_mapres(file: &str) -> Vec<PathBuf> {
+    let mut found = vec![];
+    if let Some(folder) = ddnet_folder().filter(|_| is_file_name(file)) {
+        find_files(&folder.join("mapres"), file, 8, &mut found);
+    }
+    found
+}
+
+fn find_files(folder: &Path, file: &str, depth: u32, found: &mut Vec<PathBuf>) {
+    let path = folder.join(file);
+    if path.is_file() {
+        found.push(path);
+    }
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    // Links are not followed, as they can lead back.
+    let folders = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+    for entry in folders.filter(|_| depth > 0) {
+        find_files(&entry.path(), file, depth - 1, found);
+    }
+}
+
+/// Asks where to save a file.
+pub fn choose_target(kind: &str, extension: &str, name: &str) -> Option<PathBuf> {
+    if cfg!(feature = "script") {
+        return std::env::var_os("DDMAP_TARGET").map(PathBuf::from);
+    }
+    let dialog = rfd::FileDialog::new().add_filter(kind, &[extension]);
+    in_ddnet(dialog, "mapres").set_file_name(name).save_file()
+}
+
+fn in_ddnet(dialog: rfd::FileDialog, folder: &str) -> rfd::FileDialog {
+    let folder = ddnet_folder().map(|f| f.join(folder));
+    match folder.filter(|f| f.is_dir()) {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
 }
 
 /// Asks for a file, starting in a folder of DDNet.
@@ -157,12 +181,8 @@ pub fn choose_file(kind: &str, extensions: &[&str], folder: &str) -> Option<Path
     if cfg!(feature = "script") {
         return std::env::var_os("DDMAP_FILE").map(PathBuf::from);
     }
-    let mut dialog = rfd::FileDialog::new().add_filter(kind, extensions);
-    let folder = ddnet_folder().map(|f| f.join(folder));
-    if let Some(folder) = folder.filter(|f| f.is_dir()) {
-        dialog = dialog.set_directory(folder);
-    }
-    dialog.pick_file()
+    let dialog = rfd::FileDialog::new().add_filter(kind, extensions);
+    in_ddnet(dialog, folder).pick_file()
 }
 
 /// Where the editor keeps its own files, such as autosaves.

@@ -77,6 +77,9 @@ own folder are used as well, and changes to them are noticed while the editor is
 Alt+Enter changes the selected one, and Alt+Up and Alt+Down move it. Author, version, credits and
 license are under **File > Map details**.
 
+The options of an image open with a right click in the list of images: embedding, importing again,
+replacing, removing and exporting it. Unused images are blue, and red ones should be embedded.
+
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 

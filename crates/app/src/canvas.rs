@@ -136,6 +136,12 @@ fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
 
 impl Editor {
     /// Shows the map and handles the mouse on it. Returns the mouse's position in the world.
+    /// Something else is shown in the place of the map.
+    pub fn hide_canvas(&mut self) -> Option<[f32; 2]> {
+        self.canvas.cursor = None;
+        None
+    }
+
     pub fn show_canvas(&mut self, ui: &mut Ui, area: Rect) -> Option<[f32; 2]> {
         let window = ui.ctx().screen_rect();
         let aspect = window.width() / window.height();

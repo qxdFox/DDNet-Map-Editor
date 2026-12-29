@@ -189,7 +189,7 @@ fn color_of(values: [f32; 4]) -> Color32 {
 }
 
 /// Two shades of squares, as a background
-fn checker(painter: &Painter, area: Rect, size: f32, shades: [u8; 2]) {
+pub fn checker(painter: &Painter, area: Rect, size: f32, shades: [u8; 2]) {
     let mut mesh = Mesh::default();
     mesh.add_colored_rect(area, Color32::from_gray(shades[0]));
     let columns = (area.width() / size).ceil() as i32;
