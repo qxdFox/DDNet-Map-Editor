@@ -17,6 +17,15 @@ use session::Op;
 use session::brush::add_physics_layer;
 use std::time::Duration;
 
+/// The layers that a game group can have besides the game layer
+pub const ADDABLE: [TilesKind; 5] = [
+    TilesKind::Front,
+    TilesKind::Tele,
+    TilesKind::Speedup,
+    TilesKind::Switch,
+    TilesKind::Tune,
+];
+
 /// A popup that stays open while its values are being edited.
 pub fn popup(response: &Response, context: bool, width: f32, content: impl FnOnce(&mut Ui)) {
     let popup = if context {
@@ -532,7 +541,7 @@ impl Editor {
             Some(_) => selected(self.picker_pinned),
             None => Look::Disabled,
         };
-        let tooltip = "[Space] Show the tiles to pick a brush from.";
+        let tooltip = "[Ctrl+Space, Hold Space] Show the tiles to pick a brush from.";
         if button(&mut bottom, 25.0, icon::BRUSH, look, All, tooltip) {
             self.picker_pinned ^= true;
         }
@@ -663,16 +672,10 @@ impl Editor {
         };
         let last = map.groups.len() - 1;
         let is_game = map.game_group().is_some_and(|g| g.id == id);
-        let missing: Vec<TilesKind> = [
-            TilesKind::Front,
-            TilesKind::Tele,
-            TilesKind::Speedup,
-            TilesKind::Switch,
-            TilesKind::Tune,
-        ]
-        .into_iter()
-        .filter(|k| is_game && map.physics_layer(*k).is_none())
-        .collect();
+        let missing: Vec<TilesKind> = ADDABLE
+            .into_iter()
+            .filter(|k| is_game && map.physics_layer(*k).is_none())
+            .collect();
         let old = &map.groups[index].props;
         let mut p = old.clone();
         Grid::new("group").num_columns(2).show(ui, |ui| {
@@ -699,48 +702,17 @@ impl Editor {
             );
         }
         ui.separator();
-        let mut added = None;
-        if ui.button("Add tile layer").clicked() {
-            let map = self.doc.session.map();
-            let game = map.physics_layer(TilesKind::Game).and_then(Layer::tiles);
-            let (width, height) = game.map_or((50, 50), |t| (t.width, t.height));
-            let tiles = Tiles::new(TilesKind::Tiles, width, height);
-            added = Some(("Add tile layer", LayerContent::Tiles(tiles)));
-        }
-        if ui.button("Add quads layer").clicked() {
-            added = Some(("Add quads layer", LayerContent::Quads(vec![])));
-        }
-        if ui.button("Add sound layer").clicked() {
-            let sources = LayerContent::Sounds {
-                sound: None,
-                sources: vec![],
-            };
-            added = Some(("Add sound layer", sources));
-        }
-        if let Some((label, content)) = added {
-            let layer = Layer {
-                id: self.doc.session.new_id(),
-                props: LayerProps::default(),
-                content,
-            };
-            self.doc.selected = Some(layer.id);
-            let index = self.doc.session.map().groups[index].layers.len() as u32;
-            self.doc.session.edit(
-                label,
-                Op::InsertLayer {
-                    group: id,
-                    index,
-                    layer: Box::new(layer),
-                },
-            );
+        for name in ["tile", "quads", "sound"] {
+            if ui.button(format!("Add {name} layer")).clicked() {
+                self.add_design_layer(id, name);
+            }
         }
         for kind in missing {
             if ui
                 .button(format!("Add {} layer", kind.name().to_lowercase()))
                 .clicked()
             {
-                self.doc.selected =
-                    add_physics_layer(&mut self.doc.session, kind).or(self.doc.selected);
+                self.add_physics_layer(kind);
             }
         }
         ui.separator();
@@ -778,8 +750,7 @@ impl Editor {
                     set_tooltip(ui.ctx(), text);
                 }
                 if button.clicked() {
-                    let removed = session::game_tiles::clean_up(&mut self.doc.session);
-                    self.notify(format!("Removed {removed} game tiles"));
+                    self.clean_up_game_tiles();
                     ui.close();
                 }
             }
@@ -864,8 +835,60 @@ impl Editor {
     }
 
     /// Makes game tiles out of those of a layer.
+    /// Adds a tile, quads or sound layer at the end of a group.
+    pub fn add_design_layer(&mut self, group: Id, name: &str) {
+        let map = self.doc.session.map();
+        let Some(index) = map.groups.iter().position(|g| g.id == group) else {
+            return;
+        };
+        let index = map.groups[index].layers.len() as u32;
+        let content = match name {
+            "quads" => LayerContent::Quads(vec![]),
+            "sound" => LayerContent::Sounds {
+                sound: None,
+                sources: vec![],
+            },
+            _ => {
+                let game = map.physics_layer(TilesKind::Game).and_then(Layer::tiles);
+                let (width, height) = game.map_or((50, 50), |t| (t.width, t.height));
+                LayerContent::Tiles(Tiles::new(TilesKind::Tiles, width, height))
+            }
+        };
+        let id = self.doc.session.new_id();
+        let layer = Box::new(Layer {
+            id,
+            props: LayerProps::default(),
+            content,
+        });
+        let op = Op::InsertLayer {
+            group,
+            index,
+            layer,
+        };
+        if self.doc.session.edit(&format!("Add {name} layer"), op) {
+            self.doc.selected = Some(id);
+        }
+    }
+
+    pub fn add_physics_layer(&mut self, kind: TilesKind) {
+        if let Some(id) = add_physics_layer(&mut self.doc.session, kind) {
+            self.doc.selected = Some(id);
+        }
+    }
+
+    pub fn clean_up_game_tiles(&mut self) {
+        let removed = session::game_tiles::clean_up(&mut self.doc.session);
+        self.notify(format!("Removed {removed} game tiles"));
+    }
+
+    pub fn construct_game_tiles(&mut self, layer: Id, index: u8) {
+        session::game_tiles::construct(&mut self.doc.session, layer, index);
+        let live = self.doc.game_tiles.get(&layer).is_some_and(|c| c.1);
+        self.doc.game_tiles.insert(layer, (index, live));
+    }
+
     fn game_tile_options(&mut self, ui: &mut Ui, id: Id) {
-        use session::game_tiles::{CHOICES, construct};
+        use session::game_tiles::CHOICES;
         ui.separator();
         let current = self.doc.game_tiles.get(&id).copied();
         let made = CHOICES.iter().find(|c| Some(c.1) == current.map(|c| c.0));
@@ -885,11 +908,10 @@ impl Editor {
         if response.hovered() {
             set_tooltip(ui.ctx(), "Construct game tiles from this layer.");
         }
-        let mut live = current.is_some_and(|c| c.1);
         if let Some(index) = chosen {
-            construct(&mut self.doc.session, id, index);
-            self.doc.game_tiles.insert(id, (index, live));
+            self.construct_game_tiles(id, index);
         }
+        let mut live = current.is_some_and(|c| c.1);
         if let Some((index, _)) = current {
             let response = checkbox(ui, &mut live, "Live game tiles");
             if response.hovered() {
@@ -1109,10 +1131,22 @@ impl Editor {
             }
             let is_game = tiles.is_some_and(|(kind, _)| kind == TilesKind::Game);
             if !is_game && ui.button("Delete layer").clicked() {
-                self.doc.session.edit("Delete layer", Op::RemoveLayer(id));
+                self.delete_layer(id);
                 ui.close();
             }
         });
+    }
+
+    pub fn delete_layer(&mut self, id: Id) {
+        self.doc.session.edit("Delete layer", Op::RemoveLayer(id));
+    }
+
+    pub fn toggle_panel(&mut self, panel: Panel) {
+        self.panel = match self.panel == panel {
+            true => Panel::None,
+            false => panel,
+        };
+        self.doc.server_settings.focus();
     }
 
     pub fn show_status(&mut self, ui: &mut Ui, bar: Rect) {
@@ -1133,12 +1167,7 @@ impl Editor {
                 .show(ui, bar.cut_right(80.0), text)
                 .clicked()
             {
-                self.panel = if self.panel == panel {
-                    Panel::None
-                } else {
-                    panel
-                };
-                self.doc.server_settings.focus();
+                self.toggle_panel(panel);
             }
             bar.cut_right(5.0);
         }

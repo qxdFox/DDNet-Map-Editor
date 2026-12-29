@@ -20,6 +20,7 @@ mod layer_list;
 mod numbers;
 mod pace;
 mod panels;
+mod prompt;
 mod proof;
 mod quad_tools;
 mod quads;

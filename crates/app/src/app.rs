@@ -131,6 +131,9 @@ pub struct Editor {
     pub coop_form: coop::Form,
     confirm: Option<Action>,
     pub dialog: Option<crate::tools::Dialog>,
+    pub prompt: Option<crate::prompt::Prompt>,
+    /// What the prompt did last
+    pub last_action: String,
     /// The tab key was pressed, with these modifiers.
     tab_key: Option<Modifiers>,
     may_quit: bool,
@@ -249,6 +252,8 @@ impl Editor {
             coop_form: Default::default(),
             confirm: None,
             dialog: None,
+            prompt: None,
+            last_action: String::new(),
             tab_key: None,
             may_quit: false,
             message: None,
@@ -591,7 +596,7 @@ impl Editor {
     }
 
     fn shortcuts(&mut self) {
-        let asking = self.confirm.is_some() || self.dialog.is_some();
+        let asking = self.confirm.is_some() || self.dialog.is_some() || self.prompt.is_some();
         let typing = self.ctx.wants_keyboard_input() || asking || self.is_loading();
         let dropped = self.ctx.input(|i| i.raw.dropped_files.clone());
         self.load_next
@@ -636,6 +641,8 @@ impl Editor {
         let hex = pressed(ctrl | shift, Key::I);
         let numbers = pressed(ctrl, Key::T);
         let help = pressed(none, Key::F1);
+        let prompt = pressed(ctrl, Key::P);
+        let picker = pressed(ctrl, Key::Space);
         let more_layers =
             pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
         let brush_keys = [Key::N, Key::M, Key::R, Key::T].map(|k| pressed(none, k));
@@ -694,6 +701,12 @@ impl Editor {
                 TileInfo::Hex => TileInfo::Off,
                 _ => TileInfo::Hex,
             };
+        }
+        if prompt {
+            self.open_prompt();
+        }
+        if picker && self.selected_layer().is_some_and(|l| l.tiles().is_some()) {
+            self.picker_pinned ^= true;
         }
         if help {
             self.show_help();
@@ -918,6 +931,7 @@ impl eframe::App for Editor {
         self.quad_menu();
         self.source_menu();
         self.coop_window();
+        self.show_prompt();
         self.show_dialog();
         self.confirm_window();
         outline_text(ctx, background.0, background.1);

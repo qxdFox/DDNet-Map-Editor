@@ -123,22 +123,13 @@ impl Editor {
             self.place_border();
         }
         if ui.button("Go to position").clicked() {
-            let position = self.doc.camera.position;
-            self.dialog = Some(Dialog::Goto(position.map(|v| (v / 32.0).floor())));
+            self.ask_for_position();
         }
         if ui.button("Remove unused envelopes").clicked() {
-            let unused = self.unused_envelopes();
-            match unused.is_empty() {
-                true => self.notify("All envelopes are used.".into()),
-                false => self.dialog = Some(Dialog::RemoveEnvelopes(unused)),
-            }
+            self.ask_to_remove_envelopes();
         }
         if ui.button("Remove unused images").clicked() {
-            let unused = self.unused_images();
-            match unused.is_empty() {
-                true => self.notify("All images are used.".into()),
-                false => self.dialog = Some(Dialog::RemoveImages(unused)),
-            }
+            self.ask_to_remove_images();
         }
         ui.separator();
         if ui.button("Add tile art").clicked() {
@@ -146,6 +137,27 @@ impl Editor {
         }
         if ui.button("Add quad art").clicked() {
             self.choose_art(true);
+        }
+    }
+
+    pub fn ask_for_position(&mut self) {
+        let position = self.doc.camera.position;
+        self.dialog = Some(Dialog::Goto(position.map(|v| (v / 32.0).floor())));
+    }
+
+    pub fn ask_to_remove_envelopes(&mut self) {
+        let unused = self.unused_envelopes();
+        match unused.is_empty() {
+            true => self.notify("All envelopes are used.".into()),
+            false => self.dialog = Some(Dialog::RemoveEnvelopes(unused)),
+        }
+    }
+
+    pub fn ask_to_remove_images(&mut self) {
+        let unused = self.unused_images();
+        match unused.is_empty() {
+            true => self.notify("All images are used.".into()),
+            false => self.dialog = Some(Dialog::RemoveImages(unused)),
         }
     }
 
@@ -170,7 +182,7 @@ impl Editor {
     }
 
     /// Unhookable or solid tiles at the edges of the layer, depending on its type
-    fn place_border(&mut self) {
+    pub fn place_border(&mut self) {
         let tiles = self.selected_layer().and_then(|l| Some((l.id, l.tiles()?)));
         let tiles = tiles.filter(|(_, t)| matches!(t.kind, TilesKind::Tiles | TilesKind::Game));
         let Some((layer, tiles)) = tiles else {
@@ -187,7 +199,7 @@ impl Editor {
             .edit("Place border", Op::SetCells { layer, cells });
     }
 
-    fn choose_art(&mut self, quads: bool) {
+    pub fn choose_art(&mut self, quads: bool) {
         let Some(path) = assets::choose_file("PNG images", &["png"], "mapres") else {
             return;
         };

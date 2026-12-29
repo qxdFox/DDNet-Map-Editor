@@ -387,7 +387,7 @@ impl Editor {
         }
     }
 
-    fn add_image(&mut self) {
+    pub fn add_image(&mut self) {
         let Some((name, pixels)) = self.choose_image(None) else {
             return;
         };

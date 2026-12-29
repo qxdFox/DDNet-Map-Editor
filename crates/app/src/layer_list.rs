@@ -304,6 +304,18 @@ impl Editor {
         }
     }
 
+    pub fn add_empty_group(&mut self) {
+        let group = Box::new(Group {
+            id: self.doc.session.new_id(),
+            props: GroupProps::default(),
+            layers: vec![],
+        });
+        let index = self.doc.session.map().groups.len() as u32;
+        self.doc
+            .session
+            .edit("Add group", Op::InsertGroup { index, group });
+    }
+
     fn show_layer_buttons(&mut self, ui: &mut Ui, width: f32, group_ids: Vec<Id>) {
         let row = |ui: &mut Ui| ui.allocate_space(vec2(width, ROW)).1;
         let rect = row(ui);
@@ -311,15 +323,7 @@ impl Editor {
             .show(ui, rect, "add group")
             .clicked()
         {
-            let group = Box::new(Group {
-                id: self.doc.session.new_id(),
-                props: GroupProps::default(),
-                layers: vec![],
-            });
-            let index = group_ids.len() as u32;
-            self.doc
-                .session
-                .edit("Add group", Op::InsertGroup { index, group });
+            self.add_empty_group();
         }
         ui.add_space(4.0);
         let rect = row(ui);

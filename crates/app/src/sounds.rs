@@ -213,7 +213,7 @@ impl Editor {
         }
     }
 
-    fn add_sound(&mut self) {
+    pub fn add_sound(&mut self) {
         let Some((name, data)) = self.choose_sound(None) else {
             return;
         };
