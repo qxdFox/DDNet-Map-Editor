@@ -43,7 +43,10 @@ Messages are compressed `postcard` structures over TCP
 - The tiles of a layer are shared between copies of a map (`Arc`) until one of them is edited. This
   makes saving in the background cheap.
 - Files are read, compressed and decompressed on several threads, away from the interface.
-- Nothing is drawn while nothing happens.
+- The window is drawn all the time and without vsync, like DDNet, instead of only after changes:
+  irregular frames make G-Sync and FreeSync monitors flicker, and waiting for vsync blocks Windows
+  while the window is moved ([pace.rs](../crates/app/src/pace.rs)). It aims for 480 frames per
+  second, 120 without focus and 10 when minimized.
 
 Measured on one Windows computer at 1280x720 without vsync, average time per frame:
 
@@ -63,4 +66,4 @@ screenshots. The commands are listed in [script.rs](../crates/app/src/script.rs)
 
     DDMAP_SCRIPT=test.txt cargo run --release -p ddnet-map-editor --features script -- some.map
 
-Such builds host coop only on the own computer. `DDMAP_NO_VSYNC=1` turns off vsync for measurements.
+Such builds host coop only on the own computer.

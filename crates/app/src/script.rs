@@ -2,17 +2,20 @@
 //!
 //! One command per line, positions in points:
 //! `move X Y`, `down|up left|right|middle`, `wheel LINES`, `key [ctrl+][shift+]NAME`,
-//! `hold NAME`, `release NAME`, `text WORDS`, `wait FRAMES`, `shot FILE.png`, `fps FRAMES`, `quit`
+//! `hold NAME`, `release NAME`, `text WORDS`, `wait FRAMES`, `shot FILE.png`, `fps FRAMES`,
+//! `idle SECONDS` (counts the frames that are drawn without input), `quit`
 
 use eframe::egui::*;
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct Script {
     lines: VecDeque<String>,
     wait: u32,
     shot: Option<String>,
     fps: Option<(u32, u32, Instant)>,
+    /// Until when, number of frames and longest time between two of them in ms
+    idle: Option<(Instant, u32, f64)>,
     last_frame: Instant,
     longest: f64,
     mouse: Pos2,
@@ -34,6 +37,7 @@ impl Script {
             wait: 10,
             shot: None,
             fps: None,
+            idle: None,
             last_frame: Instant::now(),
             longest: 0.0,
             mouse: Pos2::ZERO,
@@ -42,6 +46,18 @@ impl Script {
     }
 
     pub fn step(&mut self, ctx: &Context, input: &mut RawInput) {
+        if let Some((end, count, longest)) = &mut self.idle {
+            let now = Instant::now();
+            *longest = longest.max((now - self.last_frame).as_secs_f64() * 1000.0);
+            *count += 1;
+            self.last_frame = now;
+            if now < *end {
+                ctx.request_repaint_after(*end - now);
+                return;
+            }
+            println!("{count} frames, longest gap {longest:.1} ms");
+            self.idle = None;
+        }
         ctx.request_repaint();
         // The real mouse must not interfere.
         input
@@ -153,6 +169,10 @@ impl Script {
             "shot" => {
                 self.shot = Some(rest.into());
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            }
+            "idle" => {
+                self.last_frame = Instant::now();
+                self.idle = Some((self.last_frame + Duration::from_secs_f32(number(0)), 0, 0.0));
             }
             "quit" => std::process::exit(0),
             _ => panic!("unknown script command '{line}'"),

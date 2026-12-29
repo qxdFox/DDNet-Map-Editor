@@ -54,6 +54,7 @@ struct Saved {
 
 pub struct Editor {
     pub ctx: Context,
+    pace: crate::pace::Pace,
     pub session: Session,
     path: Option<PathBuf>,
     document: u64,
@@ -161,6 +162,7 @@ impl Editor {
         let session = Session::new(Map::default_map());
         let mut editor = Self {
             ctx: cc.egui_ctx.clone(),
+            pace: crate::pace::Pace::start(cc.egui_ctx.clone()),
             path: None,
             document: 0,
             saved_revision: session.revision(),
@@ -619,6 +621,7 @@ impl eframe::App for Editor {
     }
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.pace.update(ctx);
         self.update_scale();
         self.update_saves();
         self.update_loading();
@@ -669,8 +672,6 @@ impl eframe::App for Editor {
         self.coop_window();
         self.confirm_window();
         self.update_title();
-        // Keeps autosaving while there is no input.
-        ctx.request_repaint_after(Duration::from_secs(30));
     }
 }
 

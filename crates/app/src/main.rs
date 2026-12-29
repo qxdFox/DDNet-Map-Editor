@@ -8,6 +8,7 @@ mod assets;
 mod camera;
 mod canvas;
 mod coop;
+mod pace;
 mod panels;
 mod render;
 #[cfg(feature = "script")]
@@ -18,7 +19,6 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    #[allow(unused_mut)]
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -28,10 +28,8 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    #[cfg(feature = "script")]
-    if std::env::var_os("DDMAP_NO_VSYNC").is_some() {
-        options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
-    }
+    // Steady frames without waiting for the monitor, see pace.rs.
+    options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     eframe::run_native(
         app::APP_ID,
         options,
