@@ -54,6 +54,7 @@ pub struct Image {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sound {
+    pub id: Id,
     pub name: String,
     pub external: bool,
     pub data: Arc<Vec<u8>>,
@@ -103,7 +104,8 @@ pub struct LayerProps {
     pub flags: i32,
     pub image: Option<Id>,
     pub color: [i32; 4],
-    pub color_env: i32,
+    /// References to objects that are gone are kept, so that undoing their removal restores them.
+    pub color_env: Option<Id>,
     pub color_env_offset: i32,
     pub automapper: Option<Automapper>,
 }
@@ -115,7 +117,7 @@ impl Default for LayerProps {
             flags: 0,
             image: None,
             color: [255; 4],
-            color_env: -1,
+            color_env: None,
             color_env_offset: 0,
             automapper: None,
         }
@@ -134,7 +136,7 @@ pub enum LayerContent {
     Tiles(Tiles),
     Quads(Vec<Quad>),
     Sounds {
-        sound: i32,
+        sound: Option<Id>,
         sources: Vec<SoundSource>,
     },
 }
@@ -240,22 +242,39 @@ pub struct Quad {
     pub points: [[i32; 2]; 5],
     pub colors: [[i32; 4]; 4],
     pub texcoords: [[i32; 2]; 4],
-    pub pos_env: i32,
+    pub pos_env: Option<Id>,
     pub pos_env_offset: i32,
-    pub color_env: i32,
+    pub color_env: Option<Id>,
     pub color_env_offset: i32,
+}
+
+impl Quad {
+    /// A white quad that shows the whole image
+    pub fn new(id: Id, points: [[i32; 2]; 5]) -> Self {
+        Self {
+            id,
+            points,
+            colors: [[255; 4]; 4],
+            texcoords: [[0, 0], [1024, 0], [0, 1024], [1024, 1024]],
+            pos_env: None,
+            pos_env_offset: 0,
+            color_env: None,
+            color_env_offset: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SoundSource {
+    pub id: Id,
     pub position: [i32; 2],
     pub looped: i32,
     pub pan: i32,
     pub delay: i32,
     pub falloff: i32,
-    pub pos_env: i32,
+    pub pos_env: Option<Id>,
     pub pos_env_offset: i32,
-    pub sound_env: i32,
+    pub sound_env: Option<Id>,
     pub sound_env_offset: i32,
     /// 0 = rectangle (width, height), 1 = circle (radius, unused)
     pub shape: [i32; 3],
@@ -263,6 +282,7 @@ pub struct SoundSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
+    pub id: Id,
     pub name: String,
     pub channels: i32,
     pub synchronized: bool,
@@ -305,7 +325,7 @@ impl Envelope {
             return Some(all(last));
         };
         let p0 = &self.points[next - 1];
-        let t = ((millis - p0.time as f64) / (p1.time - p0.time) as f64) as f32;
+        let t = ((millis - p0.time as f64) / (p1.time as f64 - p0.time as f64)) as f32;
         let a = match p0.curve {
             0 => 0.0,
             2 => t * t * t,
@@ -371,6 +391,10 @@ impl Map {
             .find_map(|(g, group)| Some((g, group.layers.iter().position(|l| l.id == id)?)))
     }
 
+    pub fn envelope(&self, id: Id) -> Option<&Envelope> {
+        self.envelopes.iter().find(|e| e.id == id)
+    }
+
     pub fn physics_layer(&self, kind: TilesKind) -> Option<&Layer> {
         self.layers()
             .find(|l| l.tiles().is_some_and(|t| t.kind == kind))
@@ -390,14 +414,8 @@ impl Map {
         let (top, bottom) = (sky([94, 132, 174]), sky([204, 232, 255]));
         let (w, h) = (800 << 10, 600 << 10);
         let quad = Quad {
-            id: Id(5),
-            points: [[-w, -h], [w, -h], [-w, h], [w, h], [0, 0]],
             colors: [top, top, bottom, bottom],
-            texcoords: [[0, 0], [1024, 0], [0, 1024], [1024, 1024]],
-            pos_env: -1,
-            pos_env_offset: 0,
-            color_env: -1,
-            color_env_offset: 0,
+            ..Quad::new(Id(5), [[-w, -h], [w, -h], [-w, h], [w, h], [0, 0]])
         };
         let layer = |id, name: &str, content| Layer {
             id: Id(id),

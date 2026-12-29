@@ -244,6 +244,11 @@ impl Session {
             | Op::InsertQuads { layer, .. }
             | Op::RemoveQuads { layer, .. }
             | Op::MoveQuad { layer, .. } => Change::Layer(*layer),
+            // Envelopes are looked up whenever the map is drawn.
+            Op::SetEnvelope(_)
+            | Op::InsertEnvelope { .. }
+            | Op::RemoveEnvelope(_)
+            | Op::MoveEnvelope { .. } => return Some(inverse),
             _ => Change::Map,
         });
         Some(inverse)
@@ -319,7 +324,10 @@ impl Session {
     /// Local edits that have to be sent to the server. While something is being dragged, its
     /// newest position is held back for a moment, as the next one will replace it.
     pub fn take_outbox(&mut self) -> Vec<(u64, Op)> {
-        let dragged = matches!(self.outbox.last(), Some((_, Op::SetQuads { .. })));
+        let dragged = matches!(
+            self.outbox.last(),
+            Some((_, Op::SetQuads { .. } | Op::SetEnvelope(_)))
+        );
         if !dragged || !self.group_open {
             return std::mem::take(&mut self.outbox);
         }
@@ -366,12 +374,14 @@ impl Session {
     }
 }
 
-fn quad_ids(layer: &Layer) -> impl Iterator<Item = Id> {
-    let quads = match &layer.content {
-        LayerContent::Quads(quads) => &quads[..],
-        _ => &[],
+fn content_ids(layer: &Layer) -> impl Iterator<Item = Id> {
+    let (quads, sources) = match &layer.content {
+        LayerContent::Quads(quads) => (&quads[..], &[][..]),
+        LayerContent::Sounds { sources, .. } => (&[][..], &sources[..]),
+        LayerContent::Tiles(_) => (&[][..], &[][..]),
     };
-    quads.iter().map(|q| q.id)
+    let sources = sources.iter().map(|s| s.id);
+    quads.iter().map(|q| q.id).chain(sources)
 }
 
 pub(crate) fn highest_id(map: &Map) -> u64 {
@@ -379,6 +389,8 @@ pub(crate) fn highest_id(map: &Map) -> u64 {
     let ids = groups
         .chain(map.layers().map(|l| l.id))
         .chain(map.images.iter().map(|i| i.id))
-        .chain(map.layers().flat_map(quad_ids));
+        .chain(map.sounds.iter().map(|s| s.id))
+        .chain(map.envelopes.iter().map(|e| e.id))
+        .chain(map.layers().flat_map(content_ids));
     ids.map(|id| id.0).max().unwrap_or(0)
 }

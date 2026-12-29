@@ -4,6 +4,7 @@ use crate::app::{Editor, Mode, Panel};
 use crate::assets;
 use crate::coop::peer_color;
 use crate::proof::Mode as Proof;
+use crate::quads::choose_envelope;
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::scroll_area::ScrollBarVisibility;
@@ -89,7 +90,7 @@ impl Editor {
         });
         let menu = item(&mut bar, ui, "Tools");
         Popup::menu(&menu).gap(-1.0).show(|ui| {
-            ui.set_width(130.0);
+            ui.set_width(150.0);
             self.tools_menu(ui);
         });
         let menu = item(&mut bar, ui, "Settings");
@@ -604,9 +605,8 @@ impl Editor {
             (LayerContent::Tiles(_), _) => "Tiles".into(),
             (LayerContent::Quads(_), _) => "Quads".into(),
             (LayerContent::Sounds { sound, .. }, _) => {
-                let sound = usize::try_from(*sound)
-                    .ok()
-                    .and_then(|i| self.doc.session.map().sounds.get(i));
+                let mut sounds = self.doc.session.map().sounds.iter();
+                let sound = sounds.find(|s| Some(s.id) == *sound);
                 sound.map_or("Sounds".into(), |s| s.name.clone())
             }
         }
@@ -916,8 +916,9 @@ impl Editor {
                 pair(ui, "Red/Green", &mut p.color[..2]);
                 pair(ui, "Blue/Alpha", &mut p.color[2..]);
                 p.color = p.color.map(|c| c.clamp(0, 255));
-                pair(ui, "Color env.", std::slice::from_mut(&mut p.color_env));
-                p.color_env = p.color_env.clamp(-1, map.envelopes.len() as i32 - 1);
+                ui.label("Color env.");
+                choose_envelope(ui, map, &mut p.color_env, 4);
+                ui.end_row();
             }
         });
         if !physics && !matches!(layer.content, LayerContent::Sounds { .. }) {
@@ -1119,6 +1120,7 @@ impl Editor {
         for (panel, text, tooltip) in [
             (Panel::Log, "Log", "Toggle the list of messages."),
             (Panel::History, "History", "Toggle the editor history."),
+            (Panel::Envelopes, "Envelopes", "Toggle the envelope editor."),
         ] {
             let look = Look::selected(self.panel == panel);
             if Button::new(text, look, tooltip)
@@ -1180,6 +1182,18 @@ impl Editor {
             ui.id().with("panel"),
             eframe::egui::Sense::click_and_drag(),
         );
+        let edge = Rect::from_x_y_ranges(rect.x_range(), rect.top() - 2.0..=rect.top() + 2.0);
+        let id = ui.id().with("panel edge");
+        let drag = ui.interact(edge, id, eframe::egui::Sense::drag());
+        if drag.hovered() || drag.dragged() {
+            ui.ctx()
+                .set_cursor_icon(eframe::egui::CursorIcon::ResizeVertical);
+        }
+        self.panel_height = (self.panel_height - drag.drag_delta().y).clamp(100.0, 400.0);
+        if self.panel == Panel::Envelopes {
+            let area = rect.shrink2(vec2(2.0, 2.0));
+            return self.show_envelopes(ui, area);
+        }
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(4.0)), |ui| {
             ScrollArea::vertical()
                 .id_salt("panel")

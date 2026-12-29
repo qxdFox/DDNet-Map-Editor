@@ -30,6 +30,7 @@ pub enum Mode {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Panel {
     None,
+    Envelopes,
     History,
     Log,
 }
@@ -82,6 +83,7 @@ pub struct Editor {
     pub mode: Mode,
     pub panel: Panel,
     pub toolbox_width: f32,
+    pub panel_height: f32,
     pub show_grid: bool,
     pub show_info: bool,
     pub show_interface: bool,
@@ -192,6 +194,7 @@ impl Editor {
             mode: Mode::Layers,
             panel: Panel::None,
             toolbox_width: 100.0,
+            panel_height: 250.0,
             show_grid: false,
             show_info: false,
             show_interface: true,
@@ -362,7 +365,7 @@ impl Editor {
                 }
             }
         }
-        if self.autosaved.elapsed() > AUTOSAVE_INTERVAL && self.canvas.is_idle() {
+        if self.autosaved.elapsed() > AUTOSAVE_INTERVAL && self.is_idle() {
             self.autosaved = Instant::now();
             self.autosave();
         }
@@ -490,14 +493,19 @@ impl Editor {
         }
     }
 
+    /// Whether nothing is being dragged that would become something else by undoing
+    fn is_idle(&self) -> bool {
+        self.canvas.is_idle() && self.doc.envelopes.is_idle()
+    }
+
     pub fn undo(&mut self) {
-        if self.canvas.is_idle() {
+        if self.is_idle() {
             self.doc.session.undo();
         }
     }
 
     pub fn redo(&mut self) {
-        if self.canvas.is_idle() {
+        if self.is_idle() {
             self.doc.session.redo();
         }
     }
@@ -724,6 +732,11 @@ impl eframe::App for Editor {
             self.quit();
         }
         self.shortcuts();
+        let shows_envelopes = self.show_interface && self.panel == Panel::Envelopes;
+        if !shows_envelopes && !self.doc.envelopes.is_idle() {
+            self.doc.session.end_group();
+            self.doc.envelopes.stop();
+        }
         // Others may have removed what was selected.
         if self.selected_layer().is_none() {
             self.doc.select_game_layer();
@@ -748,7 +761,8 @@ impl eframe::App for Editor {
                     let toolbar = area.cut_top(78.0);
                     let toolbox = area.cut_left(self.toolbox_width);
                     let status = area.cut_bottom(16.0);
-                    let panel = (self.panel != Panel::None).then(|| area.cut_bottom(130.0));
+                    let panel =
+                        (self.panel != Panel::None).then(|| area.cut_bottom(self.panel_height));
                     bars = Some((menu, toolbar, toolbox, status, panel));
                 }
                 let mouse = self.show_canvas(ui, area);

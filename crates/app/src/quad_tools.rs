@@ -180,9 +180,9 @@ pub fn slice(quad: &Quad, points: [Vector; 4], id: Id) -> Option<Quad> {
     let ordered = [a, b, d, c];
     let mut new = Quad {
         id,
-        pos_env: -1,
+        pos_env: None,
         pos_env_offset: 0,
-        color_env: -1,
+        color_env: None,
         color_env_offset: 0,
         ..*quad
     };
@@ -281,14 +281,8 @@ impl QuadArt {
                     points[4] = [-1024; 2];
                 }
                 quads.push(Quad {
-                    id: new_id(),
-                    points,
                     colors: [pixel.map(i32::from); 4],
-                    texcoords: [[0, 0], [1024, 0], [0, 1024], [1024, 1024]],
-                    pos_env: -1,
-                    pos_env_offset: 0,
-                    color_env: -1,
-                    color_env_offset: 0,
+                    ..Quad::new(new_id(), points)
                 });
             }
         }
@@ -301,15 +295,15 @@ mod tests {
     use super::*;
 
     fn quad(points: [Point; 4]) -> Quad {
+        let points = |i| {
+            points
+                .get(i)
+                .map_or([0; 2], |p: &Point| p.map(|v| v * 1024))
+        };
         Quad {
-            id: Id(1),
-            points: std::array::from_fn(|i| points.get(i).map_or([0; 2], |p| p.map(|v| v * 1024))),
             colors: [[0; 4], [255; 4], [0; 4], [255; 4]],
-            texcoords: [[0, 0], [1024, 0], [0, 1024], [1024, 1024]],
-            pos_env: 3,
-            pos_env_offset: 0,
-            color_env: -1,
-            color_env_offset: 0,
+            pos_env: Some(Id(3)),
+            ..Quad::new(Id(1), std::array::from_fn(points))
         }
     }
 
@@ -338,7 +332,7 @@ mod tests {
         );
         assert_eq!(new.colors, [[128; 4], [255; 4], [128; 4], [255; 4]]);
         assert_eq!(new.points[4], [75 << 10, 25 << 10]);
-        assert_eq!((new.id, new.pos_env), (Id(9), -1));
+        assert_eq!((new.id, new.pos_env), (Id(9), None));
         assert!(slice(&quad, points.map(|p| p.map(|v| v + 60.0)), Id(9)).is_none());
     }
 

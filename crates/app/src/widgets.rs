@@ -39,6 +39,8 @@ pub enum Look {
     DimSelected,
     Good,
     Disabled,
+    /// With its own color
+    Color(Color32),
 }
 
 impl Look {
@@ -59,6 +61,9 @@ impl Look {
     }
 
     fn color(self, hovered: bool, dark: bool) -> Color32 {
+        if let Self::Color(color) = self {
+            return color.gamma_multiply(if hovered { 1.0 } else { 0.75 });
+        }
         let ((r, g, b), alpha, hover) = match self {
             Self::Normal if dark => ((1, 1, 1), 0.13, 0.25),
             Self::Dim if dark => ((1, 1, 1), 0.06, 0.15),
@@ -69,7 +74,7 @@ impl Look {
             Self::Dim => ((1, 1, 1), 0.2, 0.4),
             Self::DimSelected => ((1, 0, 0), 0.2, 0.4),
             Self::Good => ((0, 1, 0), 0.5, 0.75),
-            Self::Disabled => ((0, 0, 0), 0.5, 0.5),
+            Self::Disabled | Self::Color(_) => ((0, 0, 0), 0.5, 0.5),
         };
         let alpha = if hovered { hover } else { alpha };
         Color32::from_rgba_unmultiplied(r * 255, g * 255, b * 255, (alpha * 255.0) as u8)
@@ -173,6 +178,24 @@ impl<'a> Button<'a> {
         }
         response
     }
+}
+
+/// How far the mouse wheel was turned in this frame
+pub fn wheel(ctx: &Context) -> f32 {
+    ctx.input(|i| {
+        let lines = i.events.iter().map(|e| match e {
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta,
+                ..
+            } => delta.y / 50.0,
+            // Shift turns the wheel sideways on some systems.
+            Event::MouseWheel { delta, .. } if delta.y == 0.0 => delta.x,
+            Event::MouseWheel { delta, .. } => delta.y,
+            _ => 0.0,
+        });
+        lines.sum()
+    })
 }
 
 /// A rounded square with an X in it when it is checked, like in DDNet's menus.

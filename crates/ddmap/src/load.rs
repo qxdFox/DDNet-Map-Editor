@@ -48,7 +48,8 @@ fn blob_ints(data: &[u8]) -> Vec<i32> {
 struct Loader<'a> {
     file: &'a Datafile,
     images: Vec<Id>,
-    num_sounds: usize,
+    sounds: Vec<Id>,
+    envelopes: Vec<Id>,
     next_id: u64,
     warnings: Vec<String>,
 }
@@ -60,7 +61,8 @@ impl Map {
         let mut loader = Loader {
             file: &file,
             images: vec![],
-            num_sounds: 0,
+            sounds: vec![],
+            envelopes: vec![],
             next_id: 1,
             warnings: vec![],
         };
@@ -120,12 +122,15 @@ impl Loader<'_> {
         for item in file.items(ITEM_SOUND) {
             let [_, external, name, data] = ints::<4>(&item.data, 0);
             map.sounds.push(Sound {
+                id: self.id(),
                 name: name_string(file, name),
                 external: external != 0,
                 data: Arc::new(blob(file, data).cloned().unwrap_or_default()),
             });
         }
-        self.num_sounds = map.sounds.len();
+        self.sounds = map.sounds.iter().map(|s| s.id).collect();
+        map.envelopes = self.envelopes();
+        self.envelopes = map.envelopes.iter().map(|e| e.id).collect();
 
         let mut automappers = std::collections::HashMap::new();
         for item in file.items_by_uuid(&UUID_AUTOMAPPER) {
@@ -178,15 +183,10 @@ impl Loader<'_> {
             }
             map.groups.push(group);
         }
-        map.envelopes = self.envelopes();
         if map.game_group().is_none() {
             return err("Map has no game layer");
         }
         Ok(map)
-    }
-
-    fn image(&self, index: i32) -> Option<Id> {
-        self.images.get(usize::try_from(index).ok()?).copied()
     }
 
     fn layer(&mut self, d: &[i32]) -> Result<Option<Layer>, Error> {
@@ -205,49 +205,45 @@ impl Loader<'_> {
                     props.name = tiles.kind.name().into();
                 } else {
                     props.color = ints(d, 7);
-                    props.color_env = field(d, 11, -1);
+                    props.color_env = at(&self.envelopes, field(d, 11, -1));
                     props.color_env_offset = field(d, 12, 0);
-                    props.image = self.image(field(d, 13, -1));
+                    props.image = at(&self.images, field(d, 13, -1));
                 }
                 LayerContent::Tiles(tiles)
             }
             LAYER_QUADS => {
-                props.image = self.image(field(d, 6, -1));
+                props.image = at(&self.images, field(d, 6, -1));
                 if version >= 2 {
                     props.name = unpack_name(d.get(7..10));
                 }
                 let raw = self.records(d, QUAD_INTS, "quads");
                 let quads = raw.chunks_exact(QUAD_INTS);
-                LayerContent::Quads(quads.map(|q| read_quad(self.id(), q)).collect())
+                LayerContent::Quads(quads.map(|q| self.quad(q)).collect())
             }
             kind @ (LAYER_SOUNDS | LAYER_SOUNDS_DEPRECATED) => {
                 if !(1..=2).contains(&version) {
                     return Ok(None);
                 }
-                let sound = field(d, 6, -1);
-                let sound = if (0..self.num_sounds as i32).contains(&sound) {
-                    sound
-                } else {
-                    -1
-                };
+                let sound = at(&self.sounds, field(d, 6, -1));
                 props.name = unpack_name(d.get(7..10));
                 let sources = if kind == LAYER_SOUNDS {
                     let raw = self.records(d, SOUND_SOURCE_INTS, "sound sources");
                     raw.chunks_exact(SOUND_SOURCE_INTS)
-                        .map(read_source)
+                        .map(|s| self.source(s))
                         .collect()
                 } else {
                     let raw = self.records(d, 9, "sound sources");
                     raw.chunks_exact(9)
                         .map(|s| SoundSource {
+                            id: self.id(),
                             position: [s[0], s[1]],
                             looped: s[2],
                             pan: 1,
                             delay: s[3],
                             falloff: 0,
-                            pos_env: s[5],
+                            pos_env: at(&self.envelopes, s[5]),
                             pos_env_offset: s[6],
-                            sound_env: s[7],
+                            sound_env: at(&self.envelopes, s[7]),
                             sound_env_offset: s[8],
                             shape: [1, s[4], 0],
                         })
@@ -336,6 +332,35 @@ impl Loader<'_> {
         })
     }
 
+    fn quad(&mut self, q: &[i32]) -> Quad {
+        Quad {
+            id: self.id(),
+            points: std::array::from_fn(|i| ints(q, i * 2)),
+            colors: std::array::from_fn(|i| ints(q, 10 + i * 4)),
+            texcoords: std::array::from_fn(|i| ints(q, 26 + i * 2)),
+            pos_env: at(&self.envelopes, q[34]),
+            pos_env_offset: q[35],
+            color_env: at(&self.envelopes, q[36]),
+            color_env_offset: q[37],
+        }
+    }
+
+    fn source(&mut self, s: &[i32]) -> SoundSource {
+        SoundSource {
+            id: self.id(),
+            position: [s[0], s[1]],
+            looped: s[2],
+            pan: s[3],
+            delay: s[4],
+            falloff: s[5],
+            pos_env: at(&self.envelopes, s[6]),
+            pos_env_offset: s[7],
+            sound_env: at(&self.envelopes, s[8]),
+            sound_env_offset: s[9],
+            shape: [s[10], s[11], s[12]],
+        }
+    }
+
     fn envelopes(&mut self) -> Vec<Envelope> {
         let file = self.file;
         let items = file.items(ITEM_ENVELOPE);
@@ -378,6 +403,7 @@ impl Loader<'_> {
             }
             let channels = field(d, 1, 0);
             envelopes.push(Envelope {
+                id: self.id(),
                 name: if field(d, 4, -1) == -1 {
                     String::new()
                 } else {
@@ -438,30 +464,7 @@ fn read_cell(kind: TilesKind, t: &[u8]) -> Cell {
     }
 }
 
-fn read_quad(id: Id, q: &[i32]) -> Quad {
-    Quad {
-        id,
-        points: std::array::from_fn(|i| ints(q, i * 2)),
-        colors: std::array::from_fn(|i| ints(q, 10 + i * 4)),
-        texcoords: std::array::from_fn(|i| ints(q, 26 + i * 2)),
-        pos_env: q[34],
-        pos_env_offset: q[35],
-        color_env: q[36],
-        color_env_offset: q[37],
-    }
-}
-
-fn read_source(s: &[i32]) -> SoundSource {
-    SoundSource {
-        position: [s[0], s[1]],
-        looped: s[2],
-        pan: s[3],
-        delay: s[4],
-        falloff: s[5],
-        pos_env: s[6],
-        pos_env_offset: s[7],
-        sound_env: s[8],
-        sound_env_offset: s[9],
-        shape: [s[10], s[11], s[12]],
-    }
+/// Files refer to objects by their index.
+fn at(ids: &[Id], index: i32) -> Option<Id> {
+    ids.get(usize::try_from(index).ok()?).copied()
 }

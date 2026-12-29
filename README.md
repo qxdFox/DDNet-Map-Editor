@@ -56,6 +56,19 @@ On quads layers:
 | Right click | Options of the quad or corner |
 | Shift + right click a pivot | Delete the selected quads |
 
+In the envelope editor (**Envelopes** at the bottom):
+
+| Input | Action |
+|---|---|
+| Double click | Add a point |
+| Drag a point | Change its value; with Shift its time, with Ctrl slower |
+| Click, Shift + click, drag on a free spot | Select one or several points |
+| S | Scale the selected points until the next click; with Shift their times, with Alt from their middle |
+| Right click | Options of the point, or of the curve between two points |
+| Shift + right click | Delete the point |
+| Wheel, Shift + wheel | Zoom horizontally or vertically |
+| Ctrl + left or middle mouse button | Move the view |
+
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 

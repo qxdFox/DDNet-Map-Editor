@@ -1,5 +1,6 @@
 use crate::datafile::{Datafile, Uuid};
 use crate::*;
+use std::collections::HashMap;
 
 pub(crate) const ITEM_VERSION: u16 = 0;
 pub(crate) const ITEM_INFO: u16 = 1;
@@ -169,6 +170,12 @@ impl Map {
             file.add_item(ITEM_SOUND, i, item);
         }
 
+        let index =
+            |id: &dyn Fn(usize) -> Id, count| (0..count).map(|i| (id(i), i as i32)).collect();
+        let indices = Indices {
+            sounds: index(&|i| self.sounds[i].id, self.sounds.len()),
+            envelopes: index(&|i| self.envelopes[i].id, self.envelopes.len()),
+        };
         let (mut num_layers, mut num_automappers) = (0, 0);
         for (g, group) in self.groups.iter().enumerate() {
             let p = &group.props;
@@ -182,7 +189,7 @@ impl Map {
             item.extend(pack_name(&p.name, 3));
             file.add_item(ITEM_GROUP, g, item);
             for (l, layer) in group.layers.iter().enumerate() {
-                let item = self.layer_item(layer, &mut file);
+                let item = self.layer_item(layer, &indices, &mut file);
                 file.add_item(ITEM_LAYER, num_layers, item);
                 num_layers += 1;
                 if let Some(a) = layer.props.automapper {
@@ -223,7 +230,7 @@ impl Map {
         file.write()
     }
 
-    fn layer_item(&self, layer: &Layer, file: &mut Datafile) -> Vec<i32> {
+    fn layer_item(&self, layer: &Layer, indices: &Indices, file: &mut Datafile) -> Vec<i32> {
         let p = &layer.props;
         let image = self.images.iter().position(|i| Some(i.id) == p.image);
         let image_index = image.map_or(-1, |i| i as i32);
@@ -264,7 +271,11 @@ impl Map {
                     flag,
                 ];
                 item.extend(p.color);
-                item.extend([p.color_env, p.color_env_offset, image_index]);
+                item.extend([
+                    at(&indices.envelopes, p.color_env),
+                    p.color_env_offset,
+                    image_index,
+                ]);
                 let mut physics = [-1; 5];
                 match kind.and_then(|k| k.data_field) {
                     Some(field) => {
@@ -282,7 +293,7 @@ impl Map {
                 // An empty layer still gets a dummy entry, which old clients need.
                 let data = match quads.is_empty() {
                     true => vec![0; QUAD_INTS * 4],
-                    false => int_blob(quads.iter().flat_map(quad_ints)),
+                    false => int_blob(quads.iter().flat_map(|q| quad_ints(q, &indices.envelopes))),
                 };
                 let data = file.add_data(data);
                 let mut item = vec![
@@ -300,7 +311,11 @@ impl Map {
             LayerContent::Sounds { sound, sources } => {
                 let data = match sources.is_empty() {
                     true => vec![0; SOUND_SOURCE_INTS * 4],
-                    false => int_blob(sources.iter().flat_map(source_ints)),
+                    false => int_blob(
+                        sources
+                            .iter()
+                            .flat_map(|s| source_ints(s, &indices.envelopes)),
+                    ),
                 };
                 let data = file.add_data(data);
                 let mut item = vec![
@@ -310,7 +325,7 @@ impl Map {
                     2,
                     sources.len() as i32,
                     data,
-                    *sound,
+                    at(&indices.sounds, *sound),
                 ];
                 item.extend(pack_name(&p.name, 3));
                 item
@@ -319,20 +334,32 @@ impl Map {
     }
 }
 
-fn quad_ints(q: &Quad) -> Vec<i32> {
+/// Files refer to objects by their index.
+struct Indices {
+    sounds: HashMap<Id, i32>,
+    envelopes: HashMap<Id, i32>,
+}
+
+fn at(indices: &HashMap<Id, i32>, id: Option<Id>) -> i32 {
+    id.and_then(|id| indices.get(&id)).copied().unwrap_or(-1)
+}
+
+fn quad_ints(q: &Quad, envelopes: &HashMap<Id, i32>) -> Vec<i32> {
     let mut ints = Vec::with_capacity(QUAD_INTS);
     ints.extend(q.points.as_flattened());
     ints.extend(q.colors.as_flattened());
     ints.extend(q.texcoords.as_flattened());
-    ints.extend([q.pos_env, q.pos_env_offset, q.color_env, q.color_env_offset]);
+    ints.extend([at(envelopes, q.pos_env), q.pos_env_offset]);
+    ints.extend([at(envelopes, q.color_env), q.color_env_offset]);
     ints
 }
 
-fn source_ints(s: &SoundSource) -> Vec<i32> {
+fn source_ints(s: &SoundSource, envelopes: &HashMap<Id, i32>) -> Vec<i32> {
     let mut ints = Vec::with_capacity(SOUND_SOURCE_INTS);
     ints.extend(s.position);
     ints.extend([s.looped, s.pan, s.delay, s.falloff]);
-    ints.extend([s.pos_env, s.pos_env_offset, s.sound_env, s.sound_env_offset]);
+    ints.extend([at(envelopes, s.pos_env), s.pos_env_offset]);
+    ints.extend([at(envelopes, s.sound_env), s.sound_env_offset]);
     ints.extend(s.shape);
     ints
 }

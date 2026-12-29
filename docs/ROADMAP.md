@@ -7,14 +7,13 @@ edited yet.
 
 In the suggested order:
 
-1. Envelopes: the editor at the bottom and new points
-2. Automapper, with DDNet's rule files
-3. Server settings and map details (author, version, credits, license)
-4. Removing, replacing and embedding images
-5. Sounds: list, sources and playback
-6. Moving layers to other groups by dragging, selecting several layers
-7. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-8. Appending maps, tile explanations, other entity tilesets
+1. Automapper, with DDNet's rule files
+2. Server settings and map details (author, version, credits, license)
+3. Removing, replacing and embedding images
+4. Sounds: list, sources and playback
+5. Moving layers to other groups by dragging, selecting several layers
+6. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
+7. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

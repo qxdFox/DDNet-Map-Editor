@@ -3,11 +3,11 @@
 use crate::app::Editor;
 use crate::coop::peer_color;
 use crate::render::{BRUSH, Paint, Renderer, Scene, peer_brush};
-use crate::widgets::{line_width, snap};
+use crate::widgets::{line_width, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
-    Align2, Color32, FontId, Key, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response,
-    Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
+    Align2, Color32, FontId, Key, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, Vec2, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use session::brush::{Brush, paint};
@@ -321,20 +321,7 @@ impl Editor {
             return;
         };
         let anchor = ((mouse - window.min) / window.size()).into();
-        let wheel: f32 = ctx.input(|i| {
-            let lines = i.events.iter().map(|e| match e {
-                eframe::egui::Event::MouseWheel {
-                    unit: MouseWheelUnit::Point,
-                    delta,
-                    ..
-                } => delta.y / 50.0,
-                // Shift turns the wheel sideways on some systems.
-                eframe::egui::Event::MouseWheel { delta, .. } if delta.y == 0.0 => delta.x,
-                eframe::egui::Event::MouseWheel { delta, .. } => delta.y,
-                _ => 0.0,
-            });
-            lines.sum()
-        });
+        let wheel = wheel(&ctx);
         if wheel != 0.0 {
             match &mut self.brush {
                 Some(brush) if modifiers.shift => brush.adjust(wheel.signum() as i16),

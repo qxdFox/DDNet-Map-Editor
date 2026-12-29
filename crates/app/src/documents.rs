@@ -35,6 +35,7 @@ pub struct Document {
     pub millis: f64,
     pub animation_speed: f64,
     pub proof: crate::proof::State,
+    pub envelopes: crate::envelope_panel::State,
     /// What the renderer needs for this map, while it is not shown
     buffers: Buffers,
 }
@@ -61,6 +62,7 @@ impl Document {
             millis: 0.0,
             animation_speed: 1.0,
             proof: Default::default(),
+            envelopes: Default::default(),
             buffers: Default::default(),
         };
         document.select_game_layer();
@@ -147,6 +149,7 @@ impl Editor {
     /// Shows a document and returns the one that was shown before.
     fn show_document(&mut self, new: Document) -> Document {
         self.doc.session.end_group();
+        self.doc.envelopes.stop();
         let mut old = std::mem::replace(&mut self.doc, new);
         let mut renderer = self.renderer.lock().unwrap();
         old.buffers = std::mem::replace(&mut renderer.map, std::mem::take(&mut self.doc.buffers));
@@ -154,7 +157,7 @@ impl Editor {
         old.buffers.forget_tools();
         // The brush stays, to copy from one map to another. Envelopes are not the same there.
         for quad in &mut self.quad_brush {
-            (quad.pos_env, quad.color_env) = (-1, -1);
+            (quad.pos_env, quad.color_env) = (None, None);
         }
         self.canvas = Default::default();
         self.reveal_tab = true;

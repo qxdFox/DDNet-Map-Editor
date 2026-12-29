@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 const MAX_QUADS: usize = 1 << 20;
+const MAX_ENV_POINTS: usize = 1 << 16;
 
 /// A single edit of the map. Objects are addressed by id, tiles by position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +73,17 @@ pub enum Op {
         quad: Id,
         index: u32,
     },
+    InsertEnvelope {
+        index: u32,
+        envelope: Box<Envelope>,
+    },
+    RemoveEnvelope(Id),
+    MoveEnvelope {
+        envelope: Id,
+        index: u32,
+    },
+    /// Replaces the envelope with the same id. The number of channels cannot change.
+    SetEnvelope(Box<Envelope>),
 }
 
 fn valid_size(width: u32, height: u32) -> bool {
@@ -95,6 +107,13 @@ fn valid_content(content: &LayerContent) -> bool {
     }
 }
 
+fn valid_envelope(envelope: &Envelope) -> bool {
+    let points = &envelope.points;
+    matches!(envelope.channels, 1 | 3 | 4)
+        && points.len() <= MAX_ENV_POINTS
+        && points.windows(2).all(|p| p[0].time <= p[1].time)
+}
+
 fn quads_mut(map: &mut Map, layer: Id) -> Option<&mut Vec<Quad>> {
     match &mut map.layer_mut(layer)?.content {
         LayerContent::Quads(quads) => Some(quads),
@@ -114,6 +133,8 @@ fn id_taken(map: &Map, id: Id) -> bool {
     map.layer(id).is_some()
         || map.groups.iter().any(|g| g.id == id)
         || map.images.iter().any(|i| i.id == id)
+        || map.sounds.iter().any(|s| s.id == id)
+        || map.envelope(id).is_some()
 }
 
 impl Op {
@@ -401,6 +422,40 @@ impl Op {
                     index: from as u32,
                 })
             }
+            Op::InsertEnvelope { index, envelope } => {
+                if !valid_envelope(envelope) || id_taken(map, envelope.id) {
+                    return None;
+                }
+                let index = (*index as usize).min(map.envelopes.len());
+                map.envelopes.insert(index, (**envelope).clone());
+                Some(Op::RemoveEnvelope(envelope.id))
+            }
+            Op::RemoveEnvelope(id) => {
+                let index = map.envelopes.iter().position(|e| e.id == *id)?;
+                let envelope = Box::new(map.envelopes.remove(index));
+                Some(Op::InsertEnvelope {
+                    index: index as u32,
+                    envelope,
+                })
+            }
+            Op::MoveEnvelope { envelope, index } => {
+                let from = map.envelopes.iter().position(|e| e.id == *envelope)?;
+                let moved = map.envelopes.remove(from);
+                let index = (*index as usize).min(map.envelopes.len());
+                map.envelopes.insert(index, moved);
+                Some(Op::MoveEnvelope {
+                    envelope: *envelope,
+                    index: from as u32,
+                })
+            }
+            Op::SetEnvelope(envelope) => {
+                let current = map.envelopes.iter_mut().find(|e| e.id == envelope.id)?;
+                if !valid_envelope(envelope) || envelope.channels != current.channels {
+                    return None;
+                }
+                let old = std::mem::replace(current, (**envelope).clone());
+                Some(Op::SetEnvelope(Box::new(old)))
+            }
         }
     }
 
@@ -444,6 +499,9 @@ impl Op {
                     quads,
                 })
             }
+            (Op::SetEnvelope(envelope), _) => {
+                (map.envelope(envelope.id)? == &**envelope).then(|| inverse.clone())
+            }
             _ => Some(inverse.clone()),
         }
     }
@@ -453,6 +511,7 @@ impl Op {
         match (self, next) {
             (Op::SetLayerProps { layer: a, .. }, Op::SetLayerProps { layer: b, .. }) => a == b,
             (Op::SetGroupProps { group: a, .. }, Op::SetGroupProps { group: b, .. }) => a == b,
+            (Op::SetEnvelope(a), Op::SetEnvelope(b)) => a.id == b.id,
             (
                 Op::SetQuads { layer: a, quads },
                 Op::SetQuads {

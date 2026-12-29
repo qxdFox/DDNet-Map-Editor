@@ -91,13 +91,47 @@ fn random_quad_edit(session: &mut Session, random: &mut Random) {
     session.edit("", op);
 }
 
+fn envelope(id: Id, channels: i32, random: &mut Random) -> Envelope {
+    let point = |time| EnvPoint {
+        time,
+        values: [random.below(1025) as i32; 4],
+        ..Default::default()
+    };
+    Envelope {
+        id,
+        name: String::new(),
+        channels,
+        synchronized: true,
+        points: (0..3).map(point).collect(),
+    }
+}
+
+fn random_envelope_edit(session: &mut Session, random: &mut Random) {
+    let envelopes = &session.map().envelopes;
+    let index = random.below(5) as u32;
+    let some = envelopes.get(index as usize).map(|e| (e.id, e.channels));
+    let op = match (random.below(6), some) {
+        (0 | 1, _) | (_, None) => {
+            let envelope = Box::new(envelope(session.new_id(), 3, random));
+            Op::InsertEnvelope { index, envelope }
+        }
+        (2, Some((id, _))) => Op::RemoveEnvelope(id),
+        (3, Some((envelope, _))) => Op::MoveEnvelope {
+            envelope,
+            index: random.below(5) as u32,
+        },
+        (_, Some((id, channels))) => Op::SetEnvelope(Box::new(envelope(id, channels, random))),
+    };
+    session.edit("envelope", op);
+}
+
 fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
     let layers: Vec<Id> = session.map().layers().map(|l| l.id).collect();
     let groups: Vec<Id> = session.map().groups.iter().map(|g| g.id).collect();
     let layer = layers[random.below(layers.len() as u64) as usize];
     let group = groups[random.below(groups.len() as u64) as usize];
     let index = random.below(4) as u32;
-    match random.below(22) {
+    match random.below(26) {
         0 => {
             let kind =
                 [TilesKind::Front, TilesKind::Tele, TilesKind::Switch][random.below(3) as usize];
@@ -156,6 +190,7 @@ fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
             session.edit("", Op::SetLayerProps { layer, props });
         }
         16..=21 => random_quad_edit(session, random),
+        22..=25 => random_envelope_edit(session, random),
         9 | 10 if with_undo => drop(session.undo()),
         11 if with_undo => drop(session.redo()),
         _ => {
@@ -473,4 +508,67 @@ fn broken_quads_are_rejected() {
     };
     assert!(far.apply(&mut map).is_some());
     assert_eq!(quads(&map).len(), 2);
+}
+
+#[test]
+fn undo_restores_a_removed_envelope_and_its_users() {
+    let mut session = Session::new(Map::default_map());
+    let id = session.new_id();
+    let envelope = Box::new(envelope(id, 4, &mut Random(5)));
+    let op = Op::InsertEnvelope { index: 0, envelope };
+    assert!(session.edit("", op));
+    let mut quad = quads(session.map())[0];
+    quad.color_env = Some(id);
+    let quads = vec![quad];
+    assert!(session.edit("", Op::SetQuads { layer: SKY, quads }));
+    let before = session.map().clone();
+    assert!(session.edit("", Op::RemoveEnvelope(id)));
+    // Files have no way to refer to something that is gone.
+    let saved = session.map().write().unwrap();
+    let (loaded, _) = Map::parse(&saved).unwrap();
+    assert_eq!(quads_of(&loaded)[0].color_env, None);
+    session.undo();
+    assert_eq!(*session.map(), before);
+    let saved = session.map().write().unwrap();
+    let (loaded, _) = Map::parse(&saved).unwrap();
+    assert_eq!(quads_of(&loaded)[0].color_env, Some(loaded.envelopes[0].id));
+}
+
+fn quads_of(map: &Map) -> &[Quad] {
+    match &map.groups[0].layers[0].content {
+        LayerContent::Quads(quads) => quads,
+        _ => &[],
+    }
+}
+
+#[test]
+fn broken_envelopes_are_rejected() {
+    let mut session = Session::new(Map::default_map());
+    let id = session.new_id();
+    let good = envelope(id, 3, &mut Random(5));
+    let insert = |envelope: &Envelope| Op::InsertEnvelope {
+        index: 9,
+        envelope: Box::new(envelope.clone()),
+    };
+    let mut unsorted = good.clone();
+    unsorted.points[2].time = -1;
+    let two = Envelope {
+        channels: 2,
+        ..good.clone()
+    };
+    let taken = Envelope {
+        id: GAME,
+        ..good.clone()
+    };
+    for broken in [&unsorted, &two, &taken] {
+        assert!(!session.edit("", insert(broken)));
+    }
+    assert!(session.edit("", insert(&good)));
+    let color = Envelope {
+        channels: 4,
+        ..good
+    };
+    for broken in [unsorted, color] {
+        assert!(!session.edit("", Op::SetEnvelope(Box::new(broken))));
+    }
 }

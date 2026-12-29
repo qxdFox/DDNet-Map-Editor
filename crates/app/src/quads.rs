@@ -180,16 +180,7 @@ fn new_quad(id: Id, center: [f32; 2]) -> Quad {
     let [left, top] = sub(center, [half; 2]);
     let [right, bottom] = add(center, [half; 2]);
     let [a, b, c, d] = rectangle([left, top, right, bottom]);
-    Quad {
-        id,
-        points: [a, b, c, d, center],
-        colors: [[255; 4]; 4],
-        texcoords: rectangle([0, 0, 1024, 1024]),
-        pos_env: -1,
-        pos_env_offset: 0,
-        color_env: -1,
-        color_env_offset: 0,
-    }
+    Quad::new(id, [a, b, c, d, center])
 }
 
 /// Flips (0: horizontally, 1: vertically) or rotates (by quarter turns) quads for the brush.
@@ -225,16 +216,28 @@ fn suitable_envelope(map: &Map, old: i32, new: i32, channels: i32) -> i32 {
     -1
 }
 
-fn envelope_value(value: &mut i32) -> DragValue<'_> {
-    DragValue::new(value)
+/// Lets the user choose an envelope with the right number of channels by its number.
+pub fn choose_envelope(ui: &mut Ui, map: &Map, envelope: &mut Option<Id>, channels: i32) {
+    let index = |id| map.envelopes.iter().position(|e| Some(e.id) == id);
+    let old = index(*envelope).map_or(-1, |i| i as i32);
+    let mut new = old;
+    let value = DragValue::new(&mut new)
         .speed(0.05)
+        .range(-1..=map.envelopes.len() as i32 - 1)
+        // The envelope editor counts from 1.
         .custom_formatter(|v, _| match v < 0.0 {
             true => "None".into(),
-            false => format!("{v}"),
+            false => format!("{}", v + 1.0),
         })
+        .custom_parser(|text| Some(text.trim().parse::<f64>().unwrap_or(0.0) - 1.0));
+    ui.add(value);
+    if new != old {
+        let new = suitable_envelope(map, old, new, channels);
+        *envelope = usize::try_from(new).ok().map(|i| map.envelopes[i].id);
+    }
 }
 
-fn color_button(ui: &mut Ui, color: [i32; 4]) -> Option<[i32; 4]> {
+pub fn color_button(ui: &mut Ui, color: [i32; 4]) -> Option<[i32; 4]> {
     let old = color.map(|c| c.clamp(0, 255) as u8);
     let mut new = old;
     ui.color_edit_button_srgba_unmultiplied(&mut new);
@@ -939,11 +942,7 @@ impl Editor {
                 };
                 let (mut new, mut offset) = (old, old_offset);
                 ui.label(format!("{name} env"));
-                let last = self.doc.session.map().envelopes.len() as i32 - 1;
-                ui.add(envelope_value(&mut new).range(-1..=last));
-                if new != old {
-                    new = suitable_envelope(self.doc.session.map(), old, new, channels);
-                }
+                choose_envelope(ui, self.doc.session.map(), &mut new, channels);
                 ui.end_row();
                 ui.label(format!("{name} TO"));
                 let value = DragValue::new(&mut offset).range(-MAX_VALUE..=MAX_VALUE);
@@ -1115,12 +1114,7 @@ mod tests {
 
     #[test]
     fn envelopes_with_other_channels_are_skipped() {
-        let envelope = |channels| Envelope {
-            name: String::new(),
-            channels,
-            synchronized: false,
-            points: vec![],
-        };
+        let envelope = |channels| crate::envelopes::new_envelope(Id(channels as u64), channels);
         let map = Map {
             envelopes: vec![envelope(4), envelope(3), envelope(4)],
             ..Default::default()

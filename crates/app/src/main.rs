@@ -9,6 +9,8 @@ mod camera;
 mod canvas;
 mod coop;
 mod documents;
+mod envelope_panel;
+mod envelopes;
 mod pace;
 mod panels;
 mod proof;

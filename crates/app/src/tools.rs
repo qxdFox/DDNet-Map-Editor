@@ -22,6 +22,7 @@ pub enum Dialog {
     Goto([f32; 2]),
     QuadArt(QuadArt, Pixels, String),
     TileArt(TileArt, String),
+    RemoveEnvelopes(Vec<Id>),
 }
 
 /// An image as tile layers, whose tilesets consist of tiles with one color each.
@@ -91,6 +92,13 @@ impl Editor {
         if ui.button("Go to position").clicked() {
             let position = self.doc.camera.position;
             self.dialog = Some(Dialog::Goto(position.map(|v| (v / 32.0).floor())));
+        }
+        if ui.button("Remove unused envelopes").clicked() {
+            let unused = self.unused_envelopes();
+            match unused.is_empty() {
+                true => self.notify("All envelopes are used.".into()),
+                false => self.dialog = Some(Dialog::RemoveEnvelopes(unused)),
+            }
         }
         ui.separator();
         if ui.button("Add tile art").clicked() {
@@ -289,6 +297,11 @@ impl Editor {
                     ui.label(format!("Its colors need {sets} new images in the map."));
                     "Add"
                 }
+                Dialog::RemoveEnvelopes(envelopes) => {
+                    let count = envelopes.len();
+                    ui.label(format!("Remove {count} unused envelopes from this map?"));
+                    "Remove"
+                }
             };
             ui.horizontal(|ui| {
                 confirm = ui.button(action).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
@@ -303,6 +316,14 @@ impl Editor {
             }
             Dialog::QuadArt(art, image, name) if confirm => self.add_quad_art(art, &image, &name),
             Dialog::TileArt(art, name) if confirm => self.add_tile_art(art, &name),
+            Dialog::RemoveEnvelopes(envelopes) if confirm => {
+                self.doc.session.begin_group("Remove unused envelopes");
+                for id in envelopes {
+                    let op = Op::RemoveEnvelope(id);
+                    self.doc.session.edit("Delete envelope", op);
+                }
+                self.doc.session.end_group();
+            }
             dialog => self.dialog = Some(dialog),
         }
     }

@@ -67,7 +67,7 @@ struct QuadBuffer {
 }
 
 /// Color or position, number and time offset of an envelope
-type SlotKey = (bool, i32, i32);
+type SlotKey = (bool, Id, i32);
 
 /// Which built-in tileset the physics layers use.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -177,10 +177,7 @@ fn normalized(color: [i32; 4]) -> [f32; 4] {
     color.map(|c| c as f32 / 255.0)
 }
 
-fn envelope(map: &Map, index: i32, offset: i32, millis: f64, default: [f32; 4]) -> [f32; 4] {
-    let envelope = usize::try_from(index)
-        .ok()
-        .and_then(|i| map.envelopes.get(i));
+fn envelope(envelope: Option<&Envelope>, offset: i32, millis: f64, default: [f32; 4]) -> [f32; 4] {
     let Some(envelope) = envelope else {
         return default;
     };
@@ -552,10 +549,10 @@ impl Renderer {
         }
     }
 
-    fn slot(&mut self, color: bool, envelope: i32, offset: i32) -> u32 {
-        if envelope < 0 {
+    fn slot(&mut self, color: bool, envelope: Option<Id>, offset: i32) -> u32 {
+        let Some(envelope) = envelope else {
             return color as u32;
-        }
+        };
         let key = (color, envelope, offset);
         if let Some(slot) = self.map.slot_keys.get(&key) {
             return *slot;
@@ -604,7 +601,9 @@ impl Renderer {
         let new = QuadBuffer {
             count: quads.len() as u32,
             buffer,
-            slots: slots.filter(|(_, envelope, _)| *envelope >= 0).collect(),
+            slots: slots
+                .filter_map(|(color, envelope, offset)| Some((color, envelope?, offset)))
+                .collect(),
         };
         if let Some(old) = self.map.quads.insert(id, new) {
             self.free_slots(old.slots);
@@ -635,9 +634,11 @@ impl Renderer {
         let start = self.calls.len();
         self.slots = vec![[0.0; 4]; self.map.slot_keys.len() + self.map.free_slots.len() + 2];
         self.slots[1] = [1.0; 4];
-        for ((color, index, offset), slot) in &self.map.slot_keys {
+        let envelopes: HashMap<Id, &Envelope> =
+            scene.map.envelopes.iter().map(|e| (e.id, e)).collect();
+        for ((color, id, offset), slot) in &self.map.slot_keys {
             let default = if *color { [1.0; 4] } else { [0.0; 4] };
-            let mut values = envelope(scene.map, *index, *offset, scene.millis, default);
+            let mut values = envelope(envelopes.get(id).copied(), *offset, scene.millis, default);
             if !color {
                 values[2] = values[2].to_radians();
             }
@@ -688,7 +689,8 @@ impl Renderer {
         let p = &layer.props;
         match &layer.content {
             LayerContent::Tiles(tiles) => {
-                let tint = envelope(map, p.color_env, p.color_env_offset, millis, [1.0; 4]);
+                let color_env = p.color_env.and_then(|id| map.envelope(id));
+                let tint = envelope(color_env, p.color_env_offset, millis, [1.0; 4]);
                 let color = normalized(p.color);
                 let color = std::array::from_fn(|i| color[i] * tint[i]);
                 self.draw_tiles(layer.id, tiles.kind, p.image, color, view, [0.0; 2], clip);
