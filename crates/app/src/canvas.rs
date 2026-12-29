@@ -199,7 +199,10 @@ impl Editor {
         };
         let active = if picking { picker } else { world };
         self.use_layer_tools(&response);
-        if let (true, Some(mouse)) = (on_tiles, mouse) {
+        let on_proof = !picking && self.use_proof(&response, &game);
+        if on_proof {
+            self.canvas.quads.hot = None;
+        } else if let (true, Some(mouse)) = (on_tiles, mouse) {
             self.use_tool(&response, active.world(mouse), picking);
         } else if on_quads {
             self.use_quads(&response, &world, typing);
@@ -207,6 +210,7 @@ impl Editor {
 
         // Changes have to be uploaded after all edits of this frame were made.
         let changes = self.session.take_changes();
+        self.update_proof(&changes);
         let renderer = self.renderer.clone();
         let mut renderer = renderer.lock().unwrap();
         renderer.update(self.session.map(), &changes);
@@ -243,7 +247,7 @@ impl Editor {
             self.draw_overlays(&painter, &world, &game, &selected_group);
             self.draw_quad_handles(&mut renderer, &painter, &world, &mut show);
         }
-        let hovered = response.hovered() || !self.canvas.is_idle();
+        let hovered = response.hovered() && !on_proof || !self.canvas.is_idle();
         self.canvas.cursor = mouse.map(|mouse| {
             let tool = match self.canvas.drag {
                 _ if picking => Tool::Pick,
@@ -287,6 +291,7 @@ impl Editor {
         renderer.end_frame();
         drop(renderer);
         if !picking {
+            self.draw_proof(&painter, &game);
             self.draw_peers(&painter, &game, window);
         }
         mouse.map(|m| game.world(m))

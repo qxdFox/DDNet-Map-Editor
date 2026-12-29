@@ -3,6 +3,7 @@
 use crate::app::{Action, Editor, Mode, Panel};
 use crate::assets;
 use crate::coop::peer_color;
+use crate::proof::Mode as Proof;
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::{
@@ -271,6 +272,41 @@ impl Editor {
         });
         top.cut_left(5.0);
 
+        let mode = self.proof.mode;
+        let look = selected(mode != Proof::Off);
+        let tooltip = "Toggle proof borders. These borders represent the area that a player can see with default zoom.";
+        if button(&mut top, 40.0, "Proof", look, Left, tooltip) {
+            self.set_proof_mode(match mode {
+                Proof::Off => Proof::Ingame,
+                _ => Proof::Off,
+            });
+        }
+        let settings = arrow(&mut top, "Select proof mode.");
+        popup(&settings, false, 60.0, |ui| {
+            for (name, mode, tooltip) in [
+                (
+                    "Ingame",
+                    Proof::Ingame,
+                    "These borders represent what a player maximum can see.",
+                ),
+                (
+                    "Menu",
+                    Proof::Menu,
+                    "These borders represent what will be shown in the menu.",
+                ),
+            ] {
+                let item = ui.selectable_label(self.proof.mode == mode, name);
+                if item.hovered() {
+                    set_tooltip(ui.ctx(), tooltip);
+                }
+                if item.clicked() {
+                    self.set_proof_mode(mode);
+                    ui.close();
+                }
+            }
+        });
+        top.cut_left(5.0);
+
         let look = selected(self.camera.preview_zoom);
         let tooltip = "Toggle preview of how layers will be zoomed ingame.";
         if button(&mut top, 40.0, "Zoom", look, All, tooltip) {
@@ -363,13 +399,14 @@ impl Editor {
             self.transform_brush(3);
         }
 
-        let look = match self.camera.position == [0.0; 2] && self.camera.shift == [0.0; 2] {
+        let look = match self.camera.position == self.proof.focus() && self.camera.shift == [0.0; 2]
+        {
             true => Look::Disabled,
             false => Look::Selected,
         };
         let tooltip = "[Home] Restore map focus.";
         if button(&mut bottom, 50.0, "Refocus", look, All, tooltip) {
-            self.camera.refocus();
+            self.camera.refocus(self.proof.focus());
         }
         bottom.cut_left(5.0);
         let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);

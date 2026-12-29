@@ -60,7 +60,7 @@ pub struct State {
     selected: HashSet<Id>,
     /// Selected corners of all selected quads
     corners: [bool; 4],
-    hot: Option<Handle>,
+    pub hot: Option<Handle>,
     drag: Drag,
     menu: Option<(Handle, Pos2)>,
     mouse: Pos2,

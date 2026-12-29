@@ -98,6 +98,7 @@ pub struct Editor {
     pub grid_factor: i32,
     /// How far the brush is rotated at once
     pub quarter_turns: usize,
+    pub proof: crate::proof::State,
 
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
@@ -206,6 +207,7 @@ impl Editor {
             millis: 0.0,
             animation_speed: 1.0,
             grid_factor: 1,
+            proof: Default::default(),
             quarter_turns: 1,
             coop: None,
             coop_form: Default::default(),
@@ -258,6 +260,7 @@ impl Editor {
         self.path = path;
         self.document += 1;
         self.camera = Camera::default();
+        self.proof = Default::default();
         self.hidden.clear();
         self.collapsed.clear();
         self.brush = None;
@@ -545,7 +548,7 @@ impl Editor {
                 9 => self.show_info ^= true,
                 10 => self.destructive ^= true,
                 11 => self.show_interface ^= true,
-                12 => self.camera.refocus(),
+                12 => self.camera.refocus(self.proof.focus()),
                 _ => self.toggle_physics_layers(),
             }
         }

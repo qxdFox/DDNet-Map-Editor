@@ -34,7 +34,7 @@ impl Default for Camera {
 }
 
 /// Size of the visible world without zoom.
-fn screen_size(aspect: f32) -> [f32; 2] {
+pub fn screen_size(aspect: f32) -> [f32; 2] {
     let height = (1150.0f32 * 1000.0 / aspect).sqrt();
     let scale = (1500.0 / (height * aspect)).min(1050.0 / height).min(1.0);
     [height * aspect * scale, height * scale]
@@ -73,8 +73,8 @@ impl Camera {
         self.anchor = anchor;
     }
 
-    pub fn refocus(&mut self) {
-        self.position = [0.0; 2];
+    pub fn refocus(&mut self, position: [f32; 2]) {
+        self.position = position;
         self.shift = [0.0; 2];
     }
 
