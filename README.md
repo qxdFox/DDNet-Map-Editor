@@ -87,6 +87,9 @@ somebody else has painted since.
 The second command loads and saves all maps of a folder in memory and compares the results. It
 never writes to them.
 
+Every push to `main` and every pull request is built and tested on Windows, macOS and Linux
+([build.yml](.github/workflows/build.yml)). The built editors can be downloaded from the run on GitHub.
+
 ## Credits
 
 The files in `assets` are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts

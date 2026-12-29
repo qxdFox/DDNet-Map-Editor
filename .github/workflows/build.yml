@@ -1,0 +1,86 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Allows starting it by hand on GitHub.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces a run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The oldest version we support, see rust-version in Cargo.toml. A fixed version also means that
+  # new warnings of a later one do not break the build.
+  RUSTUP_TOOLCHAIN: 1.87.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      # Shows the results of all systems, even if one of them fails.
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+          - { name: Linux, os: ubuntu-latest }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+
+      # Keeps the compiled dependencies for the next run.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      # The remaining steps also run after a failure, to show all problems at once.
+      - name: Check for warnings
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Build the editor
+        id: build
+        if: ${{ !cancelled() }}
+        run: cargo build --release --locked -p ddnet-map-editor
+
+      # An archive on macOS and Linux, as the file would not be executable after the upload otherwise.
+      - name: Pack the editor
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/ddnet-map-editor.exe README.md assets/LICENSE-ddnet.txt dist/
+          else
+            mkdir ddnet-map-editor
+            cp target/release/ddnet-map-editor README.md assets/LICENSE-ddnet.txt ddnet-map-editor/
+            tar -czf dist/ddnet-map-editor.tar.gz ddnet-map-editor
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: ddnet-map-editor-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
