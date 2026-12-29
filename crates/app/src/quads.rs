@@ -359,7 +359,7 @@ impl Editor {
             let matches = modifiers.command == command && !modifiers.alt && !modifiers.shift;
             !typing && matches && ctx.input(|i| i.key_pressed(key))
         };
-        let inside = response.contains_pointer();
+        let inside = crate::widgets::is_free(response);
 
         if self.canvas.quads.menu.is_some() {
             let layer = ctx.layer_id_at(mouse);

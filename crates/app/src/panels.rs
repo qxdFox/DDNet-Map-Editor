@@ -586,7 +586,8 @@ impl Editor {
         let drag = ui.interact(
             edge,
             ui.id().with("toolbox edge"),
-            eframe::egui::Sense::drag(),
+            // With only drags, clicks would go to the map below.
+            eframe::egui::Sense::click_and_drag(),
         );
         if drag.hovered() || drag.dragged() {
             ui.ctx()
@@ -1160,7 +1161,7 @@ impl Editor {
         );
         let edge = Rect::from_x_y_ranges(rect.x_range(), rect.top() - 2.0..=rect.top() + 2.0);
         let id = ui.id().with("panel edge");
-        let drag = ui.interact(edge, id, eframe::egui::Sense::drag());
+        let drag = ui.interact(edge, id, eframe::egui::Sense::click_and_drag());
         if drag.hovered() || drag.dragged() {
             ui.ctx()
                 .set_cursor_icon(eframe::egui::CursorIcon::ResizeVertical);

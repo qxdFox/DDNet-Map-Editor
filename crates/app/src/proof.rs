@@ -177,7 +177,7 @@ impl Editor {
             let (pressed, down) = (p.primary_pressed(), p.primary_down());
             (i.modifiers.command, pressed, down, p.latest_pos())
         });
-        let hovered = mouse.filter(|_| response.contains_pointer() && !command);
+        let hovered = mouse.filter(|_| crate::widgets::is_free(response) && !command);
         let hovered = hovered.and_then(|mouse| {
             let [x, y] = t.world(mouse);
             (0..PAGES.len()).find(|i| {

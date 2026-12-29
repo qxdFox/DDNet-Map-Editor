@@ -176,7 +176,7 @@ impl Editor {
                 i.key_pressed(Key::Q) && i.modifiers.command && !typing,
             )
         });
-        let inside = response.contains_pointer();
+        let inside = crate::widgets::is_free(response);
         if self.canvas.sources.menu.is_some() {
             let layer = ctx.layer_id_at(mouse);
             let on_map = layer.is_none_or(|l| l.order == Order::Background);

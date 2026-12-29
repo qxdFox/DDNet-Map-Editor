@@ -191,6 +191,11 @@ impl<'a> Button<'a> {
     }
 }
 
+/// Whether the mouse is over a widget and not used by another one, such as an edge that is dragged
+pub fn is_free(response: &Response) -> bool {
+    response.contains_pointer() && response.hovered()
+}
+
 /// How far the mouse wheel was turned in this frame
 pub fn wheel(ctx: &Context) -> f32 {
     ctx.input(|i| {

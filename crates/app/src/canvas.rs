@@ -3,7 +3,7 @@
 use crate::app::Editor;
 use crate::coop::peer_color;
 use crate::render::{BRUSH, Paint, Renderer, Scene, peer_brush};
-use crate::widgets::{line_width, snap, wheel};
+use crate::widgets::{is_free, line_width, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
     Align2, Color32, FontId, Key, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
@@ -381,7 +381,7 @@ impl Editor {
         if self.canvas.drag == Drag::Pan && !down {
             self.canvas.drag = Drag::None;
         }
-        if command && response.contains_pointer() {
+        if command && is_free(response) {
             if secondary {
                 self.select_layer_at(response);
             }
@@ -408,7 +408,7 @@ impl Editor {
         if response.hovered() && secondary && !modifiers.command {
             self.brush = None;
         }
-        if self.canvas.drag == Drag::None && response.contains_pointer() && pressed {
+        if self.canvas.drag == Drag::None && is_free(response) && pressed {
             let fits = |b: &Brush| {
                 let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
                 kind.is_some_and(|k| b.fits(k))
