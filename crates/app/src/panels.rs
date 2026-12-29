@@ -2,6 +2,7 @@
 
 use crate::app::{Editor, Mode, Panel};
 use crate::assets;
+use crate::automap::Action as Automap;
 use crate::coop::peer_color;
 use crate::proof::Mode as Proof;
 use crate::quads::choose_envelope;
@@ -898,8 +899,9 @@ impl Editor {
         let layer = &group.layers[index];
         let tiles = layer.tiles().map(|t| (t.kind, [t.width, t.height]));
         let physics = tiles.is_some_and(|(kind, _)| kind.is_physics());
+        let is_design = tiles.is_some() && !physics;
         let images: Vec<(Id, String)> = map.images.iter().map(|i| (i.id, i.name.clone())).collect();
-        let old = &layer.props;
+        let old = layer.props.clone();
         let mut p = old.clone();
         Grid::new("layer").num_columns(2).show(ui, |ui| {
             if !physics {
@@ -912,7 +914,7 @@ impl Editor {
                 p.flags = p.flags & !1 | detail as i32;
                 ui.end_row();
             }
-            if tiles.is_some() && !physics {
+            if is_design {
                 pair(ui, "Red/Green", &mut p.color[..2]);
                 pair(ui, "Blue/Alpha", &mut p.color[2..]);
                 p.color = p.color.map(|c| c.clamp(0, 255));
@@ -933,7 +935,23 @@ impl Editor {
                     }
                 });
         }
-        if p != *old {
+        let mut automap = Automap::None;
+        if let (true, Some(image)) = (is_design, p.image) {
+            if p.image != old.image {
+                // The rules of another image have nothing in common with these.
+                p.automapper.iter_mut().for_each(|a| a.config = -1);
+            } else {
+                ui.separator();
+                automap = self.automapper_options(ui, id, image, &mut p.automapper);
+            }
+        }
+        // What the automapper does in response is undone together with the change.
+        if automap != Automap::None {
+            let run = automap == Automap::Run;
+            let label = if run { "Automap" } else { "Edit layer" };
+            self.doc.session.begin_group(label);
+        }
+        if p != old {
             self.doc.session.edit(
                 "Edit layer",
                 Op::SetLayerProps {
@@ -941,6 +959,14 @@ impl Editor {
                     props: p,
                 },
             );
+        }
+        match automap {
+            Automap::None => {}
+            Automap::Changed => self.automap_changed(id, None),
+            Automap::Run => self.automap_layer(id),
+        }
+        if automap != Automap::None {
+            self.doc.session.end_group();
         }
         if let Some((_, size)) = tiles {
             ui.separator();
@@ -954,6 +980,7 @@ impl Editor {
                 let fits = new[0] as u64 * new[1] as u64 <= MAX_LAYER_TILES;
                 let button = eframe::egui::Button::new("Resize");
                 if ui.add_enabled(new != size && fits, button).clicked() {
+                    self.doc.session.begin_group("Resize");
                     self.doc.session.edit(
                         "Resize",
                         Op::Resize {
@@ -962,6 +989,8 @@ impl Editor {
                             height: new[1],
                         },
                     );
+                    self.automap_changed(id, None);
+                    self.doc.session.end_group();
                 }
             });
             ui.data_mut(|d| d.insert_temp(key, new));

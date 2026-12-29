@@ -3,6 +3,7 @@
 //! Every edit is an [`Op`]. Applying one yields its inverse, which gives undo, and sending it to
 //! others gives coop editing. [`Session`] ties both together.
 
+pub mod automap;
 pub mod brush;
 pub mod net;
 mod op;

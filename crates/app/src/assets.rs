@@ -9,6 +9,7 @@ pub static FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
 pub static ICON_FONT: &[u8] =
     include_bytes!("../../../assets/fonts/Font_Awesome_6_Free-Solid-900.otf");
 static EDITOR: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/editor");
+static AUTOMAP: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/automap");
 static MAPRES: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/mapres");
 
 pub struct Pixels {
@@ -17,14 +18,15 @@ pub struct Pixels {
     pub data: Vec<u8>,
 }
 
-/// Shows a file in the file browser of the system.
+/// Shows a file or folder in the file browser of the system.
 pub fn show_file(path: &Path) {
     #[cfg(windows)]
     let result = {
         use std::os::windows::process::CommandExt;
         // Explorer has its own rules for quotes. Paths cannot contain any.
+        let select = if path.is_dir() { "" } else { "/select," };
         std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .raw_arg(format!("{select}\"{}\"", path.display()))
             .spawn()
     };
     #[cfg(not(windows))]
@@ -34,7 +36,10 @@ pub fn show_file(path: &Path) {
         } else {
             "xdg-open"
         };
-        let folder = path.parent().unwrap_or(path);
+        let folder = match path.is_dir() {
+            true => path,
+            false => path.parent().unwrap_or(path),
+        };
         std::process::Command::new(open).arg(folder).spawn()
     };
     if let Err(e) = result {
@@ -95,9 +100,29 @@ pub fn resolve_external_images(map: &mut Map) -> Vec<String> {
     warnings
 }
 
+/// Names come from map files, so they must not lead out of the folder of their kind.
+fn is_file_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':'])
+}
+
+/// Where the user's own automapper rules for an image would be
+pub fn own_rules(image: &str) -> Option<PathBuf> {
+    let folder = ddnet_folder().filter(|_| is_file_name(image))?;
+    Some(
+        folder
+            .join("editor")
+            .join("automap")
+            .join(format!("{image}.rules")),
+    )
+}
+
+pub fn included_rules(image: &str) -> Option<&'static [u8]> {
+    let file = AUTOMAP.get_file(format!("{image}.rules"))?;
+    Some(file.contents())
+}
+
 fn external_image(name: &str) -> Option<Pixels> {
-    // Names come from map files, so they must not lead out of the image folder.
-    if name.contains(['/', '\\', ':']) {
+    if !is_file_name(name) {
         return None;
     }
     let file = format!("{name}.png");

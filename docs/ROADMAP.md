@@ -7,13 +7,12 @@ edited yet.
 
 In the suggested order:
 
-1. Automapper, with DDNet's rule files
-2. Server settings and map details (author, version, credits, license)
-3. Removing, replacing and embedding images
-4. Sounds: list, sources and playback
-5. Moving layers to other groups by dragging, selecting several layers
-6. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-7. Appending maps, tile explanations, other entity tilesets
+1. Server settings and map details (author, version, credits, license)
+2. Removing, replacing and embedding images
+3. Sounds: list, sources and playback
+4. Moving layers to other groups by dragging, selecting several layers
+5. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
+6. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

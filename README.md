@@ -69,6 +69,9 @@ In the envelope editor (**Envelopes** at the bottom):
 | Wheel, Shift + wheel | Zoom horizontally or vertically |
 | Ctrl + left or middle mouse button | Move the view |
 
+Automapper rules are chosen in the options of a tile layer. Rule files in `editor/automap` of DDNet's
+own folder are used as well, and changes to them are noticed while the editor is open.
+
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 

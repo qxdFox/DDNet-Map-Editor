@@ -88,6 +88,7 @@ pub struct Editor {
     pub show_info: bool,
     pub show_interface: bool,
     pub settings: Settings,
+    pub rule_files: crate::automap::RuleFiles,
     /// Tiles between two lines of the grid
     pub grid_factor: i32,
     /// How far the brush is rotated at once
@@ -199,6 +200,7 @@ impl Editor {
             show_info: false,
             show_interface: true,
             settings: Settings::load(assets::data_folder().as_deref()),
+            rule_files: Default::default(),
             grid_factor: 1,
             quarter_turns: 1,
             coop: None,

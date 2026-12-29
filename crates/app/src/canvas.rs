@@ -440,6 +440,7 @@ impl Editor {
                     area,
                     self.destructive,
                 );
+                self.automap_changed(layer, Some(area));
                 self.doc.session.end_group();
             }
             _ => {}
@@ -459,6 +460,7 @@ impl Editor {
             area,
             self.destructive,
         );
+        self.automap_changed(layer, Some(area));
     }
 
     /// Selects the topmost layer that has a tile under the mouse.

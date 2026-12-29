@@ -5,6 +5,7 @@
 
 mod app;
 mod assets;
+mod automap;
 mod camera;
 mod canvas;
 mod coop;
