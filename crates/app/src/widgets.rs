@@ -21,6 +21,12 @@ pub mod icon {
     pub const PAUSE: &str = "\u{f04c}";
     pub const PLAY: &str = "\u{f04b}";
     pub const REDO: &str = "\u{f2f9}";
+    pub const CHEVRON_DOWN: &str = "\u{f13a}";
+    pub const CIRCLE: &str = "\u{f111}";
+    pub const MINUS: &str = "\u{f068}";
+    pub const MUSIC: &str = "\u{f001}";
+    pub const PLUS: &str = "\u{2b}";
+    pub const XMARK: &str = "\u{f00d}";
     pub const UNDO: &str = "\u{f2ea}";
 }
 
@@ -70,7 +76,7 @@ fn font(text: &str, size: f32) -> FontId {
     let is_icon = text
         .chars()
         .next()
-        .is_some_and(|c| ('\u{e000}'..'\u{f900}').contains(&c));
+        .is_some_and(|c| ('\u{e000}'..'\u{f900}').contains(&c) || text == icon::PLUS);
     let family = if is_icon {
         FontFamily::Name("icons".into())
     } else {
@@ -79,12 +85,39 @@ fn font(text: &str, size: f32) -> FontId {
     FontId::new(size, family)
 }
 
+/// Which corners of a button are round. Buttons that belong together touch each other, and only
+/// the outer corners of such a group are round.
+#[derive(Clone, Copy)]
+pub enum Corners {
+    All,
+    None,
+    Left,
+    Right,
+    Top,
+}
+
+impl From<Corners> for CornerRadius {
+    fn from(corners: Corners) -> Self {
+        let [nw, ne, sw, se] = match corners {
+            Corners::All => [3; 4],
+            Corners::None => [0; 4],
+            Corners::Left => [3, 0, 3, 0],
+            Corners::Right => [0, 3, 0, 3],
+            Corners::Top => [3, 3, 0, 0],
+        };
+        Self { nw, ne, sw, se }
+    }
+}
+
 pub struct Button<'a> {
     pub text: &'a str,
     pub look: Look,
     pub tooltip: &'a str,
     pub size: f32,
     pub left_aligned: bool,
+    pub corners: Corners,
+    /// Kept free on the left and right of the text
+    pub margin: f32,
 }
 
 impl<'a> Button<'a> {
@@ -95,35 +128,105 @@ impl<'a> Button<'a> {
             tooltip,
             size: 10.0,
             left_aligned: false,
+            corners: Corners::All,
+            margin: 1.0,
         }
     }
 
-    pub fn show(self, ui: &Ui, rect: Rect, id: impl std::hash::Hash) -> Response {
-        let response = ui.interact(rect, ui.id().with(id), Sense::click());
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        painter.rect_filled(rect, 3.0, self.look.color(response.hovered()));
-        let (align, position) = match self.left_aligned {
-            true => (Align2::LEFT_CENTER, rect.left_center() + vec2(4.0, 0.0)),
-            false => (Align2::CENTER_CENTER, rect.center()),
-        };
-        let color = if self.look == Look::Disabled {
-            Color32::GRAY
-        } else {
-            Color32::WHITE
-        };
-        painter.text(
-            position,
-            align,
-            self.text,
-            font(self.text, self.size),
-            color,
-        );
-        if self.tooltip.is_empty() {
-            response
-        } else {
-            response.on_hover_text(self.tooltip)
-        }
+    pub fn corners(self, corners: Corners) -> Self {
+        Self { corners, ..self }
     }
+
+    pub fn margin(self, margin: f32) -> Self {
+        Self { margin, ..self }
+    }
+
+    pub fn size(self, size: f32) -> Self {
+        Self { size, ..self }
+    }
+
+    pub fn show(self, ui: &Ui, rect: Rect, id: impl std::hash::Hash) -> Response {
+        let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
+        let painter = ui.painter();
+        painter.rect_filled(rect, self.corners, self.look.color(response.hovered()));
+        let inner = rect.shrink2(vec2(self.margin, 0.0));
+        let font = font(self.text, self.size);
+        let mut job = text::LayoutJob::simple_singleline(self.text.into(), font, Color32::WHITE);
+        job.wrap = text::TextWrapping::truncate_at_width(inner.width());
+        let galley = painter.layout_job(job);
+        let align = match self.left_aligned {
+            true => Align2::LEFT_CENTER,
+            false => Align2::CENTER_CENTER,
+        };
+        let position = align.align_size_within_rect(galley.size(), inner).min;
+        painter.galley(position, galley, Color32::WHITE);
+        if response.hovered() && !self.tooltip.is_empty() {
+            set_tooltip(ui.ctx(), self.tooltip);
+        }
+        response
+    }
+}
+
+fn tooltip_id() -> Id {
+    Id::new("tooltip in the status bar")
+}
+
+/// Like DDNet, tooltips are not shown at the mouse but in the status bar.
+fn set_tooltip(ctx: &Context, text: &str) {
+    ctx.data_mut(|d| d.insert_temp(tooltip_id(), text.to_owned()));
+}
+
+pub fn take_tooltip(ctx: &Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp(tooltip_id()))
+}
+
+/// Gives all text of this frame the faint dark outline of DDNet's text. `skip` is the number of
+/// shapes on the background that stay as they are.
+pub fn outline_text(ctx: &Context, background: LayerId, skip: usize) {
+    let pixel = 1.0 / ctx.pixels_per_point();
+    let layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let others = layers.into_iter().filter(|l| *l != background);
+    ctx.graphics_mut(|graphics| {
+        for (layer, skip) in others.map(|l| (l, 0)).chain([(background, skip)]) {
+            let Some(list) = graphics.get_mut(layer) else {
+                continue;
+            };
+            for index in skip..list.next_idx().0 {
+                list.mutate_shape(layers::ShapeIdx(index), |s| {
+                    // Long lists are mostly scrolled out of view.
+                    if s.clip_rect.intersects(s.shape.visual_bounding_rect()) {
+                        add_outline(&mut s.shape, pixel);
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn add_outline(shape: &mut Shape, pixel: f32) {
+    let text = match shape {
+        Shape::Text(text) => text,
+        Shape::Vec(shapes) => return shapes.iter_mut().for_each(|s| add_outline(s, pixel)),
+        _ => return,
+    };
+    let size = text
+        .galley
+        .job
+        .sections
+        .first()
+        .map_or(0.0, |s| s.format.font_id.size);
+    // DDNet's outline gets thicker at 18 pixels.
+    let width = if size / pixel >= 17.9 { 2.0 } else { 1.0 } * pixel;
+    let mut shapes = Vec::with_capacity(9);
+    for i in 0..8 {
+        let mut copy = text.clone();
+        copy.pos += Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * width;
+        // About three of the copies overlap next to an edge, which gives DDNet's 30%.
+        copy.override_text_color = Some(Color32::from_black_alpha(32));
+        shapes.push(Shape::Text(copy));
+    }
+    shapes.push(shape.clone());
+    *shape = Shape::Vec(shapes);
 }
 
 /// Cuts pieces off a rectangle, the way DDNet lays out its interface.
@@ -185,7 +288,7 @@ pub fn setup(ctx: &Context) {
     ctx.set_theme(Theme::Dark);
     ctx.all_styles_mut(|style| {
         for font in style.text_styles.values_mut() {
-            font.size = 9.0;
+            font.size = 10.0;
         }
         style.animation_time = 0.0;
         style.spacing.item_spacing = vec2(4.0, 3.0);
@@ -197,13 +300,16 @@ pub fn setup(ctx: &Context) {
         style.spacing.window_margin = Margin::same(6);
         style.interaction.selectable_labels = false;
         let visuals = &mut style.visuals;
-        visuals.window_fill = Color32::from_black_alpha(235);
+        visuals.window_fill = Color32::from_black_alpha(191);
         visuals.panel_fill = Color32::BLACK;
-        visuals.window_stroke = Stroke::new(1.0, Color32::from_gray(110));
+        visuals.window_stroke =
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(128, 128, 128, 191));
         visuals.window_shadow = Shadow::NONE;
         visuals.popup_shadow = Shadow::NONE;
         visuals.window_corner_radius = CornerRadius::same(3);
         visuals.menu_corner_radius = CornerRadius::same(3);
+        // DDNet does not make light text bolder.
+        visuals.text_alpha_from_coverage = epaint::AlphaFromCoverage::Linear;
         visuals.override_text_color = Some(Color32::WHITE);
         visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
         let w = &mut visuals.widgets;

@@ -50,12 +50,14 @@ impl Editor {
             bar.cut_left(5.0);
             Button {
                 left_aligned: true,
+                margin: 6.5,
+                corners: Corners::Top,
                 ..Button::new(text, Look::Normal, "")
             }
             .show(ui, rect, text)
         };
         let file = item(&mut bar, ui, "File");
-        Popup::menu(&file).show(|ui| {
+        Popup::menu(&file).gap(-1.0).show(|ui| {
             ui.set_width(130.0);
             for (text, keys, action) in [
                 ("New", "Ctrl+N", Action::New),
@@ -97,14 +99,42 @@ impl Editor {
         };
         let button = Button {
             left_aligned: true,
+            margin: 6.5,
+            corners: Corners::Top,
             ..Button::new(&text, look, "")
         };
         if button.show(ui, rect, "coop").clicked() {
             self.coop_form.open ^= true;
         }
 
+        let close = bar.cut_right(15.0);
+        bar.cut_right(5.0);
+        let help = bar.cut_right(15.0);
+        bar.cut_right(5.0);
+        if Button::new("×", Look::Normal, "Exit from the editor.")
+            .show(ui, close, "close")
+            .clicked()
+        {
+            self.unless_unsaved(Action::Quit);
+        }
+        let tooltip = "Open the DDNet Wiki page about mapping in a web browser.";
+        if Button::new("?", Look::Normal, tooltip)
+            .show(ui, help, "help")
+            .clicked()
+        {
+            let page = "https://wiki.ddnet.org/wiki/Mapping";
+            ui.ctx().open_url(eframe::egui::OpenUrl::new_tab(page));
+        }
+
         let [x, y] = mouse.unwrap_or_default().map(|v| v / 32.0);
-        let text = format!("X: {x:.1}, Y: {y:.1}, Z: {:.1}", self.camera.zoom * 100.0);
+        let text = format!(
+            "X: {x:.1}, Y: {y:.1}, Z: {:.1}, T: {:.1}, A: {:.1}, G: {}  {}",
+            self.camera.zoom * 100.0,
+            self.millis / 1000.0,
+            self.animation_speed,
+            self.grid_factor,
+            chrono::Local::now().format("%H:%M"),
+        );
         ui.painter().text(
             bar.right_center(),
             Align2::RIGHT_CENTER,
@@ -114,161 +144,227 @@ impl Editor {
         );
     }
 
+    /// The tab of the map. There is only one, as only one map can be open.
+    fn show_tab(&mut self, ui: &mut Ui, mut row: Rect) {
+        let name = self.tab_name();
+        let font = FontId::proportional(10.0);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(name.clone(), font, Color32::WHITE);
+        let tab = row.cut_left((galley.size().x + 10.0).clamp(60.0, 120.0));
+        let close = row.cut_left(18.0);
+        let button = Button::new(&name, Look::Selected, "The open map.");
+        button.corners(Corners::Left).show(ui, tab, "tab");
+        let modified = self.is_modified();
+        let (icon, size) = match modified && !ui.rect_contains_pointer(close) {
+            true => (icon::CIRCLE, 6.0),
+            false => (icon::XMARK, 9.0),
+        };
+        let tooltip = match modified {
+            true => "Close the map. It has unsaved changes.",
+            false => "Close the map.",
+        };
+        let button = Button::new(icon, Look::Normal, tooltip).size(size);
+        if button
+            .corners(Corners::Right)
+            .show(ui, close, "close tab")
+            .clicked()
+        {
+            self.unless_unsaved(Action::New);
+        }
+    }
+
     pub fn show_toolbar(&mut self, ui: &mut Ui, bar: Rect) {
+        use Corners::{All, Left, None as Middle, Right};
         self.panel_background(ui, bar);
-        let mut bar = bar.shrink(3.0);
-        let mut modes = bar.cut_left(self.toolbox_width - 3.0);
+        let mut bar = bar.shrink(2.0);
+        let mut modes = bar.cut_left(self.toolbox_width);
         modes = modes.cut_bottom(22.0);
-        let half = (modes.width() - 5.0) / 2.0;
-        for (icon, mode, tooltip) in [
-            (icon::LAYERS, Mode::Layers, "Go to layers management."),
-            (icon::IMAGE, Mode::Images, "Go to images management."),
+        let third = (self.toolbox_width - 5.0) / 3.0;
+        for (icon, mode, tooltip, corners) in [
+            (icon::LAYERS, Mode::Layers, "Go to layers management.", Left),
+            (
+                icon::IMAGE,
+                Mode::Images,
+                "Go to images management.",
+                Middle,
+            ),
+            (
+                icon::MUSIC,
+                Mode::Sounds,
+                "Go to the list of sounds.",
+                Right,
+            ),
         ] {
             let button = Button::new(icon, Look::selected(self.mode == mode), tooltip);
-            if button.show(ui, modes.cut_left(half), tooltip).clicked() {
+            let button = button.corners(corners);
+            if button.show(ui, modes.cut_left(third), tooltip).clicked() {
                 self.mode = mode;
             }
         }
-        let mut top = bar.cut_top(21.0);
+        let tabs = bar.cut_top(20.0);
+        self.show_tab(ui, tabs);
         bar.cut_top(5.0);
-        let mut bottom = bar.cut_top(21.0);
+        let mut top = bar.cut_top(22.0);
+        bar.cut_top(5.0);
+        let mut bottom = bar.cut_top(22.0);
 
-        let button = |row: &mut Rect, width, text, look, tooltip| {
-            Button::new(text, look, tooltip)
-                .show(ui, row.cut_left(width), tooltip)
-                .clicked()
+        let button = |row: &mut Rect, width, text, look, corners, tooltip| {
+            let button = Button::new(text, look, tooltip).corners(corners);
+            button.show(ui, row.cut_left(width), tooltip).clicked()
         };
+        let arrow = |row: &mut Rect, tooltip| {
+            let button = Button::new(icon::CHEVRON_DOWN, Look::Normal, tooltip);
+            let button = button.size(8.0).corners(Right);
+            button.show(ui, row.cut_left(14.0), tooltip)
+        };
+        let (normal, selected) = (Look::Normal, Look::selected);
+
+        let tooltip = "[Ctrl+H] Toggle high detail.";
         if button(
             &mut top,
             40.0,
             "HD",
-            Look::selected(self.show_detail),
-            "[Ctrl+H] Toggle high detail.",
+            selected(self.show_detail),
+            All,
+            tooltip,
         ) {
             self.show_detail ^= true;
         }
         top.cut_left(5.0);
-        if button(
-            &mut top,
-            25.0,
-            icon::TO_START,
-            Look::Normal,
-            "Jump to beginning of animation.",
-        ) {
+
+        let tooltip = "Jump to beginning of animation.";
+        if button(&mut top, 25.0, icon::TO_START, normal, Left, tooltip) {
             (self.millis, self.animate) = (0.0, false);
         }
-        let play = if self.animate {
-            icon::PAUSE
-        } else {
-            icon::PLAY
+        let play = match self.animate {
+            true => icon::PAUSE,
+            false => icon::PLAY,
         };
+        let tooltip = "[Ctrl+M] Toggle animation.";
         if button(
             &mut top,
             25.0,
             play,
-            Look::selected(self.animate),
-            "[Ctrl+M] Toggle animation.",
+            selected(self.animate),
+            Middle,
+            tooltip,
         ) {
             self.animate ^= true;
         }
+        let settings = arrow(&mut top, "Change the animation settings.");
+        popup(&settings, false, 90.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Speed");
+                let speed = DragValue::new(&mut self.animation_speed);
+                ui.add(speed.range(0.1..=10.0).speed(0.02));
+            });
+        });
         top.cut_left(5.0);
+
+        let tooltip = "[Ctrl+G] Toggle grid.";
         if button(
             &mut top,
             25.0,
             icon::GRID,
-            Look::selected(self.show_grid),
-            "[Ctrl+G] Toggle grid.",
+            selected(self.show_grid),
+            Left,
+            tooltip,
         ) {
             self.show_grid ^= true;
         }
+        let settings = arrow(&mut top, "Change the grid settings.");
+        popup(&settings, false, 90.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Size");
+                ui.add(
+                    DragValue::new(&mut self.grid_factor)
+                        .range(1..=15)
+                        .speed(0.05),
+                );
+            });
+        });
         top.cut_left(5.0);
-        if button(&mut top, 20.0, "-", Look::Normal, "[-] Zoom out.") {
+
+        if button(&mut top, 20.0, icon::MINUS, normal, Left, "[-] Zoom out.") {
             self.camera.zoom_by(1.331, [0.5; 2]);
         }
-        if button(
-            &mut top,
-            25.0,
-            icon::MAGNIFIER,
-            Look::Normal,
-            "Zoom to normal and remove editor offset.",
-        ) {
+        let tooltip = "Zoom to normal and remove editor offset.";
+        if button(&mut top, 25.0, icon::MAGNIFIER, normal, Middle, tooltip) {
             self.camera.reset_zoom();
         }
-        if button(&mut top, 20.0, "+", Look::Normal, "[+] Zoom in.") {
+        if button(&mut top, 20.0, icon::PLUS, normal, Right, "[+] Zoom in.") {
             self.camera.zoom_by(1.0 / 1.331, [0.5; 2]);
         }
         top.cut_left(5.0);
+
         let (undo, redo) = self.session.history();
-        let (can_undo, can_redo) = (undo.count() > 0, redo.count() > 0);
-        if button(
-            &mut top,
-            25.0,
-            icon::UNDO,
-            Look::enabled(can_undo),
-            "[Ctrl+Z] Undo the last action.",
-        ) {
+        let undo = Look::enabled(undo.count() > 0);
+        let redo = Look::enabled(redo.count() > 0);
+        let tooltip = "[Ctrl+Z] Undo the last action.";
+        if button(&mut top, 25.0, icon::UNDO, undo, Left, tooltip) {
             self.undo();
         }
-        if button(
-            &mut top,
-            25.0,
-            icon::REDO,
-            Look::enabled(can_redo),
-            "[Ctrl+Y] Redo the last action.",
-        ) {
+        let tooltip = "[Ctrl+Y] Redo the last action.";
+        if button(&mut top, 25.0, icon::REDO, redo, Right, tooltip) {
             self.redo();
         }
         top.cut_left(5.0);
+
         let look = Look::enabled(self.brush.is_some());
-        for (how, icon, tooltip) in [
-            (0, icon::FLIP_X, "[N] Flip the brush horizontally."),
-            (1, icon::FLIP_Y, "[M] Flip the brush vertically."),
-            (
-                2,
-                icon::ROTATE_LEFT,
-                "[R] Rotate the brush counter-clockwise.",
-            ),
-            (3, icon::ROTATE_RIGHT, "[T] Rotate the brush clockwise."),
-        ] {
-            if button(&mut top, 25.0, icon, look, tooltip) {
-                self.transform_brush(how);
-            }
+        let tooltip = "[N] Flip the brush horizontally.";
+        if button(&mut top, 25.0, icon::FLIP_X, look, Left, tooltip) {
+            self.transform_brush(0);
+        }
+        let tooltip = "[M] Flip the brush vertically.";
+        if button(&mut top, 25.0, icon::FLIP_Y, look, Right, tooltip) {
+            self.transform_brush(1);
+        }
+        top.cut_left(5.0);
+
+        let tooltip = "[R] Rotate the brush counter-clockwise.";
+        if button(&mut top, 25.0, icon::ROTATE_LEFT, look, Left, tooltip) {
+            self.transform_brush(2);
+        }
+        let text = format!("{}°", self.quarter_turns * 90);
+        let tooltip = "Rotation of the brush in degrees. Drag with the left mouse button.";
+        let amount = Button::new(&text, normal, tooltip).corners(Middle);
+        let amount = amount.show(ui, top.cut_left(30.0), "rotation");
+        if amount.dragged() {
+            let key = amount.id.with("dragged");
+            let mut moved = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+            moved += amount.drag_delta().x;
+            let steps = (moved / 10.0).trunc();
+            self.quarter_turns = (self.quarter_turns as f32 + steps).clamp(1.0, 3.0) as usize;
+            ui.data_mut(|d| d.insert_temp(key, moved - steps * 10.0));
+        }
+        let tooltip = "[T] Rotate the brush clockwise.";
+        if button(&mut top, 25.0, icon::ROTATE_RIGHT, look, Right, tooltip) {
+            self.transform_brush(3);
         }
 
-        if button(
-            &mut bottom,
-            50.0,
-            "Refocus",
-            Look::Normal,
-            "[Home] Restore map focus.",
-        ) {
-            self.camera.position = [0.0; 2];
+        let look = match self.camera.position == [0.0; 2] && self.camera.shift == [0.0; 2] {
+            true => Look::Disabled,
+            false => Look::Selected,
+        };
+        let tooltip = "[Home] Restore map focus.";
+        if button(&mut bottom, 50.0, "Refocus", look, All, tooltip) {
+            self.camera.refocus();
         }
         bottom.cut_left(5.0);
         let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
-        let look = if kind.is_none() {
-            Look::Disabled
-        } else {
-            Look::selected(self.picker_pinned)
+        let look = match kind {
+            Some(_) => selected(self.picker_pinned),
+            None => Look::Disabled,
         };
-        if button(
-            &mut bottom,
-            25.0,
-            icon::BRUSH,
-            look,
-            "[Space] Show the tiles to pick a brush from.",
-        ) {
+        let tooltip = "[Space] Show the tiles to pick a brush from.";
+        if button(&mut bottom, 25.0, icon::BRUSH, look, All, tooltip) {
             self.picker_pinned ^= true;
         }
         bottom.cut_left(5.0);
         let tooltip = "[Ctrl+D] Toggle brush draw mode: preserve or override existing tiles.";
-        if button(
-            &mut bottom,
-            65.0,
-            "Destructive",
-            Look::selected(self.destructive),
-            tooltip,
-        ) {
+        let look = selected(self.destructive);
+        if button(&mut bottom, 65.0, "Destructive", look, All, tooltip) {
             self.destructive ^= true;
         }
         bottom.cut_left(5.0);
@@ -334,7 +430,7 @@ impl Editor {
                 .set_cursor_icon(eframe::egui::CursorIcon::ResizeHorizontal);
         }
         self.toolbox_width = (self.toolbox_width + drag.drag_delta().x).clamp(80.0, 400.0);
-        let inner = rect.shrink2(vec2(3.0, 2.0));
+        let inner = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(3.0, 2.0));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             ScrollArea::vertical()
                 .id_salt(self.mode as u8)
@@ -342,6 +438,7 @@ impl Editor {
                 .show(ui, |ui| match self.mode {
                     Mode::Layers => self.show_layers(ui),
                     Mode::Images => self.show_images(ui),
+                    Mode::Sounds => self.show_sounds(ui),
                 });
         });
     }
@@ -378,7 +475,8 @@ impl Editor {
         };
         let tooltip = "Left click to toggle visibility. Right click to show only this one.";
         let response = Button {
-            size: 7.0,
+            size: 8.0,
+            corners: Corners::Left,
             ..Button::new(icon, look, tooltip)
         }
         .show(ui, rect, ("eye", id));
@@ -419,7 +517,7 @@ impl Editor {
                 });
                 (
                     group.id,
-                    format!("#{i} {}", group.props.name),
+                    format!("#{i} {}", group.props.name).trim_end().to_owned(),
                     rows.collect(),
                 )
             })
@@ -441,10 +539,9 @@ impl Editor {
             );
             let active = layers.iter().any(|l| Some(l.id) == self.selected);
             let tooltip = "Click to select, double click to collapse, right click for options.";
-            let button = Button {
-                left_aligned: true,
-                ..Button::new(&label, Look::selected(active), tooltip)
-            };
+            let button = Button::new(&label, Look::selected(active), tooltip)
+                .margin(5.0)
+                .corners(Corners::Right);
             let response = button.show(ui, rect, ("group", id));
             if response.double_clicked() && !self.collapsed.remove(&id) {
                 self.collapsed.insert(id);
@@ -465,10 +562,9 @@ impl Editor {
                         (false, false) => Look::Normal,
                     };
                     let tooltip = "Select layer. Right click for options.";
-                    let button = Button {
-                        left_aligned: true,
-                        ..Button::new(&layer.label, look, tooltip)
-                    };
+                    let button = Button::new(&layer.label, look, tooltip)
+                        .margin(5.0)
+                        .corners(Corners::Right);
                     let response = button.show(ui, rect, ("layer", layer.id));
                     if response.clicked() || response.secondary_clicked() {
                         self.selected = Some(layer.id);
@@ -476,7 +572,7 @@ impl Editor {
                     popup(&response, true, 150.0, |ui| self.edit_layer(ui, layer.id));
                 }
             }
-            ui.add_space(3.0);
+            ui.add_space(5.0);
         }
         let rect = row(ui);
         if Button::new("Add group", Look::Normal, "Add a new group.")
@@ -496,6 +592,19 @@ impl Editor {
                     group: Box::new(group),
                 },
             );
+        }
+        ui.add_space(4.0);
+        let rect = row(ui);
+        let all = group_ids.iter().all(|id| self.collapsed.contains(id));
+        let text = if all { "Expand all" } else { "Collapse all" };
+        if Button::new(text, Look::Normal, "Expand or collapse all groups.")
+            .show(ui, rect, "collapse all")
+            .clicked()
+        {
+            self.collapsed.clear();
+            if !all {
+                self.collapsed.extend(group_ids);
+            }
         }
     }
 
@@ -738,10 +847,7 @@ impl Editor {
                 } else {
                     "Select image. No layer uses it."
                 };
-                let button = Button {
-                    left_aligned: true,
-                    ..Button::new(name, look, tooltip)
-                };
+                let button = Button::new(name, look, tooltip).margin(5.0);
                 let response = button.show(ui, rect, ("image", id));
                 if response.clicked() {
                     self.selected_image = Some(*id);
@@ -756,6 +862,19 @@ impl Editor {
             .clicked()
         {
             self.add_image();
+        }
+    }
+
+    fn show_sounds(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let width = ui.available_width();
+        ui.vertical_centered(|ui| ui.label("Embedded"));
+        for (index, sound) in self.session.map().sounds.iter().enumerate() {
+            let rect = ui.allocate_space(vec2(width, ROW)).1;
+            let tooltip = "Sounds are kept in the map, but cannot be played or edited yet.";
+            Button::new(&sound.name, Look::Normal, tooltip)
+                .margin(5.0)
+                .show(ui, rect, ("sound", index));
         }
     }
 
@@ -828,9 +947,12 @@ impl Editor {
     pub fn show_status(&mut self, ui: &mut Ui, bar: Rect) {
         self.panel_background(ui, bar);
         let mut bar = bar.shrink(2.0);
-        for (panel, text) in [(Panel::Log, "Log"), (Panel::History, "History")] {
+        for (panel, text, tooltip) in [
+            (Panel::Log, "Log", "Toggle the list of messages."),
+            (Panel::History, "History", "Toggle the editor history."),
+        ] {
             let look = Look::selected(self.panel == panel);
-            if Button::new(text, look, "")
+            if Button::new(text, look, tooltip)
                 .show(ui, bar.cut_right(100.0), text)
                 .clicked()
             {
@@ -847,7 +969,10 @@ impl Editor {
             .message
             .as_ref()
             .filter(|(_, time)| time.elapsed() < shown);
-        let text = if self.is_saving() {
+        let tooltip = take_tooltip(ui.ctx());
+        let text = if let Some(tooltip) = &tooltip {
+            tooltip
+        } else if self.is_saving() {
             "Saving..."
         } else if let Some((message, time)) = message {
             ui.ctx()
@@ -860,7 +985,7 @@ impl Editor {
         };
         let painter = ui.painter().with_clip_rect(bar);
         painter.text(
-            bar.left_center(),
+            bar.left_center() + vec2(1.5, 0.0),
             Align2::LEFT_CENTER,
             text,
             FontId::proportional(10.0),

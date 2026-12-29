@@ -2,7 +2,7 @@
 //!
 //! One command per line, positions in points:
 //! `move X Y`, `down|up left|right|middle`, `wheel LINES`, `key [ctrl+][shift+]NAME`,
-//! `hold NAME`, `release NAME`, `text WORDS`, `wait FRAMES`, `shot FILE.png`, `fps FRAMES`,
+//! `hold NAME`, `release NAME`, `text WORDS`, `wait FRAMES`, `shot FILE.png`, `fullscreen`, `size WIDTH HEIGHT` in pixels, `fps FRAMES`,
 //! `idle SECONDS` (counts the frames that are drawn without input), `quit`
 
 use eframe::egui::*;
@@ -122,6 +122,10 @@ impl Script {
                 pressed: command == "down",
                 modifiers: input.modifiers,
             }),
+            "size" => ctx.send_viewport_cmd(ViewportCommand::InnerSize(
+                vec2(number(0), number(1)) / ctx.pixels_per_point(),
+            )),
+            "fullscreen" => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true)),
             "wheel" => input.events.push(Event::MouseWheel {
                 unit: MouseWheelUnit::Line,
                 delta: vec2(0.0, number(0)),

@@ -22,6 +22,7 @@ const AUTOSAVES_PER_MAP: usize = 10;
 pub enum Mode {
     Layers,
     Images,
+    Sounds,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,6 +89,11 @@ pub struct Editor {
     pub show_interface: bool,
     pub animate: bool,
     pub millis: f64,
+    pub animation_speed: f64,
+    /// Tiles between two lines of the grid
+    pub grid_factor: i32,
+    /// How far the brush is rotated at once
+    pub quarter_turns: usize,
 
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
@@ -192,6 +198,9 @@ impl Editor {
             show_interface: true,
             animate: false,
             millis: 0.0,
+            animation_speed: 1.0,
+            grid_factor: 1,
+            quarter_turns: 1,
             coop: None,
             coop_form: Default::default(),
             confirm: None,
@@ -296,6 +305,13 @@ impl Editor {
     fn file_name(&self) -> String {
         let name = self.path.as_ref().and_then(|p| p.file_stem());
         name.map_or("unnamed".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    pub fn tab_name(&self) -> String {
+        match &self.path {
+            Some(_) => self.file_name(),
+            None => "Unnamed".into(),
+        }
     }
 
     fn file_dialog(&self) -> rfd::FileDialog {
@@ -512,7 +528,7 @@ impl Editor {
                 9 => self.show_info ^= true,
                 10 => self.destructive ^= true,
                 11 => self.show_interface ^= true,
-                12 => self.camera.position = [0.0; 2],
+                12 => self.camera.refocus(),
                 _ => self.toggle_physics_layers(),
             }
         }
@@ -527,11 +543,8 @@ impl Editor {
                 .copied();
         }
         if mode_step != 0 {
-            self.mode = if self.mode == Mode::Layers {
-                Mode::Images
-            } else {
-                Mode::Layers
-            };
+            let modes = [Mode::Layers, Mode::Images, Mode::Sounds];
+            self.mode = modes[(self.mode as i32 + mode_step).rem_euclid(3) as usize];
         }
         for (key, _) in brush_keys
             .iter()
@@ -553,8 +566,8 @@ impl Editor {
         match how {
             0 => brush.flip_x(),
             1 => brush.flip_y(),
-            2 => brush.rotate_ccw(),
-            _ => brush.rotate_cw(),
+            2 => (0..self.quarter_turns).for_each(|_| brush.rotate_ccw()),
+            _ => (0..self.quarter_turns).for_each(|_| brush.rotate_cw()),
         }
     }
 
@@ -583,6 +596,12 @@ impl Editor {
         let wanted = (height / DESIGN_HEIGHT * 20.0).round() / 20.0;
         if height > 0.0 && (wanted - scale).abs() > 0.01 {
             self.ctx.set_pixels_per_point(wanted);
+        }
+        // With outlines of whole pixels there are no gaps between them and what they surround.
+        let outline = scale.round().max(1.0) / scale;
+        if self.ctx.style().visuals.window_stroke.width != outline {
+            self.ctx
+                .all_styles_mut(|style| style.visuals.window_stroke.width = outline);
         }
     }
 
@@ -634,13 +653,15 @@ impl eframe::App for Editor {
             self.select_game_layer();
         }
         if self.animate {
-            self.millis += ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0;
+            self.millis +=
+                ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.animation_speed;
             ctx.request_repaint();
         }
 
         if self.is_loading() {
             Modal::new("loading".into()).show(ctx, |ui| ui.label("Opening the map..."));
         }
+        let mut background = (LayerId::background(), 0);
         CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
@@ -648,13 +669,16 @@ impl eframe::App for Editor {
                 let mut bars = None;
                 if self.show_interface {
                     let menu = area.cut_top(20.0);
-                    let toolbar = area.cut_top(53.0);
+                    let toolbar = area.cut_top(78.0);
                     let toolbox = area.cut_left(self.toolbox_width);
                     let status = area.cut_bottom(16.0);
                     let panel = (self.panel != Panel::None).then(|| area.cut_bottom(130.0));
                     bars = Some((menu, toolbar, toolbox, status, panel));
                 }
                 let mouse = self.show_canvas(ui, area);
+                // Maps can show thousands of numbers, which have a cheaper shadow.
+                let layer = ui.layer_id();
+                background = (layer, ctx.graphics_mut(|g| g.entry(layer).next_idx().0));
                 if let Some((menu, toolbar, toolbox, status, panel)) = bars {
                     self.show_menu(ui, menu, mouse);
                     self.show_toolbar(ui, toolbar);
@@ -668,6 +692,7 @@ impl eframe::App for Editor {
             });
         self.coop_window();
         self.confirm_window();
+        outline_text(ctx, background.0, background.1);
         self.update_title();
     }
 }

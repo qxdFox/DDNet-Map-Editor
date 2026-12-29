@@ -101,7 +101,11 @@ fn line(from: [i32; 2], to: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
 }
 
 fn outline(painter: &Painter, rect: Rect, color: Color32) {
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, color), StrokeKind::Middle);
+    // Exactly one pixel wide, like in DDNet.
+    let pixel = 1.0 / painter.pixels_per_point();
+    let snap = |p: Pos2| (p / pixel).round() * pixel;
+    let rect = Rect::from_min_max(snap(rect.min), snap(rect.max));
+    painter.rect_stroke(rect, 0.0, Stroke::new(pixel, color), StrokeKind::Inside);
 }
 
 fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
@@ -527,11 +531,16 @@ impl Editor {
             }
         }
         if self.show_grid {
-            let step = TILE / world.scale();
+            let spacing = TILE * self.grid_factor as f32;
+            let step = spacing / world.scale();
             if step > 4.0 {
                 let stroke = Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 0, 0, 90));
                 let area = painter.clip_rect();
-                let start = world.screen(tile_at(world.world(area.min)).map(|v| v as f32 * TILE));
+                let start = world.screen(
+                    world
+                        .world(area.min)
+                        .map(|v| (v / spacing).floor() * spacing),
+                );
                 for i in 0..=(area.width() / step) as i32 + 1 {
                     painter.vline(start.x + i as f32 * step, area.y_range(), stroke);
                 }

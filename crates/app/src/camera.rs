@@ -63,6 +63,11 @@ impl Camera {
         self.anchor = anchor;
     }
 
+    pub fn refocus(&mut self) {
+        self.position = [0.0; 2];
+        self.shift = [0.0; 2];
+    }
+
     pub fn reset_zoom(&mut self) {
         self.shift = [0.0; 2];
         self.target_zoom = 1.0;
