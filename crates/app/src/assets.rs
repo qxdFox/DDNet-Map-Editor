@@ -1,0 +1,119 @@
+//! Files that are part of the program, and finding images on the disk.
+
+use ddmap::{Image, Map};
+use include_dir::{Dir, include_dir};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub static FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
+pub static ICON_FONT: &[u8] =
+    include_bytes!("../../../assets/fonts/Font_Awesome_6_Free-Solid-900.otf");
+static EDITOR: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/editor");
+static MAPRES: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/mapres");
+
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
+    let image = image::load_from_memory(bytes)
+        .map_err(|e| e.to_string())?
+        .into_rgba8();
+    Ok(Pixels {
+        width: image.width(),
+        height: image.height(),
+        data: image.into_raw(),
+    })
+}
+
+/// One of the images in `assets/editor`.
+pub fn editor_image(name: &str) -> Pixels {
+    let file = EDITOR
+        .get_file(format!("{name}.png"))
+        .expect("the image is included");
+    decode_png(file.contents()).expect("included images are valid")
+}
+
+/// DDNet's user folder, where people keep their maps and images.
+pub fn ddnet_folder() -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let folder = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?).join("DDNet")
+    } else if cfg!(target_os = "macos") {
+        home()?.join("Library/Application Support/DDNet")
+    } else {
+        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        data.or_else(|| Some(home()?.join(".local/share")))?
+            .join("ddnet")
+    };
+    folder.is_dir().then_some(folder)
+}
+
+/// Loads the pixels of images that the map only refers to by name.
+pub fn resolve_external_images(map: &mut Map) -> Vec<String> {
+    let mut warnings = vec![];
+    for image in map
+        .images
+        .iter_mut()
+        .filter(|i| i.external && i.pixels.is_none())
+    {
+        match external_image(&image.name) {
+            Some(pixels) => {
+                (image.width, image.height) = (pixels.width, pixels.height);
+                image.pixels = Some(Arc::new(pixels.data));
+            }
+            None => warnings.push(format!("External image '{}' was not found", image.name)),
+        }
+    }
+    warnings
+}
+
+fn external_image(name: &str) -> Option<Pixels> {
+    // Names come from map files, so they must not lead out of the image folder.
+    if name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let file = format!("{name}.png");
+    if let Some(file) = MAPRES.get_file(&file) {
+        return decode_png(file.contents()).ok();
+    }
+    decode_png(&std::fs::read(ddnet_folder()?.join("mapres").join(file)).ok()?).ok()
+}
+
+pub fn load_image(path: &Path, id: ddmap::Id) -> Result<Image, String> {
+    let pixels = decode_png(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+    let name = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // Images that every client has do not need to be stored in the map.
+    let external = MAPRES.get_file(format!("{name}.png")).is_some();
+    Ok(Image {
+        id,
+        name,
+        width: pixels.width,
+        height: pixels.height,
+        external,
+        pixels: Some(Arc::new(pixels.data)),
+    })
+}
+
+/// Where the editor keeps its own files, such as autosaves.
+pub fn data_folder() -> Option<PathBuf> {
+    let variable = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(windows) {
+        variable("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        variable("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        variable("XDG_DATA_HOME").or_else(|| variable("HOME").map(|home| home.join(".local/share")))
+    };
+    Some(base?.join("DDNet Map Editor"))
+}

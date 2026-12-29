@@ -1,0 +1,324 @@
+//! Picking up, transforming and painting tiles, with the rules of the DDNet editor.
+
+use crate::tiles::*;
+use crate::{Op, Session};
+use ddmap::*;
+use std::sync::Arc;
+
+/// Values given to newly picked special tiles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Numbers {
+    pub tele: u8,
+    pub tele_checkpoint: u8,
+    pub switch: u8,
+    pub switch_delay: u8,
+    pub tune: u8,
+    pub force: u8,
+    pub max_speed: u8,
+    pub angle: i16,
+}
+
+impl Default for Numbers {
+    fn default() -> Self {
+        Self {
+            tele: 1,
+            tele_checkpoint: 1,
+            switch: 1,
+            switch_delay: 0,
+            tune: 1,
+            force: 50,
+            max_speed: 0,
+            angle: 0,
+        }
+    }
+}
+
+impl Numbers {
+    /// Cell for a tile that was picked from the tileset.
+    pub fn picked(&self, kind: TilesKind, index: u8) -> Cell {
+        let mut cell = Cell {
+            index,
+            ..Default::default()
+        };
+        if index == 0 || !is_valid(kind, index) {
+            return cell;
+        }
+        match kind {
+            TilesKind::Tele if is_tele_checkpoint(index) => cell.number = self.tele_checkpoint,
+            TilesKind::Tele if tele_uses_number(index) => cell.number = self.tele,
+            TilesKind::Switch => (cell.number, cell.extra) = (self.switch, self.switch_delay),
+            TilesKind::Tune => cell.number = self.tune,
+            TilesKind::Speedup => {
+                (cell.number, cell.extra, cell.angle) = (self.force, self.max_speed, self.angle);
+            }
+            _ => {}
+        }
+        cell
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Brush {
+    pub tiles: Tiles,
+}
+
+impl Brush {
+    /// Copies the rectangle at the given tile position, limited to the layer.
+    pub fn grab(from: &Tiles, x: i32, y: i32, w: i32, h: i32) -> Option<Self> {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = (
+            (x + w).min(from.width as i32),
+            (y + h).min(from.height as i32),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let mut tiles = Tiles::new(from.kind, (x1 - x0) as u32, (y1 - y0) as u32);
+        let cells = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y)));
+        for ((x, y), cell) in cells.zip(tiles.cells_mut()) {
+            *cell = from.get(x, y).unwrap_or_default();
+        }
+        Some(Self { tiles })
+    }
+
+    /// Copies a rectangle of the 16x16 tileset.
+    pub fn pick(
+        kind: TilesKind,
+        numbers: &Numbers,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> Option<Self> {
+        let mut palette = Tiles::new(kind, 16, 16);
+        for (i, cell) in palette.cells_mut().iter_mut().enumerate() {
+            *cell = numbers.picked(kind, i as u8);
+        }
+        Self::grab(&palette, x, y, w, h)
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.tiles.cells.iter().all(|c| c.index == 0)
+    }
+
+    /// Game and front tiles are interchangeable, everything else only fits its own layer type.
+    pub fn fits(&self, kind: TilesKind) -> bool {
+        let class = |k| {
+            if k == TilesKind::Front {
+                TilesKind::Game
+            } else {
+                k
+            }
+        };
+        class(self.tiles.kind) == class(kind)
+    }
+
+    fn flip(&mut self, horizontal: bool) {
+        let t = &mut self.tiles;
+        let width = t.width as usize;
+        if horizontal {
+            t.cells_mut()
+                .chunks_exact_mut(width)
+                .for_each(<[Cell]>::reverse);
+        } else {
+            let rows = t.cells.chunks_exact(width).rev();
+            t.cells = Arc::new(rows.flatten().copied().collect());
+        }
+        let kind = t.kind;
+        for cell in t.cells_mut() {
+            match kind {
+                TilesKind::Tele | TilesKind::Tune => {}
+                TilesKind::Speedup if cell.index == 0 => {}
+                TilesKind::Speedup => {
+                    let mirror = if horizontal { 180 } else { 360 };
+                    cell.angle = (mirror - cell.angle % 360 + 360) % 360;
+                }
+                kind if kind.is_physics() && !is_rotatable(cell.index) => cell.flags = 0,
+                _ => {
+                    let sideways = cell.flags & TILEFLAG_ROTATE != 0;
+                    cell.flags ^= if horizontal != sideways {
+                        TILEFLAG_XFLIP
+                    } else {
+                        TILEFLAG_YFLIP
+                    };
+                }
+            }
+        }
+    }
+
+    pub fn flip_x(&mut self) {
+        self.flip(true);
+    }
+
+    pub fn flip_y(&mut self) {
+        self.flip(false);
+    }
+
+    pub fn rotate_cw(&mut self) {
+        let old = &self.tiles;
+        let mut new = Tiles::new(old.kind, old.height, old.width);
+        let positions = (0..old.width).flat_map(|x| (0..old.height).rev().map(move |y| (x, y)));
+        for ((x, y), cell) in positions.zip(new.cells_mut()) {
+            *cell = old.cells[(y * old.width + x) as usize];
+            match old.kind {
+                TilesKind::Tele | TilesKind::Tune => {}
+                TilesKind::Speedup if cell.index == 0 => {}
+                TilesKind::Speedup => cell.angle = (cell.angle + 90).rem_euclid(360),
+                kind if kind.is_physics() && !is_rotatable(cell.index) => cell.flags = 0,
+                _ => {
+                    if cell.flags & TILEFLAG_ROTATE != 0 {
+                        cell.flags ^= TILEFLAG_XFLIP | TILEFLAG_YFLIP;
+                    }
+                    cell.flags ^= TILEFLAG_ROTATE;
+                }
+            }
+        }
+        self.tiles = new;
+    }
+
+    pub fn rotate_ccw(&mut self) {
+        (0..3).for_each(|_| self.rotate_cw());
+    }
+
+    /// Shift + mouse wheel: changes the numbers of special tiles, or the angle of speedups.
+    pub fn adjust(&mut self, by: i16) {
+        let kind = self.tiles.kind;
+        for cell in self.tiles.cells_mut().iter_mut().filter(|c| c.index != 0) {
+            match kind {
+                TilesKind::Speedup => cell.angle = (cell.angle + by).rem_euclid(360),
+                TilesKind::Tele | TilesKind::Switch | TilesKind::Tune if cell.number != 0 => {
+                    cell.number = ((cell.number as i16 - 1 + by).rem_euclid(255) + 1) as u8;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Gives all tiles the current values, after those were edited.
+    pub fn apply_numbers(&mut self, numbers: &Numbers) {
+        let kind = self.tiles.kind;
+        for cell in self.tiles.cells_mut().iter_mut().filter(|c| c.index != 0) {
+            let fresh = numbers.picked(kind, cell.index);
+            (cell.number, cell.extra, cell.angle) = match kind {
+                TilesKind::Tele | TilesKind::Tune | TilesKind::Switch | TilesKind::Speedup => {
+                    (fresh.number, fresh.extra, fresh.angle)
+                }
+                _ => (cell.number, cell.extra, cell.angle),
+            };
+        }
+    }
+}
+
+/// Paints a `w` x `h` area at the given tile position, repeating the brush, or clears the area
+/// if there is none. Without `destructive`, existing tiles are kept.
+pub fn paint(
+    session: &mut Session,
+    layer: Id,
+    brush: Option<&Brush>,
+    [x, y, w, h]: [i32; 4],
+    destructive: bool,
+) {
+    let map = session.map();
+    let Some(tiles) = map.layer(layer).and_then(Layer::tiles) else {
+        return;
+    };
+    let kind = tiles.kind;
+    if brush.is_some_and(|b| !b.fits(kind)) {
+        return;
+    }
+    let destructive = destructive || brush.is_none_or(Brush::is_blank);
+    let front = map
+        .physics_layer(TilesKind::Front)
+        .map(|l| (l.id, l.tiles().unwrap()));
+    let game = map.physics_layer(TilesKind::Game).and_then(Layer::tiles);
+
+    let mut cells = vec![];
+    let mut front_cells = vec![];
+    for ty in y.max(0)..(y + h).min(tiles.height as i32) {
+        for tx in x.max(0)..(x + w).min(tiles.width as i32) {
+            let mut new = brush.map_or(Cell::default(), |b| {
+                let (bx, by) = (
+                    (tx - x) as u32 % b.tiles.width,
+                    (ty - y) as u32 % b.tiles.height,
+                );
+                b.tiles.cells[(by * b.tiles.width + bx) as usize]
+            });
+            if !is_valid(kind, new.index) {
+                new = Cell::default();
+            }
+            let old = tiles.get(tx, ty).unwrap_or_default();
+            let on_front = front.and_then(|(_, t)| t.get(tx, ty)).unwrap_or_default();
+            let mut occupied = old.index != 0;
+            if new.index == THROUGH_CUT {
+                occupied |= match kind {
+                    TilesKind::Game => on_front.index != 0,
+                    TilesKind::Front => game
+                        .and_then(|g| g.get(tx, ty))
+                        .is_some_and(|c| c.index != 0),
+                    _ => false,
+                };
+            }
+            if occupied && !destructive {
+                continue;
+            }
+            let at = (tx as u16, ty as u16);
+            if kind == TilesKind::Game {
+                // Special hookthrough consists of two tiles that are placed and removed together.
+                if new.index == THROUGH_CUT {
+                    front_cells.push((at.0, at.1, new));
+                    new = Cell {
+                        index: NOHOOK,
+                        ..Default::default()
+                    };
+                } else if on_front.index == THROUGH_CUT {
+                    front_cells.push((at.0, at.1, Cell::default()));
+                }
+            }
+            if new != old {
+                cells.push((at.0, at.1, new));
+            }
+        }
+    }
+    let front_id = front.map(|(id, _)| id);
+    if !front_cells.is_empty() {
+        let front_id = match front_id {
+            Some(id) => id,
+            None => match add_physics_layer(session, TilesKind::Front) {
+                Some(id) => id,
+                None => return,
+            },
+        };
+        session.edit(
+            "Brush",
+            Op::SetCells {
+                layer: front_id,
+                cells: front_cells,
+            },
+        );
+    }
+    if !cells.is_empty() {
+        session.edit("Brush", Op::SetCells { layer, cells });
+    }
+}
+
+pub fn add_physics_layer(session: &mut Session, kind: TilesKind) -> Option<Id> {
+    let id = session.new_id();
+    let group = session.map().game_group()?;
+    let game = session.map().physics_layer(TilesKind::Game)?.tiles()?;
+    let layer = Layer {
+        id,
+        props: LayerProps {
+            name: kind.name().into(),
+            ..Default::default()
+        },
+        content: LayerContent::Tiles(Tiles::new(kind, game.width, game.height)),
+    };
+    let op = Op::InsertLayer {
+        group: group.id,
+        index: group.layers.len() as u32,
+        layer: Box::new(layer),
+    };
+    session
+        .edit(&format!("Add {} layer", kind.name()), op)
+        .then_some(id)
+}

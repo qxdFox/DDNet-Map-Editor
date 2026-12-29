@@ -1,0 +1,15 @@
+[package]
+name = "session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The edited document: operations, undo, brushes and coop networking"
+
+[dependencies]
+ddmap.workspace = true
+flate2.workspace = true
+serde.workspace = true
+postcard = { version = "1", features = ["use-std"] }
+
+[lints]
+workspace = true

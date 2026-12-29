@@ -1,0 +1,280 @@
+//! The coop side of the editor: hosting, joining and showing the others.
+
+use crate::app::Editor;
+use eframe::egui::*;
+use session::Session;
+use session::net::*;
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::time::{Duration, Instant};
+
+const CURSOR_INTERVAL: Duration = Duration::from_millis(40);
+
+pub struct Peer {
+    pub name: String,
+    pub cursor: Option<Cursor>,
+}
+
+pub struct Coop {
+    client: Client,
+    server: Option<Server>,
+    /// Own client number, once connected
+    id: Option<u32>,
+    pub peers: BTreeMap<u32, Peer>,
+    last_cursor: Option<Cursor>,
+    last_sent: Instant,
+}
+
+pub struct Form {
+    pub open: bool,
+    name: String,
+    address: String,
+    port: u16,
+    password: String,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        // Not the name of the user account, as that is often a real name.
+        let name = "nameless tee".into();
+        Self {
+            open: false,
+            name,
+            address: String::new(),
+            port: DEFAULT_PORT,
+            password: String::new(),
+        }
+    }
+}
+
+pub fn peer_color(id: u32) -> Color32 {
+    ecolor::Hsva::new((id as f32 * 0.618).fract(), 0.75, 1.0, 1.0).into()
+}
+
+impl Editor {
+    fn connect(&mut self, address: String, host: Option<Server>) {
+        let login = Login {
+            name: self.coop_form.name.clone(),
+            password: self.coop_form.password.clone(),
+            host_token: host.as_ref().map(Server::host_token),
+        };
+        let ctx = self.ctx.clone();
+        self.coop = Some(Coop {
+            client: Client::connect(address, login, move || ctx.request_repaint()),
+            server: host,
+            id: None,
+            peers: BTreeMap::new(),
+            last_cursor: None,
+            last_sent: Instant::now(),
+        });
+    }
+
+    fn host(&mut self) {
+        self.session.end_group();
+        let form = &self.coop_form;
+        // Scripted test runs must not be reachable from outside.
+        let interface = if cfg!(feature = "script") {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        match Server::start(
+            self.session.map().clone(),
+            interface,
+            form.port,
+            form.password.clone(),
+        ) {
+            Ok(server) => {
+                let address = format!("127.0.0.1:{}", server.port());
+                // From here on, edits are collected for the server.
+                self.session.go_online();
+                self.connect(address, Some(server));
+            }
+            Err(e) => self.notify(format!("Could not host on port {}: {e}", form.port)),
+        }
+    }
+
+    pub fn leave_coop(&mut self) {
+        self.coop = None;
+        self.session.go_offline();
+    }
+
+    pub fn update_coop(&mut self) {
+        while let Some(message) = self.coop.as_ref().and_then(|c| c.client.poll()) {
+            let coop = self.coop.as_mut().unwrap();
+            match message {
+                Err(reason) => {
+                    self.leave_coop();
+                    self.notify(format!("Coop: {reason}"));
+                }
+                Ok(ToClient::Welcome { client, map, peers }) => {
+                    coop.id = Some(client);
+                    let peer = |(id, name)| (id, Peer { name, cursor: None });
+                    coop.peers = peers.into_iter().map(peer).collect();
+                    if let Some(map) = map {
+                        let mut session = Session::new(*map);
+                        session.go_online();
+                        self.open_session(session, None);
+                    }
+                    self.session.set_client(client);
+                    self.notify("Coop: connected".into());
+                }
+                Ok(ToClient::Op { client, seq, op }) => {
+                    if coop.id == Some(client) {
+                        self.session.acknowledge(seq);
+                    } else {
+                        self.session.receive(&op);
+                    }
+                }
+                Ok(ToClient::Cursor { client, cursor }) => {
+                    if let Some(peer) = coop.peers.get_mut(&client) {
+                        peer.cursor = Some(cursor);
+                    }
+                }
+                Ok(ToClient::Joined { client, name }) => {
+                    self.log.push(format!("Coop: {name} joined"));
+                    self.message = Some((format!("{name} joined"), Instant::now()));
+                    coop.peers.insert(client, Peer { name, cursor: None });
+                }
+                Ok(ToClient::Left { client }) => {
+                    if let Some(peer) = coop.peers.remove(&client) {
+                        self.notify(format!("Coop: {} left", peer.name));
+                    }
+                }
+                Ok(ToClient::Rejected(_) | ToClient::Ping) => {}
+            }
+        }
+    }
+
+    /// Sends local edits and, not too often, the position of the mouse.
+    pub fn send_coop(&mut self, mouse: Option<[f32; 2]>) {
+        let Some(coop) = &mut self.coop else { return };
+        for (seq, op) in self.session.take_outbox() {
+            coop.client.send(ToServer::Op { seq, op });
+        }
+        let Some(position) = mouse.filter(|_| coop.id.is_some()) else {
+            return;
+        };
+        let cursor = Cursor {
+            position,
+            layer: self.selected,
+        };
+        if Some(&cursor) != coop.last_cursor.as_ref() {
+            let elapsed = coop.last_sent.elapsed();
+            if elapsed < CURSOR_INTERVAL {
+                self.ctx.request_repaint_after(CURSOR_INTERVAL - elapsed);
+                return;
+            }
+            coop.client.send(ToServer::Cursor(cursor));
+            (coop.last_cursor, coop.last_sent) = (Some(cursor), Instant::now());
+        }
+    }
+
+    pub fn coop_window(&mut self) {
+        if !self.coop_form.open {
+            return;
+        }
+        let mut open = true;
+        let ctx = self.ctx.clone();
+        Window::new("Coop")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(210.0)
+            .default_pos([110.0, 80.0])
+            .show(&ctx, |ui| match &self.coop {
+                Some(_) => self.coop_status(ui),
+                None => self.coop_login(ui),
+            });
+        self.coop_form.open &= open;
+    }
+
+    fn coop_login(&mut self, ui: &mut Ui) {
+        let (mut host, mut join) = (false, false);
+        let form = &mut self.coop_form;
+        Grid::new("login").num_columns(2).show(ui, |ui| {
+            ui.label("Your name");
+            ui.add(TextEdit::singleline(&mut form.name).char_limit(24));
+            ui.end_row();
+            ui.label("Password");
+            ui.add(
+                TextEdit::singleline(&mut form.password)
+                    .password(true)
+                    .char_limit(128),
+            );
+            ui.end_row();
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            ui.add(DragValue::new(&mut form.port).range(1024..=65535));
+            host = ui.button("Host this map").clicked();
+        });
+        ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone with it can edit.");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut form.address)
+                    .hint_text("address:port")
+                    .desired_width(120.0),
+            );
+            let ready = !form.address.trim().is_empty();
+            join = ui
+                .add_enabled(ready, eframe::egui::Button::new("Join"))
+                .clicked();
+        });
+        ui.small("Connections are not encrypted, so do not reuse an important password.");
+        if host {
+            self.host();
+        }
+        if join {
+            self.unless_unsaved(crate::app::Action::Join);
+        }
+    }
+
+    pub fn join(&mut self) {
+        self.connect(self.coop_form.address.clone(), None);
+    }
+
+    fn coop_status(&mut self, ui: &mut Ui) {
+        let Some(coop) = &self.coop else { return };
+        match (&coop.server, coop.id) {
+            (_, None) => ui.label("Connecting..."),
+            (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
+            (None, _) => ui.label("Connected"),
+        };
+        let mut jump = None;
+        for (id, peer) in &coop.peers {
+            ui.horizontal(|ui| {
+                ui.colored_label(peer_color(*id), &peer.name);
+                if let Some(cursor) = peer.cursor {
+                    jump = ui
+                        .small_button("Go to")
+                        .clicked()
+                        .then_some(cursor.position)
+                        .or(jump);
+                }
+            });
+        }
+        if coop.peers.is_empty() {
+            ui.weak("Nobody else is here yet.");
+        }
+        if let Some(position) = jump {
+            self.camera.position = position;
+        }
+        let text = if coop.server.is_some() {
+            "Stop hosting"
+        } else {
+            "Leave"
+        };
+        if ui.button(text).clicked() {
+            self.leave_coop();
+        }
+    }
+
+    pub fn other_peers(&self) -> impl Iterator<Item = (u32, &Peer)> {
+        let coop = self.coop.as_ref();
+        coop.into_iter()
+            .flat_map(|c| c.peers.iter().map(|(id, p)| (*id, p)))
+    }
+}

@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/ddmap", "crates/session", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+
+[workspace.dependencies]
+ddmap = { path = "crates/ddmap" }
+session = { path = "crates/session" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+rayon = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+
+# Keep development builds usable on big maps: optimise dependencies fully and our code lightly.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[workspace.lints.clippy]
+# Indices are clearer when walking over the x and y of several values at once.
+needless_range_loop = "allow"

@@ -1,0 +1,960 @@
+//! Draws maps with the GPU.
+//!
+//! The cost of a tile layer depends on the pixels it covers, not on its size: the tile indices
+//! are in a texture and the layer is a single rectangle. Editing tiles uploads only those tiles.
+
+use bytemuck::{Pod, Zeroable};
+use ddmap::*;
+use eframe::egui_wgpu::{CallbackTrait, RenderState, wgpu};
+use rayon::prelude::*;
+use session::Change;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+use wgpu::util::DeviceExt;
+
+/// Tile layers are split into textures of this size, as GPUs limit the size of textures.
+const CHUNK: u32 = 4096;
+const UNIFORM_STRIDE: u64 = 256;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DrawUniform {
+    view: [f32; 4],
+    color: [f32; 4],
+    origin: [f32; 2],
+    size: [f32; 2],
+    arrows: u32,
+    padding: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct QuadInstance {
+    points: [[f32; 2]; 5],
+    texcoords: [[f32; 2]; 4],
+    colors: [[f32; 4]; 4],
+    slots: [u32; 2],
+}
+
+struct Texture {
+    /// All 256 tiles as an array; the fallback for sizes that are not divisible by 16
+    tileset: wgpu::BindGroup,
+    image: wgpu::BindGroup,
+    /// Identifies the uploaded pixels
+    source: Option<Arc<Vec<u8>>>,
+}
+
+struct Chunk {
+    origin: [u32; 2],
+    size: [u32; 2],
+    texture: wgpu::Texture,
+    bind: wgpu::BindGroup,
+}
+
+struct TileBuffer {
+    size: [u32; 2],
+    chunks: Vec<Chunk>,
+}
+
+struct QuadBuffer {
+    count: u32,
+    buffer: wgpu::Buffer,
+}
+
+/// Which built-in tileset the physics layers use.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Builtin {
+    Entities,
+    Front,
+    Tele,
+    Speedup,
+    Switch,
+    Tune,
+    Arrows,
+}
+
+enum Item {
+    Tiles {
+        texture: wgpu::BindGroup,
+        chunk: wgpu::BindGroup,
+    },
+    Quads {
+        texture: wgpu::BindGroup,
+        buffer: wgpu::Buffer,
+        count: u32,
+    },
+}
+
+struct DrawCall {
+    item: Item,
+    /// Part of the window in pixels: x, y, width, height
+    clip: Option<[f32; 4]>,
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    tile_pipeline: wgpu::RenderPipeline,
+    quad_pipeline: wgpu::RenderPipeline,
+    frame_layout: wgpu::BindGroupLayout,
+    cells_layout: wgpu::BindGroupLayout,
+    tileset_layout: wgpu::BindGroupLayout,
+    image_layout: wgpu::BindGroupLayout,
+    samplers: [wgpu::Sampler; 2],
+    frame_bind: Option<wgpu::BindGroup>,
+    blank: Texture,
+    builtin: HashMap<Builtin, Texture>,
+    images: HashMap<Id, Texture>,
+    tiles: HashMap<Id, TileBuffer>,
+    quads: HashMap<Id, QuadBuffer>,
+    /// Envelope values the quads refer to. The first two are "no movement" and "no tint".
+    slots: Vec<[f32; 4]>,
+    slot_keys: HashMap<(bool, i32, i32), u32>,
+    uniforms: Vec<DrawUniform>,
+    calls: Vec<DrawCall>,
+}
+
+/// What is visible and how, for drawing a map.
+pub struct Scene<'a> {
+    pub map: &'a Map,
+    /// World rectangle that the window shows for a group
+    pub view: &'a dyn Fn(&GroupProps) -> [f32; 4],
+    pub visible: &'a dyn Fn(Id) -> bool,
+    pub show_detail: bool,
+    pub millis: f64,
+    pub window: [f32; 2],
+}
+
+fn cell_bytes(kind: TilesKind, cell: Cell) -> [u8; 4] {
+    if kind != TilesKind::Speedup {
+        // Tele and tune tiles have no flags, their field is always 0.
+        return [cell.index, cell.flags, 0, 0];
+    }
+    if cell.index == 0 || cell.number == 0 {
+        return [0; 4];
+    }
+    let angle = (cell.angle as i32).rem_euclid(360);
+    let rotation = [0, TILEFLAG_ROTATE, 3, 3 | TILEFLAG_ROTATE][angle as usize / 90];
+    [cell.index, 0, (angle % 90) as u8, 128 | rotation]
+}
+
+fn normalized(color: [i32; 4]) -> [f32; 4] {
+    color.map(|c| c as f32 / 255.0)
+}
+
+fn envelope(map: &Map, index: i32, offset: i32, millis: f64, default: [f32; 4]) -> [f32; 4] {
+    let envelope = usize::try_from(index)
+        .ok()
+        .and_then(|i| map.envelopes.get(i));
+    let Some(envelope) = envelope else {
+        return default;
+    };
+    let Some(values) = envelope.eval(millis + offset as f64) else {
+        return default;
+    };
+    std::array::from_fn(|c| {
+        if (c as i32) < envelope.channels {
+            values[c]
+        } else {
+            default[c]
+        }
+    })
+}
+
+impl Renderer {
+    pub fn new(state: &RenderState) -> Self {
+        let device = state.device.clone();
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let texture_entry = |sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let buffer_entry = |binding, visibility, ty, dynamic| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: dynamic,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries,
+            })
+        };
+        let frame_layout = layout(&[
+            buffer_entry(
+                0,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::BufferBindingType::Uniform,
+                true,
+            ),
+            sampler_entry(1),
+            sampler_entry(2),
+            buffer_entry(
+                3,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::BufferBindingType::Storage { read_only: true },
+                false,
+            ),
+        ]);
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let cells_layout = layout(&[texture_entry(
+            wgpu::TextureSampleType::Uint,
+            wgpu::TextureViewDimension::D2,
+        )]);
+        let tileset_layout = layout(&[texture_entry(float, wgpu::TextureViewDimension::D2Array)]);
+        let image_layout = layout(&[texture_entry(float, wgpu::TextureViewDimension::D2)]);
+
+        let pipeline = |name: &str, layouts: &[&wgpu::BindGroupLayout], topology, buffers: &[_]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: layouts,
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(&format!("vs_{name}")),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(&format!("fs_{name}")),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: state.target_format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let attributes = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4,
+            5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32x2
+        ];
+        let instances = wgpu::VertexBufferLayout {
+            array_stride: size_of::<QuadInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attributes,
+        };
+        let tile_pipeline = pipeline(
+            "tiles",
+            &[&frame_layout, &cells_layout, &tileset_layout],
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[],
+        );
+        let quad_pipeline = pipeline(
+            "quads",
+            &[&frame_layout, &image_layout],
+            wgpu::PrimitiveTopology::TriangleList,
+            &[instances],
+        );
+        let samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|mode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: mode,
+                address_mode_v: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        });
+        let upload = |w, h, pixels: &[u8]| {
+            create_texture(
+                &device,
+                &state.queue,
+                [&tileset_layout, &image_layout],
+                &prepare_image(w, h, pixels),
+            )
+        };
+        let builtin = [
+            (Builtin::Entities, "entities/DDNet"),
+            (Builtin::Front, "front"),
+            (Builtin::Tele, "tele"),
+            (Builtin::Speedup, "speedup"),
+            (Builtin::Switch, "switch"),
+            (Builtin::Tune, "tune"),
+            (Builtin::Arrows, "speed_arrow_array"),
+        ];
+        let builtin = builtin.map(|(key, name)| {
+            let image = crate::assets::editor_image(name);
+            (key, upload(image.width, image.height, &image.data))
+        });
+        Self {
+            blank: upload(16, 16, &[255; 16 * 16 * 4]),
+            builtin: builtin.into(),
+            queue: state.queue.clone(),
+            tile_pipeline,
+            quad_pipeline,
+            frame_layout,
+            cells_layout,
+            tileset_layout,
+            image_layout,
+            samplers,
+            frame_bind: None,
+            images: HashMap::new(),
+            tiles: HashMap::new(),
+            quads: HashMap::new(),
+            slots: vec![],
+            slot_keys: HashMap::new(),
+            uniforms: vec![],
+            calls: vec![],
+            device,
+        }
+    }
+
+    /// Forgets everything about the current map.
+    pub fn clear(&mut self) {
+        self.images.clear();
+        self.tiles.clear();
+        self.quads.clear();
+        self.slot_keys.clear();
+    }
+
+    /// Uploads what has changed since the last call.
+    pub fn update(&mut self, map: &Map, changes: &[Change]) {
+        if changes.contains(&Change::Map) {
+            self.update_objects(map);
+        }
+        for change in changes {
+            let (layer, area) = match change {
+                Change::Cells { layer, min, max } => (*layer, Some((*min, *max))),
+                Change::Layer(layer) => (*layer, None),
+                Change::Map => continue,
+            };
+            match (map.layer(layer).and_then(Layer::tiles), area) {
+                (Some(tiles), Some((min, max))) => self.update_cells(layer, tiles, min, max),
+                (Some(tiles), None) => self.upload_tiles(layer, tiles),
+                (None, _) => {}
+            }
+        }
+    }
+
+    /// Uploads new images and layers and frees those that are gone.
+    fn update_objects(&mut self, map: &Map) {
+        self.images
+            .retain(|id, _| map.images.iter().any(|i| i.id == *id));
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let missing = map.images.iter().filter_map(|image| {
+            let known = self.images.get(&image.id).and_then(|t| t.source.as_ref());
+            let pixels = image.pixels.as_ref()?;
+            let fits = (1..=limit).contains(&image.width) && (1..=limit).contains(&image.height);
+            let new = known.is_none_or(|known| !Arc::ptr_eq(known, pixels));
+            (new && fits).then_some((image, pixels))
+        });
+        let missing: Vec<_> = missing.collect();
+        // A few at a time, so that the prepared copies do not need much memory.
+        for batch in missing.chunks(rayon::current_num_threads()) {
+            let prepare = |(image, pixels): &(&Image, &Arc<Vec<u8>>)| {
+                prepare_image(image.width, image.height, pixels)
+            };
+            let prepared: Vec<_> = batch.par_iter().map(prepare).collect();
+            for ((image, pixels), prepared) in batch.iter().zip(prepared) {
+                let layouts = [&self.tileset_layout, &self.image_layout];
+                let mut texture = create_texture(&self.device, &self.queue, layouts, &prepared);
+                texture.source = Some((*pixels).clone());
+                self.images.insert(image.id, texture);
+            }
+        }
+        self.tiles
+            .retain(|id, _| *id == BRUSH || map.layer(*id).is_some());
+        self.quads.retain(|id, _| map.layer(*id).is_some());
+        for layer in map.layers() {
+            if self.tiles.contains_key(&layer.id) || self.quads.contains_key(&layer.id) {
+                continue;
+            }
+            match &layer.content {
+                LayerContent::Tiles(tiles) => self.upload_tiles(layer.id, tiles),
+                LayerContent::Quads(quads) => self.upload_quads(layer.id, quads),
+                LayerContent::Sounds { .. } => {}
+            }
+        }
+    }
+
+    /// Uploads a complete tile layer, reusing its textures if the size is the same.
+    pub fn upload_tiles(&mut self, id: Id, tiles: &Tiles) {
+        let size = [tiles.width, tiles.height];
+        if self.tiles.get(&id).is_none_or(|b| b.size != size) {
+            let mut chunks = vec![];
+            for y in (0..tiles.height).step_by(CHUNK as usize) {
+                for x in (0..tiles.width).step_by(CHUNK as usize) {
+                    let size = [(tiles.width - x).min(CHUNK), (tiles.height - y).min(CHUNK)];
+                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("cells"),
+                        size: wgpu::Extent3d {
+                            width: size[0],
+                            height: size[1],
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Uint,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    let bind = bind_texture(
+                        &self.device,
+                        &self.cells_layout,
+                        &texture,
+                        Default::default(),
+                    );
+                    chunks.push(Chunk {
+                        origin: [x, y],
+                        size,
+                        texture,
+                        bind,
+                    });
+                }
+            }
+            self.tiles.insert(id, TileBuffer { size, chunks });
+        }
+        self.update_cells(
+            id,
+            tiles,
+            [0; 2],
+            [tiles.width as u16 - 1, tiles.height as u16 - 1],
+        );
+    }
+
+    fn update_cells(&mut self, id: Id, tiles: &Tiles, min: [u16; 2], max: [u16; 2]) {
+        let Some(buffer) = self
+            .tiles
+            .get(&id)
+            .filter(|b| b.size == [tiles.width, tiles.height])
+        else {
+            return;
+        };
+        for chunk in &buffer.chunks {
+            let x0 = (min[0] as u32).max(chunk.origin[0]);
+            let y0 = (min[1] as u32).max(chunk.origin[1]);
+            let x1 = (max[0] as u32 + 1).min(chunk.origin[0] + chunk.size[0]);
+            let y1 = (max[1] as u32 + 1).min(chunk.origin[1] + chunk.size[1]);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let columns = (x1 - x0) as usize;
+            let mut data = vec![0; columns * (y1 - y0) as usize * 4];
+            // Only layers with many rows are worth spreading over several threads.
+            let rows = data.par_chunks_exact_mut(columns * 4).with_min_len(128);
+            rows.zip(y0..y1).for_each(|(out, y)| {
+                let start = (y * tiles.width + x0) as usize;
+                let cells = &tiles.cells[start..start + columns];
+                for (out, cell) in out.chunks_exact_mut(4).zip(cells) {
+                    out.copy_from_slice(&cell_bytes(tiles.kind, *cell));
+                }
+            });
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &chunk.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: x0 - chunk.origin[0],
+                        y: y0 - chunk.origin[1],
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((x1 - x0) * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: x1 - x0,
+                    height: y1 - y0,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    fn slot(&mut self, color: bool, envelope: i32, offset: i32) -> u32 {
+        if envelope < 0 {
+            return color as u32;
+        }
+        let next = self.slot_keys.len() as u32 + 2;
+        *self
+            .slot_keys
+            .entry((color, envelope, offset))
+            .or_insert(next)
+    }
+
+    fn upload_quads(&mut self, id: Id, quads: &[Quad]) {
+        let instances: Vec<QuadInstance> = quads
+            .iter()
+            .map(|q| QuadInstance {
+                points: q.points.map(|p| p.map(|v| v as f32 / 1024.0)),
+                texcoords: q.texcoords.map(|p| p.map(|v| v as f32 / 1024.0)),
+                colors: q.colors.map(normalized),
+                slots: [
+                    self.slot(false, q.pos_env, q.pos_env_offset),
+                    self.slot(true, q.color_env, q.color_env_offset),
+                ],
+            })
+            .collect();
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("quads"),
+                contents: bytemuck::cast_slice(&instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.quads.insert(
+            id,
+            QuadBuffer {
+                count: quads.len() as u32,
+                buffer,
+            },
+        );
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.uniforms.clear();
+        self.calls.clear();
+    }
+
+    /// Queues all layers of a map. The physics layers come last, as in DDNet's editor.
+    pub fn draw_map(&mut self, scene: &Scene) -> Range<usize> {
+        let start = self.calls.len();
+        self.slots = vec![[0.0; 4]; self.slot_keys.len() + 2];
+        self.slots[1] = [1.0; 4];
+        for ((color, index, offset), slot) in &self.slot_keys {
+            let default = if *color { [1.0; 4] } else { [0.0; 4] };
+            let mut values = envelope(scene.map, *index, *offset, scene.millis, default);
+            if !color {
+                values[2] = values[2].to_radians();
+            }
+            self.slots[*slot as usize] = values;
+        }
+        let game_view = scene
+            .map
+            .game_group()
+            .map(|g| (scene.view)(&g.props))
+            .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        for physics in [false, true] {
+            for group in scene.map.groups.iter().filter(|g| (scene.visible)(g.id)) {
+                let view = (scene.view)(&group.props);
+                let clip = (group.props.clipping && !physics).then(|| {
+                    let [x, y, w, h] = group.props.clip.map(|v| v as f32);
+                    let scale = [
+                        scene.window[0] / game_view[2],
+                        scene.window[1] / game_view[3],
+                    ];
+                    [
+                        (x - game_view[0]) * scale[0],
+                        (y - game_view[1]) * scale[1],
+                        w * scale[0],
+                        h * scale[1],
+                    ]
+                });
+                for layer in group.layers.iter().filter(|l| (scene.visible)(l.id)) {
+                    if layer.tiles().is_some_and(|t| t.kind.is_physics()) != physics {
+                        continue;
+                    }
+                    if scene.show_detail || layer.props.flags & 1 == 0 {
+                        self.draw_layer(scene.map, layer, view, clip, scene.millis);
+                    }
+                }
+            }
+        }
+        start..self.calls.len()
+    }
+
+    fn draw_layer(
+        &mut self,
+        map: &Map,
+        layer: &Layer,
+        view: [f32; 4],
+        clip: Option<[f32; 4]>,
+        millis: f64,
+    ) {
+        let p = &layer.props;
+        match &layer.content {
+            LayerContent::Tiles(tiles) => {
+                let tint = envelope(map, p.color_env, p.color_env_offset, millis, [1.0; 4]);
+                let color = normalized(p.color);
+                let color = std::array::from_fn(|i| color[i] * tint[i]);
+                self.draw_tiles(layer.id, tiles.kind, p.image, color, view, [0.0; 2], clip);
+            }
+            LayerContent::Quads(quads) if !quads.is_empty() => {
+                let Some(buffer) = self.quads.get(&layer.id) else {
+                    return;
+                };
+                let texture = p
+                    .image
+                    .and_then(|id| self.images.get(&id))
+                    .unwrap_or(&self.blank);
+                let (buffer, count) = (buffer.buffer.clone(), buffer.count);
+                let item = Item::Quads {
+                    texture: texture.image.clone(),
+                    buffer,
+                    count,
+                };
+                let uniform = DrawUniform {
+                    view,
+                    color: [1.0; 4],
+                    ..Zeroable::zeroed()
+                };
+                self.push(item, uniform, clip);
+            }
+            _ => {}
+        }
+    }
+
+    /// Queues an uploaded tile layer, moved by `position` (in tiles).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_tiles(
+        &mut self,
+        id: Id,
+        kind: TilesKind,
+        image: Option<Id>,
+        color: [f32; 4],
+        view: [f32; 4],
+        position: [f32; 2],
+        clip: Option<[f32; 4]>,
+    ) -> Range<usize> {
+        let start = self.calls.len();
+        let builtin = |b| &self.builtin[&b];
+        let texture = match kind {
+            TilesKind::Tiles => image
+                .and_then(|id| self.images.get(&id))
+                .unwrap_or(&self.blank),
+            TilesKind::Game => builtin(Builtin::Entities),
+            TilesKind::Front => builtin(Builtin::Front),
+            TilesKind::Tele => builtin(Builtin::Tele),
+            TilesKind::Speedup => builtin(Builtin::Speedup),
+            TilesKind::Switch => builtin(Builtin::Switch),
+            TilesKind::Tune => builtin(Builtin::Tune),
+        };
+        let mut passes = vec![(texture.tileset.clone(), 0)];
+        if kind == TilesKind::Speedup {
+            passes.push((builtin(Builtin::Arrows).tileset.clone(), 1));
+        }
+        let Some(buffer) = self.tiles.get(&id) else {
+            return start..start;
+        };
+        let mut draws = vec![];
+        for (texture, arrows) in passes {
+            for chunk in &buffer.chunks {
+                let origin = [0, 1].map(|i| chunk.origin[i] as f32 + position[i]);
+                let size = chunk.size.map(|s| s as f32);
+                let outside = (0..2).any(|i| {
+                    origin[i] * 32.0 > view[i] + view[i + 2]
+                        || (origin[i] + size[i]) * 32.0 < view[i]
+                });
+                if !outside {
+                    let uniform = DrawUniform {
+                        view,
+                        color,
+                        origin,
+                        size,
+                        arrows,
+                        padding: [0; 3],
+                    };
+                    draws.push((
+                        Item::Tiles {
+                            texture: texture.clone(),
+                            chunk: chunk.bind.clone(),
+                        },
+                        uniform,
+                    ));
+                }
+            }
+        }
+        draws
+            .into_iter()
+            .for_each(|(item, uniform)| self.push(item, uniform, clip));
+        start..self.calls.len()
+    }
+
+    fn push(&mut self, item: Item, uniform: DrawUniform, clip: Option<[f32; 4]>) {
+        self.calls.push(DrawCall { item, clip });
+        self.uniforms.push(uniform);
+    }
+
+    /// Uploads the parameters of all queued draws.
+    pub fn end_frame(&mut self) {
+        let mut data = vec![0; self.uniforms.len().max(1) * UNIFORM_STRIDE as usize];
+        for (slot, uniform) in data
+            .chunks_exact_mut(UNIFORM_STRIDE as usize)
+            .zip(&self.uniforms)
+        {
+            slot[..size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(uniform));
+        }
+        let buffer = |contents: &[u8], usage| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents,
+                    usage,
+                })
+        };
+        let uniforms = buffer(&data, wgpu::BufferUsages::UNIFORM);
+        let slots = if self.slots.is_empty() {
+            vec![[0.0; 4]; 2]
+        } else {
+            self.slots.clone()
+        };
+        let slots = buffer(bytemuck::cast_slice(&slots), wgpu::BufferUsages::STORAGE);
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        self.frame_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.frame_layout,
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &uniforms,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(size_of::<DrawUniform>() as u64),
+                    }),
+                ),
+                entry(1, wgpu::BindingResource::Sampler(&self.samplers[0])),
+                entry(2, wgpu::BindingResource::Sampler(&self.samplers[1])),
+                entry(3, slots.as_entire_binding()),
+            ],
+        }));
+    }
+}
+
+/// Id under which the brush is uploaded. Ids of maps start at 1.
+pub const BRUSH: Id = Id(0);
+
+fn bind_texture(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    texture: &wgpu::Texture,
+    view: wgpu::TextureViewDescriptor,
+) -> wgpu::BindGroup {
+    let view = texture.create_view(&view);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
+}
+
+/// Halves an image, averaging four pixels each.
+fn halve(pixels: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        for x in 0..nw {
+            let (x0, y0) = (x * 2, y * 2);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            for c in 0..4 {
+                let at = |x, y| pixels[(y * w + x) * 4 + c] as u32;
+                out.push(((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4) as u8);
+            }
+        }
+    }
+    (out, nw, nh)
+}
+
+/// An image with all its mipmaps, ready for the GPU.
+struct Mipmapped {
+    width: usize,
+    height: usize,
+    layers: usize,
+    data: Vec<u8>,
+}
+
+fn mipmapped(layers: Vec<Vec<u8>>, width: usize, height: usize) -> Mipmapped {
+    let count = layers.len();
+    let mips = width.max(height).ilog2() + 1;
+    let mut data: Vec<Vec<u8>> = vec![vec![]; mips as usize];
+    for layer in layers {
+        let (mut pixels, mut w, mut h) = (layer, width, height);
+        for (level, out) in data.iter_mut().enumerate() {
+            if level > 0 {
+                (pixels, w, h) = halve(&pixels, w, h);
+            }
+            out.extend_from_slice(&pixels);
+        }
+    }
+    Mipmapped {
+        width,
+        height,
+        layers: count,
+        data: data.concat(),
+    }
+}
+
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &Mipmapped) -> wgpu::Texture {
+    device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: wgpu::Extent3d {
+                width: image.width as u32,
+                height: image.height as u32,
+                depth_or_array_layers: image.layers as u32,
+            },
+            mip_level_count: image.width.max(image.height).ilog2() + 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // Not sRGB: DDNet blends and filters the stored values directly.
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::MipMajor,
+        &image.data,
+    )
+}
+
+/// An image as a tileset and as a whole. Preparing it is slow, but can be done on any thread.
+struct PreparedImage {
+    tileset: Mipmapped,
+    image: Mipmapped,
+}
+
+fn prepare_image(width: u32, height: u32, pixels: &[u8]) -> PreparedImage {
+    // Premultiplied alpha prevents dark or bright edges from transparent pixels.
+    let mut premultiplied = pixels.to_vec();
+    for p in premultiplied.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    let (w, h) = (width as usize, height as usize);
+    // DDNet draws tiles of images with unsuitable sizes as plain rectangles.
+    let suitable = w % 16 == 0 && h % 16 == 0;
+    let (tw, th) = if suitable { (w / 16, h / 16) } else { (1, 1) };
+    let tiles = (0..256).map(|i| {
+        if !suitable {
+            return vec![255; 4];
+        }
+        let (x, y) = (i % 16 * tw, i / 16 * th);
+        let mut tile = Vec::with_capacity(tw * th * 4);
+        for y in y..y + th {
+            tile.extend_from_slice(&premultiplied[(y * w + x) * 4..][..tw * 4]);
+        }
+        tile
+    });
+    PreparedImage {
+        tileset: mipmapped(tiles.collect(), tw, th),
+        image: mipmapped(vec![premultiplied], w, h),
+    }
+}
+
+fn create_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [tileset_layout, image_layout]: [&wgpu::BindGroupLayout; 2],
+    prepared: &PreparedImage,
+) -> Texture {
+    let array = wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    };
+    let tileset = upload(device, queue, &prepared.tileset);
+    let image = upload(device, queue, &prepared.image);
+    Texture {
+        tileset: bind_texture(device, tileset_layout, &tileset, array),
+        image: bind_texture(device, image_layout, &image, Default::default()),
+        source: None,
+    }
+}
+
+/// Draws a range of the queued calls at its place in egui's drawing order.
+pub struct Paint {
+    pub renderer: Arc<Mutex<Renderer>>,
+    pub calls: Range<usize>,
+}
+
+impl CallbackTrait for Paint {
+    fn paint(
+        &self,
+        info: eframe::egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        _: &eframe::egui_wgpu::CallbackResources,
+    ) {
+        let renderer = self.renderer.lock().unwrap();
+        let Some(frame) = &renderer.frame_bind else {
+            return;
+        };
+        // World coordinates refer to the whole window, also for areas that show only a part of it.
+        let [width, height] = info.screen_size_px.map(|v| v as f32);
+        pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+        let area = info.clip_rect_in_pixels();
+        let area = [
+            area.left_px,
+            area.top_px,
+            area.left_px + area.width_px,
+            area.top_px + area.height_px,
+        ];
+        for index in self.calls.clone() {
+            let Some(call) = renderer.calls.get(index) else {
+                return;
+            };
+            let [mut x0, mut y0, mut x1, mut y1] = area;
+            if let Some([x, y, w, h]) = call.clip {
+                x0 = x0.max(x.round() as i32);
+                y0 = y0.max(y.round() as i32);
+                x1 = x1.min((x + w).round() as i32);
+                y1 = y1.min((y + h).round() as i32);
+            }
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            pass.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+            let offset = [index as u32 * UNIFORM_STRIDE as u32];
+            match &call.item {
+                Item::Tiles { texture, chunk } => {
+                    pass.set_pipeline(&renderer.tile_pipeline);
+                    pass.set_bind_group(0, frame, &offset);
+                    pass.set_bind_group(1, chunk, &[]);
+                    pass.set_bind_group(2, texture, &[]);
+                    pass.draw(0..4, 0..1);
+                }
+                Item::Quads {
+                    texture,
+                    buffer,
+                    count,
+                } => {
+                    pass.set_pipeline(&renderer.quad_pipeline);
+                    pass.set_bind_group(0, frame, &offset);
+                    pass.set_bind_group(1, texture, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..*count);
+                }
+            }
+        }
+    }
+}

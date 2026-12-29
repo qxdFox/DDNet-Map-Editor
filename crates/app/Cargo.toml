@@ -1,0 +1,25 @@
+[package]
+name = "ddnet-map-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Standalone, cooperative map editor for DDNet"
+
+[dependencies]
+ddmap.workspace = true
+session.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rayon.workspace = true
+include_dir = "0.7"
+# Only for the graphics backends, which eframe leaves to us without its default features.
+wgpu = { version = "25", default-features = false, features = ["dx12", "vulkan", "gles", "metal", "wgsl"] }
+rfd = "0.15"
+
+[features]
+# Runs the input script in the file DDMAP_SCRIPT points to, see src/script.rs.
+script = []
+
+[lints]
+workspace = true

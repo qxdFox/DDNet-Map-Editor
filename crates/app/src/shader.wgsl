@@ -1,0 +1,121 @@
+struct Draw {
+    // World rectangle shown on the whole window: x, y, width, height
+    view: vec4f,
+    color: vec4f,
+    // Tiles only: first tile of this part of the layer and its size
+    origin: vec2f,
+    size: vec2f,
+    // Tiles only: 1 draws the arrows of speedups instead of the tiles
+    arrows: u32,
+}
+
+@group(0) @binding(0) var<uniform> draw: Draw;
+@group(0) @binding(1) var clamped: sampler;
+@group(0) @binding(2) var repeated: sampler;
+@group(0) @binding(3) var<storage, read> slots: array<vec4f>;
+
+fn to_clip(world: vec2f) -> vec4f {
+    let p = (world - draw.view.xy) / draw.view.zw;
+    return vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}
+
+fn tint(texel: vec4f, color: vec4f) -> vec4f {
+    // Textures are premultiplied, colors are not.
+    return texel * vec4f(color.rgb * color.a, color.a);
+}
+
+// ---- Tile layers: one rectangle, the fragment shader looks up which tile it is in.
+
+@group(1) @binding(0) var cells: texture_2d<u32>;
+@group(2) @binding(0) var tileset: texture_2d_array<f32>;
+
+struct TileVertex {
+    @builtin(position) position: vec4f,
+    @location(0) tile: vec2f,
+}
+
+@vertex
+fn vs_tiles(@builtin(vertex_index) i: u32) -> TileVertex {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    var out: TileVertex;
+    out.tile = corner * draw.size;
+    out.position = to_clip((draw.origin + out.tile) * 32.0);
+    return out;
+}
+
+@fragment
+fn fs_tiles(in: TileVertex) -> @location(0) vec4f {
+    let dx = dpdx(in.tile);
+    let dy = dpdy(in.tile);
+    let at = clamp(floor(in.tile), vec2f(0.0), draw.size - 1.0);
+    let cell = textureLoad(cells, vec2i(at), 0);
+    var index = cell.r;
+    var flags = cell.g;
+    var empty = index == 0u;
+    if draw.arrows == 1u {
+        index = cell.b;
+        flags = cell.a;
+        empty = (cell.a & 128u) == 0u;
+    }
+    if empty {
+        discard;
+    }
+    var uv = in.tile - at;
+    if (flags & 8u) != 0u {
+        uv = vec2f(uv.y, 1.0 - uv.x);
+    }
+    if (flags & 1u) != 0u {
+        uv.x = 1.0 - uv.x;
+    }
+    if (flags & 2u) != 0u {
+        uv.y = 1.0 - uv.y;
+    }
+    return tint(textureSampleGrad(tileset, clamped, uv, index, dx, dy), draw.color);
+}
+
+// ---- Quads: one instance each, moved by envelopes on the GPU.
+
+@group(1) @binding(0) var quad_texture: texture_2d<f32>;
+
+struct QuadInstance {
+    @location(0) p01: vec4f,
+    @location(1) p23: vec4f,
+    @location(2) pivot: vec2f,
+    @location(3) uv01: vec4f,
+    @location(4) uv23: vec4f,
+    @location(5) c0: vec4f,
+    @location(6) c1: vec4f,
+    @location(7) c2: vec4f,
+    @location(8) c3: vec4f,
+    // Indices into `slots` for position and color
+    @location(9) slot: vec2u,
+}
+
+struct QuadVertex {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) color: vec4f,
+}
+
+@vertex
+fn vs_quads(@builtin(vertex_index) i: u32, q: QuadInstance) -> QuadVertex {
+    var corners = array<u32, 6>(0u, 1u, 3u, 0u, 3u, 2u);
+    var points = array<vec2f, 4>(q.p01.xy, q.p01.zw, q.p23.xy, q.p23.zw);
+    var uvs = array<vec2f, 4>(q.uv01.xy, q.uv01.zw, q.uv23.xy, q.uv23.zw);
+    var colors = array<vec4f, 4>(q.c0, q.c1, q.c2, q.c3);
+    let corner = corners[i];
+    let movement = slots[q.slot.x];
+    let c = cos(movement.z);
+    let s = sin(movement.z);
+    let p = points[corner] - q.pivot;
+    var out: QuadVertex;
+    out.position = to_clip(q.pivot + vec2f(p.x * c - p.y * s, p.x * s + p.y * c) + movement.xy);
+    out.uv = uvs[corner];
+    out.color = colors[corner] * slots[q.slot.y];
+    return out;
+}
+
+@fragment
+fn fs_quads(in: QuadVertex) -> @location(0) vec4f {
+    return tint(textureSample(quad_texture, repeated, in.uv), in.color);
+}

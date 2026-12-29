@@ -1,0 +1,13 @@
+//! Everything between the map file and the user interface.
+//!
+//! Every edit is an [`Op`]. Applying one yields its inverse, which gives undo, and sending it to
+//! others gives coop editing. [`Session`] ties both together.
+
+pub mod brush;
+pub mod net;
+mod op;
+mod session;
+pub mod tiles;
+
+pub use op::Op;
+pub use session::{Change, Session};

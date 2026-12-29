@@ -1,0 +1,14 @@
+[package]
+name = "ddmap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Reads and writes Teeworlds/DDNet .map files"
+
+[dependencies]
+flate2.workspace = true
+rayon.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

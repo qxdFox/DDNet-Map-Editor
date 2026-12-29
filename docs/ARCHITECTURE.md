@@ -1,0 +1,66 @@
+# Architecture
+
+| Crate | Purpose |
+|---|---|
+| `crates/ddmap` | The map model and reading and writing `.map` files. Knows nothing about editing. |
+| `crates/session` | Editing: operations, undo, brushes, and the coop server and client. Has no user interface, so all of it can be tested. |
+| `crates/app` | The window: renderer, panels, mouse and keyboard. |
+
+For C++ programmers: a crate is roughly a library with its own build target, and `Cargo.toml` takes
+the place of CMake.
+
+## Every change is an `Op`
+
+Nothing changes the map directly. All edits are values of the enum `Op`
+([op.rs](../crates/session/src/op.rs)), and applying one returns the `Op` that reverts it. Three
+features follow from that:
+
+- **Undo** stores the reverting operations.
+- **Coop** sends operations over the network.
+- **Rendering** knows what changed and uploads only that.
+
+A new editing feature should therefore start with a new `Op`, or an existing one, and gets undo and
+coop with it. Groups, layers and images are referred to by an `Id` that never changes, as indices
+would shift when somebody else inserts a layer.
+
+## Coop
+
+The host's editor runs a server thread and is itself a client of it. The server puts operations in
+one order and sends them to everybody. Clients show their own edits at once; when an operation of
+somebody else arrives first, they revert their unconfirmed edits, apply the other one, and redo
+theirs. So everybody ends up with the same map, which
+[editing.rs](../crates/session/tests/editing.rs) checks with random edits.
+
+Messages are compressed `postcard` structures over TCP
+([net.rs](../crates/session/src/net.rs)). There is no compatibility between versions yet.
+
+## Performance
+
+- A tile layer is one rectangle on the GPU. Its tiles are in a texture, and the shader looks up
+  which one belongs to a pixel ([shader.wgsl](../crates/app/src/shader.wgsl)). The cost of drawing
+  depends on the visible pixels, not on the size of the layer.
+- Painting updates only the affected part of that texture.
+- The tiles of a layer are shared between copies of a map (`Arc`) until one of them is edited. This
+  makes saving in the background cheap.
+- Files are read, compressed and decompressed on several threads, away from the interface.
+- Nothing is drawn while nothing happens.
+
+Measured on one Windows computer at 1280x720 without vsync, average time per frame:
+
+| Map | Tiles | Default zoom | Zoomed out |
+|---|---|---|---|
+| PaulaBoss | 75 thousand | 2.9 ms | 2.5 ms |
+| Celeste | 117 million | 2.6 ms | 2.4 ms |
+| Abyss | 177 million | 1.6 ms | 1.4 ms |
+
+DDNet's editor has not been measured the same way, so these are not a comparison. Opening Abyss
+still blocks the window for about 1.6 seconds, while its tiles are copied to the GPU.
+
+## Testing the window
+
+With the feature `script`, the editor plays back mouse and keyboard input from a file and saves
+screenshots. The commands are listed in [script.rs](../crates/app/src/script.rs).
+
+    DDMAP_SCRIPT=test.txt cargo run --release -p ddnet-map-editor --features script -- some.map
+
+Such builds host coop only on the own computer. `DDMAP_NO_VSYNC=1` turns off vsync for measurements.

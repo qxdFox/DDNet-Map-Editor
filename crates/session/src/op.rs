@@ -1,0 +1,332 @@
+use ddmap::*;
+use serde::{Deserialize, Serialize};
+
+/// A single edit of the map. Objects are addressed by id, tiles by position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Op {
+    SetCells {
+        layer: Id,
+        cells: Vec<(u16, u16, Cell)>,
+    },
+    /// Physics layers always share one size, so resizing one of them resizes all.
+    Resize {
+        layer: Id,
+        width: u32,
+        height: u32,
+    },
+    /// Replaces the whole content of tile layers; this is what undoes a resize.
+    SetTiles(Vec<(Id, Tiles)>),
+    SetLayerProps {
+        layer: Id,
+        props: LayerProps,
+    },
+    SetGroupProps {
+        group: Id,
+        props: GroupProps,
+    },
+    InsertLayer {
+        group: Id,
+        index: u32,
+        layer: Box<Layer>,
+    },
+    RemoveLayer(Id),
+    MoveLayer {
+        layer: Id,
+        group: Id,
+        index: u32,
+    },
+    InsertGroup {
+        index: u32,
+        group: Box<Group>,
+    },
+    RemoveGroup(Id),
+    MoveGroup {
+        group: Id,
+        index: u32,
+    },
+    InsertImage {
+        index: u32,
+        image: Box<Image>,
+    },
+    RemoveImage(Id),
+}
+
+fn valid_size(width: u32, height: u32) -> bool {
+    (1..=MAX_LAYER_DIMENSION).contains(&width)
+        && (1..=MAX_LAYER_DIMENSION).contains(&height)
+        && width as u64 * height as u64 <= MAX_LAYER_TILES
+}
+
+fn valid_tiles(t: &Tiles) -> bool {
+    valid_size(t.width, t.height) && t.cells.len() as u64 == t.width as u64 * t.height as u64
+}
+
+fn physics(layer: &Layer) -> Option<&Tiles> {
+    layer.tiles().filter(|t| t.kind.is_physics())
+}
+
+fn is_game(layer: &Layer) -> bool {
+    layer.tiles().is_some_and(|t| t.kind == TilesKind::Game)
+}
+
+fn id_taken(map: &Map, id: Id) -> bool {
+    map.layer(id).is_some()
+        || map.groups.iter().any(|g| g.id == id)
+        || map.images.iter().any(|i| i.id == id)
+}
+
+impl Op {
+    /// Applies the operation and returns its inverse. Returns `None`, leaving the map untouched,
+    /// if it is not possible, for example because someone else has removed the target.
+    ///
+    /// The outcome must depend on nothing but the map and the operation: in coop, everyone
+    /// applies the same operations on their own. Operations can come from the network, so
+    /// nothing in them may be trusted.
+    pub fn apply(&self, map: &mut Map) -> Option<Op> {
+        match self {
+            Op::SetCells { layer, cells } => {
+                let LayerContent::Tiles(tiles) = &mut map.layer_mut(*layer)?.content else {
+                    return None;
+                };
+                let mut old = Vec::with_capacity(cells.len());
+                if cells.is_empty() {
+                    return Some(Op::SetCells {
+                        layer: *layer,
+                        cells: old,
+                    });
+                }
+                let mut positions = Vec::with_capacity(cells.len());
+                positions.extend(
+                    cells
+                        .iter()
+                        .map(|(x, y, _)| tiles.index(*x as i32, *y as i32)),
+                );
+                let current = tiles.cells_mut();
+                for ((x, y, cell), index) in cells.iter().zip(positions) {
+                    if let Some(index) = index {
+                        let current = &mut current[index as usize];
+                        old.push((*x, *y, std::mem::replace(current, *cell)));
+                    }
+                }
+                // Reversed, so that a tile that was set twice gets back its first value.
+                old.reverse();
+                Some(Op::SetCells {
+                    layer: *layer,
+                    cells: old,
+                })
+            }
+            Op::Resize {
+                layer,
+                width,
+                height,
+            } => {
+                if !valid_size(*width, *height) {
+                    return None;
+                }
+                let all_physics = map.layer(*layer)?.tiles()?.kind.is_physics();
+                let mut old = vec![];
+                for l in map.groups.iter_mut().flat_map(|g| &mut g.layers) {
+                    let LayerContent::Tiles(tiles) = &mut l.content else {
+                        continue;
+                    };
+                    if l.id == *layer || (all_physics && tiles.kind.is_physics()) {
+                        let resized = tiles.resized(*width, *height);
+                        old.push((l.id, std::mem::replace(tiles, resized)));
+                    }
+                }
+                Some(Op::SetTiles(old))
+            }
+            Op::SetTiles(new) => {
+                for (i, (id, tiles)) in new.iter().enumerate() {
+                    let same_kind = map.layer(*id)?.tiles()?.kind == tiles.kind;
+                    if !same_kind
+                        || !valid_tiles(tiles)
+                        || new[..i].iter().any(|(other, _)| other == id)
+                    {
+                        return None;
+                    }
+                }
+                // The shared size of the physics layers has to survive this.
+                let mut sizes = map.layers().filter_map(|l| {
+                    let current = physics(l)?;
+                    let tiles = new
+                        .iter()
+                        .find(|(id, _)| *id == l.id)
+                        .map_or(current, |(_, t)| t);
+                    Some((tiles.width, tiles.height))
+                });
+                let first = sizes.next();
+                let mismatch = sizes.any(|s| Some(s) != first);
+                drop(sizes);
+                if mismatch {
+                    return None;
+                }
+                let old = new
+                    .iter()
+                    .filter_map(|(id, tiles)| match &mut map.layer_mut(*id)?.content {
+                        LayerContent::Tiles(current) => {
+                            Some((*id, std::mem::replace(current, tiles.clone())))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                Some(Op::SetTiles(old))
+            }
+            Op::SetLayerProps { layer, props } => {
+                let old = std::mem::replace(&mut map.layer_mut(*layer)?.props, props.clone());
+                Some(Op::SetLayerProps {
+                    layer: *layer,
+                    props: old,
+                })
+            }
+            Op::SetGroupProps { group, props } => {
+                let target = map.groups.iter_mut().find(|g| g.id == *group)?;
+                let old = std::mem::replace(&mut target.props, props.clone());
+                Some(Op::SetGroupProps {
+                    group: *group,
+                    props: old,
+                })
+            }
+            Op::InsertLayer {
+                group,
+                index,
+                layer,
+            } => {
+                let g = map.groups.iter().position(|g| g.id == *group)?;
+                if id_taken(map, layer.id) || layer.tiles().is_some_and(|t| !valid_tiles(t)) {
+                    return None;
+                }
+                if let Some(new) = physics(layer) {
+                    let game = map.physics_layer(TilesKind::Game)?.tiles()?;
+                    let fits = (new.width, new.height) == (game.width, game.height);
+                    let in_game_group = map.game_group()?.id == *group;
+                    if !fits || !in_game_group || map.physics_layer(new.kind).is_some() {
+                        return None;
+                    }
+                }
+                let layers = &mut map.groups[g].layers;
+                layers.insert((*index as usize).min(layers.len()), (**layer).clone());
+                Some(Op::RemoveLayer(layer.id))
+            }
+            Op::RemoveLayer(id) => {
+                let (g, l) = map.locate(*id)?;
+                if is_game(&map.groups[g].layers[l]) {
+                    return None;
+                }
+                let layer = Box::new(map.groups[g].layers.remove(l));
+                Some(Op::InsertLayer {
+                    group: map.groups[g].id,
+                    index: l as u32,
+                    layer,
+                })
+            }
+            Op::MoveLayer {
+                layer,
+                group,
+                index,
+            } => {
+                let (g, l) = map.locate(*layer)?;
+                let target = map.groups.iter().position(|g| g.id == *group)?;
+                if g != target && physics(&map.groups[g].layers[l]).is_some() {
+                    return None;
+                }
+                let moved = map.groups[g].layers.remove(l);
+                let layers = &mut map.groups[target].layers;
+                layers.insert((*index as usize).min(layers.len()), moved);
+                Some(Op::MoveLayer {
+                    layer: *layer,
+                    group: map.groups[g].id,
+                    index: l as u32,
+                })
+            }
+            Op::InsertGroup { index, group } => {
+                let mut ids = vec![group.id];
+                for layer in &group.layers {
+                    let valid = layer
+                        .tiles()
+                        .is_none_or(|t| !t.kind.is_physics() && valid_tiles(t));
+                    if !valid || ids.contains(&layer.id) {
+                        return None;
+                    }
+                    ids.push(layer.id);
+                }
+                if ids.iter().any(|id| id_taken(map, *id)) {
+                    return None;
+                }
+                map.groups
+                    .insert((*index as usize).min(map.groups.len()), (**group).clone());
+                Some(Op::RemoveGroup(group.id))
+            }
+            Op::RemoveGroup(id) => {
+                let index = map.groups.iter().position(|g| g.id == *id)?;
+                if map.groups[index].layers.iter().any(is_game) {
+                    return None;
+                }
+                let group = Box::new(map.groups.remove(index));
+                Some(Op::InsertGroup {
+                    index: index as u32,
+                    group,
+                })
+            }
+            Op::MoveGroup { group, index } => {
+                let from = map.groups.iter().position(|g| g.id == *group)?;
+                let moved = map.groups.remove(from);
+                map.groups
+                    .insert((*index as usize).min(map.groups.len()), moved);
+                Some(Op::MoveGroup {
+                    group: *group,
+                    index: from as u32,
+                })
+            }
+            Op::InsertImage { index, image } => {
+                let size = image.width as u64 * image.height as u64 * 4;
+                let valid = image.pixels.as_ref().is_none_or(|p| p.len() as u64 == size);
+                if !valid || map.images.len() >= MAX_IMAGES || id_taken(map, image.id) {
+                    return None;
+                }
+                map.images
+                    .insert((*index as usize).min(map.images.len()), (**image).clone());
+                Some(Op::RemoveImage(image.id))
+            }
+            Op::RemoveImage(id) => {
+                let index = map.images.iter().position(|i| i.id == *id)?;
+                let image = Box::new(map.images.remove(index));
+                Some(Op::InsertImage {
+                    index: index as u32,
+                    image,
+                })
+            }
+        }
+    }
+
+    /// Reduces the undoing of `self` to what nobody has changed since. `inverse` is what
+    /// applying `self` returned.
+    pub(crate) fn guarded_inverse(&self, inverse: &Op, map: &Map) -> Option<Op> {
+        match (self, inverse) {
+            (Op::SetCells { layer, cells }, Op::SetCells { cells: old, .. }) => {
+                let tiles = map.layer(*layer)?.tiles()?;
+                let written: std::collections::HashMap<_, _> =
+                    cells.iter().map(|(x, y, c)| ((*x, *y), *c)).collect();
+                let cells: Vec<_> = old
+                    .iter()
+                    .filter(|(x, y, _)| {
+                        tiles.get(*x as i32, *y as i32) == written.get(&(*x, *y)).copied()
+                    })
+                    .copied()
+                    .collect();
+                (!cells.is_empty()).then_some(Op::SetCells {
+                    layer: *layer,
+                    cells,
+                })
+            }
+            (Op::SetLayerProps { layer, props }, _) => {
+                (map.layer(*layer)?.props == *props).then(|| inverse.clone())
+            }
+            (Op::SetGroupProps { group, props }, _) => {
+                (map.groups.iter().find(|g| g.id == *group)?.props == *props)
+                    .then(|| inverse.clone())
+            }
+            _ => Some(inverse.clone()),
+        }
+    }
+}

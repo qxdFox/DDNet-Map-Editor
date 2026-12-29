@@ -1,0 +1,275 @@
+use ddmap::*;
+use session::brush::{Brush, Numbers, add_physics_layer, paint};
+use session::{Op, Session};
+use std::collections::VecDeque;
+
+const GAME: Id = Id(4);
+
+fn tile(session: &Session, layer: Id, x: i32, y: i32) -> u8 {
+    session
+        .map()
+        .layer(layer)
+        .unwrap()
+        .tiles()
+        .unwrap()
+        .get(x, y)
+        .unwrap()
+        .index
+}
+
+fn brush(index: u8) -> Brush {
+    let (x, y) = (index as i32 % 16, index as i32 / 16);
+    Brush::pick(TilesKind::Game, &Numbers::default(), x, y, 1, 1).unwrap()
+}
+
+/// Small xorshift generator, so failures are reproducible.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
+    let layers: Vec<Id> = session.map().layers().map(|l| l.id).collect();
+    let groups: Vec<Id> = session.map().groups.iter().map(|g| g.id).collect();
+    let layer = layers[random.below(layers.len() as u64) as usize];
+    let group = groups[random.below(groups.len() as u64) as usize];
+    let index = random.below(4) as u32;
+    match random.below(16) {
+        0 => {
+            let kind =
+                [TilesKind::Front, TilesKind::Tele, TilesKind::Switch][random.below(3) as usize];
+            add_physics_layer(session, kind);
+        }
+        1 => {
+            let id = session.new_id();
+            let content = LayerContent::Tiles(Tiles::new(TilesKind::Tiles, 9, 9));
+            let layer = Box::new(Layer {
+                id,
+                props: LayerProps::default(),
+                content,
+            });
+            session.edit(
+                "",
+                Op::InsertLayer {
+                    group,
+                    index,
+                    layer,
+                },
+            );
+        }
+        2 => drop(session.edit("", Op::RemoveLayer(layer))),
+        3 => drop(session.edit(
+            "",
+            Op::MoveLayer {
+                layer,
+                group,
+                index,
+            },
+        )),
+        4 => {
+            let group = Box::new(Group {
+                id: session.new_id(),
+                props: Default::default(),
+                layers: vec![],
+            });
+            session.edit("", Op::InsertGroup { index, group });
+        }
+        5 => drop(session.edit("", Op::RemoveGroup(group))),
+        6 => drop(session.edit("", Op::MoveGroup { group, index })),
+        7 => {
+            let (width, height) = (5 + random.below(9) as u32, 5 + random.below(9) as u32);
+            session.edit(
+                "",
+                Op::Resize {
+                    layer,
+                    width,
+                    height,
+                },
+            );
+        }
+        8 => {
+            let mut props = session.map().layer(layer).unwrap().props.clone();
+            props.name = format!("{}", random.below(100));
+            session.edit("", Op::SetLayerProps { layer, props });
+        }
+        9 | 10 if with_undo => drop(session.undo()),
+        11 if with_undo => drop(session.redo()),
+        _ => {
+            let area = [random.below(8) as i32, random.below(8) as i32, 3, 3];
+            let index = random.below(6) as u8;
+            paint(session, GAME, Some(&brush(index)), area, true);
+        }
+    }
+}
+
+#[test]
+fn undo_and_redo_restore_the_exact_map() {
+    let mut random = Random(77);
+    let mut session = Session::new(Map::default_map());
+    let mut states = vec![session.map().clone()];
+    while states.len() < 300 {
+        let before = session.history().0.count();
+        session.begin_group("step");
+        random_edit(&mut session, &mut random, false);
+        session.end_group();
+        if session.history().0.count() > before {
+            states.push(session.map().clone());
+        }
+    }
+    for state in states.iter().rev().skip(1) {
+        assert!(session.undo());
+        assert!(session.map() == state);
+    }
+    assert!(!session.undo());
+    for state in states.iter().skip(1) {
+        assert!(session.redo());
+        assert!(session.map() == state);
+    }
+}
+
+#[test]
+fn concurrent_editing_converges() {
+    for seed in 1..60 {
+        let mut random = Random(seed * 7919);
+        let mut server = Map::default_map();
+        let mut clients: Vec<Session> = (0..3).map(|_| Session::new(server.clone())).collect();
+        // Messages in flight, per client
+        let mut up: Vec<VecDeque<(u64, Op)>> = vec![VecDeque::new(); 3];
+        let mut down: Vec<VecDeque<(usize, u64, Op)>> = vec![VecDeque::new(); 3];
+        for (i, client) in clients.iter_mut().enumerate() {
+            client.go_online();
+            client.set_client(i as u32 + 1);
+        }
+        for step in 0..600 {
+            let i = random.below(3) as usize;
+            let editing = step < 400;
+            match random.below(if editing { 3 } else { 2 }) {
+                0 => {
+                    if let Some((seq, op)) = up[i].pop_front() {
+                        op.apply(&mut server);
+                        down.iter_mut()
+                            .for_each(|d| d.push_back((i, seq, op.clone())));
+                    }
+                }
+                1 => {
+                    if let Some((from, seq, op)) = down[i].pop_front() {
+                        if from == i {
+                            clients[i].acknowledge(seq)
+                        } else {
+                            clients[i].receive(&op)
+                        }
+                    }
+                }
+                _ => {
+                    random_edit(&mut clients[i], &mut random, true);
+                    up[i].extend(clients[i].take_outbox());
+                }
+            }
+        }
+        for i in 0..3 {
+            while let Some((seq, op)) = up[i].pop_front() {
+                op.apply(&mut server);
+                down.iter_mut()
+                    .for_each(|d| d.push_back((i, seq, op.clone())));
+            }
+        }
+        for (i, client) in clients.iter_mut().enumerate() {
+            for (from, seq, op) in down[i].drain(..) {
+                if from == i {
+                    client.acknowledge(seq)
+                } else {
+                    client.receive(&op)
+                }
+            }
+            assert!(
+                client.map() == &server,
+                "client {i} differs with seed {seed}"
+            );
+        }
+        // Whatever has happened, the result has to be a map that can be saved and loaded.
+        Map::parse(&server.write().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn undo_keeps_what_others_painted_over_it() {
+    let mut session = Session::new(Map::default_map());
+    session.go_online();
+    paint(&mut session, GAME, Some(&brush(1)), [0, 0, 3, 1], true);
+    let (seq, _) = session.take_outbox().pop().unwrap();
+    session.acknowledge(seq);
+    let theirs = Cell {
+        index: 2,
+        ..Default::default()
+    };
+    session.receive(&Op::SetCells {
+        layer: GAME,
+        cells: vec![(1, 0, theirs)],
+    });
+    session.undo();
+    assert_eq!([0, 1, 2].map(|x| tile(&session, GAME, x, 0)), [0, 2, 0]);
+}
+
+#[test]
+fn special_hookthrough_uses_the_front_layer() {
+    let mut session = Session::new(Map::default_map());
+    session.begin_group("Brush");
+    paint(&mut session, GAME, Some(&brush(5)), [2, 2, 1, 1], true);
+    session.end_group();
+    let front = session.map().physics_layer(TilesKind::Front).unwrap().id;
+    assert_eq!(
+        (tile(&session, GAME, 2, 2), tile(&session, front, 2, 2)),
+        (3, 5)
+    );
+    paint(&mut session, GAME, Some(&brush(1)), [2, 2, 1, 1], true);
+    assert_eq!(
+        (tile(&session, GAME, 2, 2), tile(&session, front, 2, 2)),
+        (1, 0)
+    );
+}
+
+#[test]
+fn painting_respects_existing_and_invalid_tiles() {
+    let mut session = Session::new(Map::default_map());
+    paint(&mut session, GAME, Some(&brush(1)), [-1, 0, 2, 1], true);
+    paint(&mut session, GAME, Some(&brush(9)), [0, 0, 2, 1], false);
+    assert_eq!([0, 1].map(|x| tile(&session, GAME, x, 0)), [1, 9]);
+    paint(&mut session, GAME, Some(&brush(200)), [5, 0, 1, 1], true);
+    paint(&mut session, GAME, Some(&brush(7)), [6, 0, 1, 1], true);
+    assert_eq!([5, 6].map(|x| tile(&session, GAME, x, 0)), [200, 0]);
+}
+
+#[test]
+fn brush_transformations_are_consistent() {
+    let mut tiles = Tiles::new(TilesKind::Tiles, 3, 2);
+    for (i, cell) in tiles.cells_mut().iter_mut().enumerate() {
+        *cell = Cell {
+            index: i as u8 + 1,
+            flags: [0, 1, 2, 8, 9, 10][i],
+            ..Default::default()
+        };
+    }
+    let original = Brush { tiles };
+    let mut b = original.clone();
+    b.rotate_cw();
+    assert_eq!((b.tiles.width, b.tiles.height), (2, 3));
+    assert_eq!(
+        b.tiles.cells.iter().map(|c| c.index).collect::<Vec<_>>(),
+        [4, 1, 5, 2, 6, 3]
+    );
+    b.rotate_ccw();
+    assert_eq!(b, original);
+    // Two mirrorings are half a turn.
+    let mut turned = original.clone();
+    turned.rotate_cw();
+    turned.rotate_cw();
+    b.flip_x();
+    b.flip_y();
+    assert_eq!(b, turned);
+}

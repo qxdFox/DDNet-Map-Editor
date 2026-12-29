@@ -1,0 +1,70 @@
+# DDNet Map Editor
+
+A standalone map editor for [DDNet](https://ddnet.org) that looks and works like the one in the
+client, but stays fast on big maps and lets several people edit one map together.
+
+It is an early version: see [what is missing](docs/ROADMAP.md) before using it for real work, and
+keep a copy of your maps.
+
+## Running it
+
+With [Rust](https://rustup.rs) 1.87 or newer:
+
+    cargo run --release -p ddnet-map-editor
+
+A map can be passed as an argument, dropped into the window, or opened with Ctrl+O.
+Only Windows has been tested so far.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Left mouse button | Pick up tiles as a brush, then paint with it |
+| Right mouse button | Clear the brush |
+| Shift + drag | Fill an area with the brush, or clear it without one |
+| Space (hold) | Pick tiles from the tileset |
+| Ctrl + left or middle mouse button | Move the view (with Shift: the editor offset) |
+| Wheel, `+`, `-`, Home, WASD | Zoom and move |
+| Ctrl + right click | Select the layer under the mouse |
+| N, M, R, T | Flip and rotate the brush |
+| Ctrl + 1–0, 1–0 | Store and recall a brush |
+| Shift + wheel | Change the number of tele, switch and tune tiles, or the angle of speedups |
+| Ctrl + Z, Ctrl + Y | Undo, redo |
+| Ctrl + S, Shift + Ctrl + S, Ctrl + O, Ctrl + N | Save, save as, open, new |
+| Ctrl + H, M, G, I, D | High detail, animation, grid, tile numbers, destructive brush |
+| Shift + G | Show or hide the physics layers |
+| Up, Down | Select another layer |
+| Tab | Hide the interface |
+
+Right click groups and layers for their options. Right click an eye to show only that one.
+
+Unsaved changes are written to `auto` in the editor's data folder every five minutes
+(`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
+
+## Mapping together
+
+One person opens the map, clicks **Coop** and hosts it. The others enter that person's address and
+join. For connections over the internet, the host has to forward the port (TCP, 8404 unless
+changed). The others receive the map from the host. Everyone has their own undo history, which never reverts what
+somebody else has painted since.
+
+- Set a password when hosting: whoever can connect can edit everything.
+- Connections are **not encrypted**. Do not reuse an important password.
+- Everybody needs the same version of the editor.
+- The map is saved wherever somebody saves it. The session ends when the host leaves.
+
+## Development
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the code is organised.
+
+    cargo test --workspace
+    cargo run --release -p ddmap --example check_maps -- path/to/maps
+
+The second command loads and saves all maps of a folder in memory and compares the results. It
+never writes to them.
+
+## Credits
+
+The files in `assets` are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts
+have licenses of their own. The behaviour of the editor and the map format follow DDNet's source
+code.
