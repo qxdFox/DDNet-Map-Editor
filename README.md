@@ -80,6 +80,10 @@ license are under **File > Map details**.
 The options of an image open with a right click in the list of images: embedding, importing again,
 replacing, removing and exporting it. Unused images are blue, and red ones should be embedded.
 
+Sounds work the same way in their own list, where the selected one can be played (Space). In a sound
+layer, Ctrl+Q adds a source. Sources are dragged with the left mouse button, and a right click opens
+their options.
+
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 

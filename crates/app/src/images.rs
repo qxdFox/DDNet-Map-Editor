@@ -134,6 +134,27 @@ enum Action {
     Export,
 }
 
+/// A button over the whole width that closes the popup
+pub fn menu_item(ui: &mut Ui, text: &str, tooltip: &str) -> bool {
+    let button = eframe::egui::Button::new(text);
+    let response = ui.add_sized([ui.available_width(), 12.0], button);
+    if response.hovered() {
+        set_tooltip(ui.ctx(), tooltip);
+    }
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
+}
+
+/// The entry of a list that is some steps after the selected one
+pub fn step(ids: &[Id], selected: Option<Id>, step: i32) -> Option<Id> {
+    let current = ids.iter().position(|i| Some(*i) == selected);
+    let next = current.map_or(0, |c| c as i32 + step);
+    let next = next.clamp(0, (ids.len() as i32 - 1).max(0)) as usize;
+    ids.get(next).copied()
+}
+
 fn options(ui: &mut Ui, image: &Image) -> Option<Action> {
     let mut action = None;
     if !image.external {
@@ -147,14 +168,8 @@ fn options(ui: &mut Ui, image: &Image) -> Option<Action> {
         });
     }
     let mut item = |text, tooltip, then| {
-        let button = eframe::egui::Button::new(text);
-        let response = ui.add_sized([ui.available_width(), 12.0], button);
-        if response.hovered() {
-            set_tooltip(ui.ctx(), tooltip);
-        }
-        if response.clicked() {
+        if menu_item(ui, text, tooltip) {
             action = Some(then);
-            ui.close();
         }
     };
     if image.external {
@@ -197,10 +212,7 @@ impl Editor {
     /// Selects another image of the list.
     pub fn step_image(&mut self, step: i32) {
         let ids: Vec<Id> = self.sorted_images().iter().map(|i| i.id).collect();
-        let current = ids.iter().position(|i| Some(*i) == self.doc.selected_image);
-        let next = current.map_or(0, |c| c as i32 + step);
-        let next = next.clamp(0, (ids.len() as i32 - 1).max(0)) as usize;
-        self.doc.selected_image = ids.get(next).copied();
+        self.doc.selected_image = crate::images::step(&ids, self.doc.selected_image, step);
     }
 
     pub fn show_images(&mut self, ui: &mut Ui) {

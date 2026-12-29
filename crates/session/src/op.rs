@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 const MAX_QUADS: usize = 1 << 20;
 const MAX_ENV_POINTS: usize = 1 << 16;
+const MAX_SOURCES: usize = 1 << 16;
+const MAX_SOUNDS: usize = 1 << 10;
 const MAX_SETTINGS: usize = 1 << 16;
 const MAX_TEXT: usize = 1 << 16;
 
@@ -83,6 +85,37 @@ pub enum Op {
         quad: Id,
         index: u32,
     },
+    /// Which sound the sources of a layer play
+    SetLayerSound {
+        layer: Id,
+        sound: Option<Id>,
+    },
+    /// Replaces the source with the same id.
+    SetSource {
+        layer: Id,
+        source: SoundSource,
+    },
+    /// Adds sources with the index that each has afterwards, in ascending order.
+    InsertSources {
+        layer: Id,
+        sources: Vec<(u32, SoundSource)>,
+    },
+    RemoveSources {
+        layer: Id,
+        sources: Vec<Id>,
+    },
+    InsertSound {
+        index: u32,
+        sound: Box<Sound>,
+    },
+    RemoveSound(Id),
+    /// Replaces the sound with the same id.
+    SetSound(Box<Sound>),
+    /// Changes the name without sending the sound.
+    RenameSound {
+        sound: Id,
+        name: String,
+    },
     InsertEnvelope {
         index: u32,
         envelope: Box<Envelope>,
@@ -125,7 +158,10 @@ fn valid_content(content: &LayerContent) -> bool {
             let ids: HashSet<Id> = quads.iter().map(|q| q.id).collect();
             quads.len() <= MAX_QUADS && ids.len() == quads.len()
         }
-        LayerContent::Sounds { .. } => true,
+        LayerContent::Sounds { sources, .. } => {
+            let ids: HashSet<Id> = sources.iter().map(|s| s.id).collect();
+            sources.len() <= MAX_SOURCES && ids.len() == sources.len()
+        }
     }
 }
 
@@ -154,6 +190,60 @@ fn quads_mut(map: &mut Map, layer: Id) -> Option<&mut Vec<Quad>> {
     }
 }
 
+fn sources_mut(map: &mut Map, layer: Id) -> Option<&mut Vec<SoundSource>> {
+    match &mut map.layer_mut(layer)?.content {
+        LayerContent::Sounds { sources, .. } => Some(sources),
+        _ => None,
+    }
+}
+
+fn valid_sound(sound: &Sound) -> bool {
+    valid_text(sound.name.as_bytes())
+}
+
+/// Inserts items at the indices that they have afterwards, if that is possible.
+fn insert_items<T: Copy>(
+    current: &mut Vec<T>,
+    items: &[(u32, T)],
+    max: usize,
+    id: impl Fn(&T) -> Id,
+) -> bool {
+    let mut ids: HashSet<Id> = current.iter().map(&id).collect();
+    let count = current.len() + items.len();
+    if items.is_empty() || count > max || !items.iter().all(|(_, item)| ids.insert(id(item))) {
+        return false;
+    }
+    let mut rest = std::mem::take(current).into_iter();
+    current.reserve(count);
+    for (index, item) in items {
+        let before = (*index as usize).saturating_sub(current.len());
+        current.extend(rest.by_ref().take(before));
+        current.push(*item);
+    }
+    current.extend(rest);
+    true
+}
+
+/// Removes items and returns them with their indices.
+fn remove_items<T: Copy>(
+    current: &mut Vec<T>,
+    items: &[Id],
+    id: impl Fn(&T) -> Id,
+) -> Vec<(u32, T)> {
+    let ids: HashSet<Id> = items.iter().copied().collect();
+    let mut old = vec![];
+    let mut index = 0;
+    current.retain(|item| {
+        let remove = ids.contains(&id(item));
+        if remove {
+            old.push((index, *item));
+        }
+        index += 1;
+        !remove
+    });
+    old
+}
+
 fn physics(layer: &Layer) -> Option<&Tiles> {
     layer.tiles().filter(|t| t.kind.is_physics())
 }
@@ -168,6 +258,7 @@ fn id_taken(map: &Map, id: Id) -> bool {
         || map.images.iter().any(|i| i.id == id)
         || map.sounds.iter().any(|s| s.id == id)
         || map.envelope(id).is_some()
+        || map.sounds.iter().any(|s| s.id == id)
         || map.settings.iter().any(|s| s.id == id)
 }
 
@@ -428,43 +519,76 @@ impl Op {
             }
             Op::InsertQuads { layer, quads } => {
                 let current = quads_mut(map, *layer)?;
-                let mut ids: HashSet<Id> = current.iter().map(|q| q.id).collect();
-                let count = current.len() + quads.len();
-                if quads.is_empty()
-                    || count > MAX_QUADS
-                    || !quads.iter().all(|(_, q)| ids.insert(q.id))
-                {
-                    return None;
-                }
-                let mut rest = std::mem::take(current).into_iter();
-                current.reserve(count);
-                for (index, quad) in quads {
-                    let before = (*index as usize).saturating_sub(current.len());
-                    current.extend(rest.by_ref().take(before));
-                    current.push(*quad);
-                }
-                current.extend(rest);
-                Some(Op::RemoveQuads {
+                insert_items(current, quads, MAX_QUADS, |q| q.id).then(|| Op::RemoveQuads {
                     layer: *layer,
                     quads: quads.iter().map(|(_, q)| q.id).collect(),
                 })
             }
             Op::RemoveQuads { layer, quads } => {
-                let current = quads_mut(map, *layer)?;
-                let ids: HashSet<Id> = quads.iter().copied().collect();
-                let mut old = vec![];
-                let mut index = 0;
-                current.retain(|quad| {
-                    let remove = ids.contains(&quad.id);
-                    if remove {
-                        old.push((index, *quad));
-                    }
-                    index += 1;
-                    !remove
-                });
+                let old = remove_items(quads_mut(map, *layer)?, quads, |q| q.id);
                 (!old.is_empty()).then_some(Op::InsertQuads {
                     layer: *layer,
                     quads: old,
+                })
+            }
+            Op::SetLayerSound { layer, sound } => match &mut map.layer_mut(*layer)?.content {
+                LayerContent::Sounds { sound: current, .. } => Some(Op::SetLayerSound {
+                    layer: *layer,
+                    sound: std::mem::replace(current, *sound),
+                }),
+                _ => None,
+            },
+            Op::SetSource { layer, source } => {
+                let mut sources = sources_mut(map, *layer)?.iter_mut();
+                let current = sources.find(|s| s.id == source.id)?;
+                Some(Op::SetSource {
+                    layer: *layer,
+                    source: std::mem::replace(current, *source),
+                })
+            }
+            Op::InsertSources { layer, sources } => {
+                let current = sources_mut(map, *layer)?;
+                insert_items(current, sources, MAX_SOURCES, |s| s.id).then(|| Op::RemoveSources {
+                    layer: *layer,
+                    sources: sources.iter().map(|(_, s)| s.id).collect(),
+                })
+            }
+            Op::RemoveSources { layer, sources } => {
+                let old = remove_items(sources_mut(map, *layer)?, sources, |s| s.id);
+                (!old.is_empty()).then_some(Op::InsertSources {
+                    layer: *layer,
+                    sources: old,
+                })
+            }
+            Op::InsertSound { index, sound } => {
+                let full = map.sounds.len() >= MAX_SOUNDS;
+                if full || !valid_sound(sound) || id_taken(map, sound.id) {
+                    return None;
+                }
+                let index = (*index as usize).min(map.sounds.len());
+                map.sounds.insert(index, (**sound).clone());
+                Some(Op::RemoveSound(sound.id))
+            }
+            Op::RemoveSound(id) => {
+                let index = map.sounds.iter().position(|s| s.id == *id)?;
+                Some(Op::InsertSound {
+                    index: index as u32,
+                    sound: Box::new(map.sounds.remove(index)),
+                })
+            }
+            Op::SetSound(sound) => {
+                let current = map.sounds.iter_mut().find(|s| s.id == sound.id)?;
+                if !valid_sound(sound) {
+                    return None;
+                }
+                let old = std::mem::replace(current, (**sound).clone());
+                Some(Op::SetSound(Box::new(old)))
+            }
+            Op::RenameSound { sound: id, name } => {
+                let sound = map.sounds.iter_mut().find(|s| s.id == *id)?;
+                valid_text(name.as_bytes()).then(|| Op::RenameSound {
+                    sound: *id,
+                    name: std::mem::replace(&mut sound.name, name.clone()),
                 })
             }
             Op::MoveQuad { layer, quad, index } => {
@@ -613,6 +737,23 @@ impl Op {
                 let current = map.images.iter().find(|i| i.id == *image)?;
                 same(current).then(|| inverse.clone())
             }
+            (Op::SetSound(sound), _) => map.sounds.contains(sound).then(|| inverse.clone()),
+            (Op::RenameSound { sound, name }, _) => {
+                let current = map.sounds.iter().find(|s| s.id == *sound)?;
+                (current.name == *name).then(|| inverse.clone())
+            }
+            (Op::SetSource { layer, source }, _) => match &map.layer(*layer)?.content {
+                LayerContent::Sounds { sources, .. } => {
+                    sources.contains(source).then(|| inverse.clone())
+                }
+                _ => None,
+            },
+            (Op::SetLayerSound { layer, sound }, _) => match &map.layer(*layer)?.content {
+                LayerContent::Sounds { sound: current, .. } => {
+                    (current == sound).then(|| inverse.clone())
+                }
+                _ => None,
+            },
             (Op::SetInfo(info), _) => (map.info == **info).then(|| inverse.clone()),
             (Op::SetSetting(setting), _) => map.settings.contains(setting).then(|| inverse.clone()),
             _ => Some(inverse.clone()),
@@ -625,6 +766,14 @@ impl Op {
             (Op::SetLayerProps { layer: a, .. }, Op::SetLayerProps { layer: b, .. }) => a == b,
             (Op::SetGroupProps { group: a, .. }, Op::SetGroupProps { group: b, .. }) => a == b,
             (Op::SetEnvelope(a), Op::SetEnvelope(b)) => a.id == b.id,
+            (Op::RenameSound { sound: a, .. }, Op::RenameSound { sound: b, .. }) => a == b,
+            (
+                Op::SetSource { layer: a, source },
+                Op::SetSource {
+                    layer: b,
+                    source: next,
+                },
+            ) => a == b && source.id == next.id,
             (Op::SetImageProps { image: a, .. }, Op::SetImageProps { image: b, .. }) => a == b,
             (
                 Op::SetQuads { layer: a, quads },

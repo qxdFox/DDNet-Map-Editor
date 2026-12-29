@@ -1,16 +1,14 @@
 # Roadmap
 
-Everything a map contains is loaded, shown (except sounds) and saved again. These parts cannot be
-edited yet.
+Everything a map contains is loaded, shown and saved again. These parts are still missing.
 
 ## Missing compared to DDNet's editor
 
 In the suggested order:
 
-1. Sounds: list, sources and playback
-2. Moving layers to other groups by dragging, selecting several layers
-3. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-4. Appending maps, tile explanations, other entity tilesets
+1. Moving layers to other groups by dragging, selecting several layers
+2. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
+3. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

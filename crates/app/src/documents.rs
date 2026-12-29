@@ -27,6 +27,7 @@ pub struct Document {
     pub camera: Camera,
     pub selected: Option<Id>,
     pub selected_image: Option<Id>,
+    pub selected_sound: Option<Id>,
     /// Hidden groups and layers, only on this computer
     pub hidden: HashSet<Id>,
     pub collapsed: HashSet<Id>,
@@ -58,6 +59,7 @@ impl Document {
             camera: Camera::default(),
             selected: None,
             selected_image: None,
+            selected_sound: None,
             hidden: HashSet::new(),
             collapsed: HashSet::new(),
             automap_references: HashMap::new(),
@@ -163,6 +165,9 @@ impl Editor {
         // The brush stays, to copy from one map to another. Envelopes are not the same there.
         for quad in &mut self.quad_brush {
             (quad.pos_env, quad.color_env) = (None, None);
+        }
+        for source in &mut self.source_brush {
+            (source.pos_env, source.sound_env) = (None, None);
         }
         self.canvas = Default::default();
         self.reveal_tab = true;

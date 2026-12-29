@@ -249,6 +249,14 @@ impl Session {
             | Op::InsertEnvelope { .. }
             | Op::RemoveEnvelope(_)
             | Op::MoveEnvelope { .. }
+            | Op::SetLayerSound { .. }
+            | Op::SetSource { .. }
+            | Op::InsertSources { .. }
+            | Op::RemoveSources { .. }
+            | Op::InsertSound { .. }
+            | Op::RemoveSound(_)
+            | Op::SetSound(_)
+            | Op::RenameSound { .. }
             | Op::SetImageProps { .. }
             | Op::SetInfo(_)
             | Op::InsertSetting { .. }
@@ -337,7 +345,10 @@ impl Session {
     pub fn take_outbox(&mut self) -> Vec<(u64, Op)> {
         let dragged = matches!(
             self.outbox.last(),
-            Some((_, Op::SetQuads { .. } | Op::SetEnvelope(_)))
+            Some((
+                _,
+                Op::SetQuads { .. } | Op::SetSource { .. } | Op::SetEnvelope(_)
+            ))
         );
         if !dragged || !self.group_open {
             return std::mem::take(&mut self.outbox);

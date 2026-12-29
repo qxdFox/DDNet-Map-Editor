@@ -29,6 +29,9 @@ pub enum Dialog {
     RemoveImages(Vec<Id>),
     /// Which of these files to load for an image
     ImportImage(Id, Vec<PathBuf>),
+    /// A sound that is still used
+    RemoveSound(Id),
+    ImportSound(Id, Vec<PathBuf>),
 }
 
 /// The texts of the map details, with the bytes that DDNet has room for
@@ -367,8 +370,12 @@ impl Editor {
                     });
                     "Remove"
                 }
-                Dialog::ImportImage(_, files) => {
-                    ui.label("Select the wanted image:");
+                Dialog::RemoveSound(_) => {
+                    ui.label("This sound is still used by a layer. Remove it anyway?");
+                    "Remove"
+                }
+                Dialog::ImportImage(_, files) | Dialog::ImportSound(_, files) => {
+                    ui.label("Select the wanted file:");
                     let mut chosen = None;
                     for (i, file) in files.iter().enumerate() {
                         if ui.button(file.display().to_string()).clicked() {
@@ -418,6 +425,10 @@ impl Editor {
                 self.doc.session.end_group();
             }
             Dialog::RemoveImages(images) if confirm => self.remove_images(&images),
+            Dialog::RemoveSound(sound) if confirm => self.remove_sound(sound),
+            Dialog::ImportSound(sound, mut files) if confirm => {
+                self.import_sound(sound, files.swap_remove(0));
+            }
             Dialog::ImportImage(image, mut files) if confirm => {
                 self.import_image(image, files.swap_remove(0));
             }

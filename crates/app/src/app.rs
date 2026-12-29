@@ -5,7 +5,7 @@ use crate::render::Renderer;
 use crate::settings::Settings;
 use crate::widgets::*;
 use crate::{assets, canvas, coop};
-use ddmap::{Id, Layer, Map, Quad};
+use ddmap::{Id, Layer, Map, Quad, SoundSource};
 use eframe::egui::*;
 use session::Session;
 use session::brush::{Brush, Numbers};
@@ -75,6 +75,9 @@ pub struct Editor {
     pub brush: Option<Brush>,
     /// Quads to be placed, relative to the mouse
     pub quad_brush: Vec<Quad>,
+    pub source_brush: Vec<SoundSource>,
+    pub player: crate::audio::Player,
+    pub sound_symbol: TextureHandle,
     pub brush_slots: [Option<Brush>; 10],
     pub numbers: Numbers,
     pub destructive: bool,
@@ -188,6 +191,9 @@ impl Editor {
             renderer: Arc::new(Mutex::new(Renderer::new(state))),
             brush: None,
             quad_brush: vec![],
+            source_brush: vec![],
+            player: Default::default(),
+            sound_symbol: load_texture(&cc.egui_ctx, "audio_source"),
             brush_slots: Default::default(),
             numbers: Numbers::default(),
             destructive: true,
@@ -598,6 +604,8 @@ impl Editor {
         }
         if layer_step != 0 && self.mode == Mode::Images {
             self.step_image(layer_step);
+        } else if layer_step != 0 && self.mode == Mode::Sounds {
+            self.step_sound(layer_step);
         } else if layer_step != 0 {
             let layers: Vec<Id> = self.doc.session.map().layers().map(|l| l.id).collect();
             let current = layers
@@ -630,6 +638,9 @@ impl Editor {
     pub fn transform_brush(&mut self, how: usize) {
         if self.quads().is_some() {
             crate::quads::transform(&mut self.quad_brush, how, self.quarter_turns);
+            return;
+        }
+        if self.sources().is_some() {
             return;
         }
         let Some(brush) = &mut self.brush else { return };
@@ -737,6 +748,7 @@ impl eframe::App for Editor {
             self.quit();
         }
         self.shortcuts();
+        self.update_sound();
         let shows_envelopes = self.show_interface && self.panel == Panel::Envelopes;
         if !shows_envelopes && !self.doc.envelopes.is_idle() {
             self.doc.session.end_group();
@@ -792,6 +804,7 @@ impl eframe::App for Editor {
                 self.send_coop(self.canvas.cursor);
             });
         self.quad_menu();
+        self.source_menu();
         self.coop_window();
         self.show_dialog();
         self.confirm_window();

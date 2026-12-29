@@ -2,6 +2,7 @@ use ddmap::*;
 use session::brush::{Brush, Numbers, add_physics_layer, paint};
 use session::{Op, Session};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 const GAME: Id = Id(4);
 
@@ -156,6 +157,83 @@ fn random_image_edit(session: &mut Session, random: &mut Random) {
     session.edit("image", op);
 }
 
+fn random_sound_edit(session: &mut Session, random: &mut Random) {
+    let index = random.below(4) as u32;
+    let some = session.map().sounds.get(index as usize).map(|s| s.id);
+    let name = random.below(9).to_string();
+    let data: Arc<Vec<u8>> = Arc::new(vec![random.below(9) as u8]);
+    let sound = |id, name| {
+        let (external, data) = (false, data.clone());
+        Box::new(Sound {
+            id,
+            name,
+            external,
+            data,
+        })
+    };
+    let mut layers = session.map().layers();
+    let on_layer = layers.find_map(|l| match &l.content {
+        LayerContent::Sounds { sources, .. } => {
+            Some((l.id, sources.get(index as usize).map(|s| s.id)))
+        }
+        _ => None,
+    });
+    drop(layers);
+    let source = |id| SoundSource {
+        id,
+        position: [index as i32, 1],
+        looped: 1,
+        pan: 1,
+        delay: 0,
+        falloff: 80,
+        pos_env: None,
+        pos_env_offset: 0,
+        sound_env: None,
+        sound_env_offset: 0,
+        shape: [1, 1500, 0],
+    };
+    let op = match (random.below(10), some, on_layer) {
+        (0, _, _) => {
+            let id = session.new_id();
+            let sound = sound(id, name);
+            Op::InsertSound { index, sound }
+        }
+        (1, Some(id), _) => Op::RemoveSound(id),
+        (2, Some(id), _) => Op::SetSound(sound(id, name)),
+        (3, Some(sound), _) => Op::RenameSound { sound, name },
+        (4, sound, Some((layer, _))) => Op::SetLayerSound { layer, sound },
+        (5, _, Some((layer, Some(id)))) => {
+            let source = source(id);
+            Op::SetSource { layer, source }
+        }
+        (6, _, Some((layer, Some(id)))) => {
+            let sources = vec![id];
+            Op::RemoveSources { layer, sources }
+        }
+        (_, _, Some((layer, _))) => {
+            let sources = vec![(index, source(session.new_id()))];
+            Op::InsertSources { layer, sources }
+        }
+        _ => {
+            let layer = Box::new(Layer {
+                id: session.new_id(),
+                props: LayerProps::default(),
+                content: LayerContent::Sounds {
+                    sound: some,
+                    sources: vec![],
+                },
+            });
+            let group = session.map().groups[0].id;
+            Op::InsertLayer {
+                group,
+                index,
+                layer,
+            }
+        }
+    };
+    session.edit("sound", op);
+}
+
 fn random_setting_edit(session: &mut Session, random: &mut Random) {
     let index = random.below(5) as u32;
     let some = session.map().settings.get(index as usize).map(|s| s.id);
@@ -186,9 +264,10 @@ fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
     let layer = layers[random.below(layers.len() as u64) as usize];
     let group = groups[random.below(groups.len() as u64) as usize];
     let index = random.below(4) as u32;
-    match random.below(30) {
+    match random.below(33) {
         26 | 27 => random_setting_edit(session, random),
         28 | 29 => random_image_edit(session, random),
+        30..=32 => random_sound_edit(session, random),
         0 => {
             let kind =
                 [TilesKind::Front, TilesKind::Tele, TilesKind::Switch][random.below(3) as usize];

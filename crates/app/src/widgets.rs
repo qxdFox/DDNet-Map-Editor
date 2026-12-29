@@ -19,6 +19,7 @@ pub mod icon {
     pub const LAYERS: &str = "\u{f5fd}";
     pub const MAGNIFIER: &str = "\u{f002}";
     pub const PAUSE: &str = "\u{f04c}";
+    pub const STOP: &str = "\u{f04d}";
     pub const PLAY: &str = "\u{f04b}";
     pub const REDO: &str = "\u{f2f9}";
     pub const CHEVRON_DOWN: &str = "\u{f13a}";

@@ -451,6 +451,7 @@ impl Editor {
         top.cut_left(5.0);
 
         let has_brush = match self.quads() {
+            _ if self.sources().is_some() => false,
             Some(_) => !self.quad_brush.is_empty(),
             None => self.brush.is_some(),
         };
@@ -497,6 +498,9 @@ impl Editor {
             self.doc.camera.refocus(self.doc.proof.focus());
         }
         bottom.cut_left(5.0);
+        if self.mode == Mode::Sounds {
+            return self.show_sound_controls(ui, bottom);
+        }
         let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
         let look = match kind {
             Some(_) => selected(self.picker_pinned),
@@ -511,6 +515,13 @@ impl Editor {
             let tooltip = "[Ctrl+Q] Add a new quad.";
             if button(&mut bottom, 60.0, "Add quad", normal, All, tooltip) {
                 self.canvas.quads.add = true;
+            }
+            bottom.cut_left(5.0);
+        }
+        if self.sources().is_some() {
+            let tooltip = "[Ctrl+Q] Add a new sound source.";
+            if button(&mut bottom, 105.0, "Add sound source", normal, All, tooltip) {
+                self.canvas.sources.add = true;
             }
             bottom.cut_left(5.0);
         }
@@ -837,6 +848,13 @@ impl Editor {
         if ui.button("Add quads layer").clicked() {
             added = Some(("Add quads layer", LayerContent::Quads(vec![])));
         }
+        if ui.button("Add sound layer").clicked() {
+            let sources = LayerContent::Sounds {
+                sound: None,
+                sources: vec![],
+            };
+            added = Some(("Add sound layer", sources));
+        }
         if let Some((label, content)) = added {
             let layer = Layer {
                 id: self.doc.session.new_id(),
@@ -940,6 +958,24 @@ impl Editor {
                     }
                 });
         }
+        if let LayerContent::Sounds { sound: old, .. } = layer.content {
+            ui.label("Sound");
+            let sounds = &self.doc.session.map().sounds;
+            let mut sound = old;
+            ScrollArea::vertical()
+                .id_salt("sounds")
+                .max_height(70.0)
+                .show(ui, |ui| {
+                    ui.selectable_value(&mut sound, None, "None");
+                    for s in sounds {
+                        ui.selectable_value(&mut sound, Some(s.id), &s.name);
+                    }
+                });
+            if sound != old {
+                let op = Op::SetLayerSound { layer: id, sound };
+                self.doc.session.edit("Change sound", op);
+            }
+        }
         let mut automap = Automap::None;
         if is_design && p.image != old.image {
             let mut images = self.doc.session.map().images.iter();
@@ -1041,19 +1077,6 @@ impl Editor {
         });
     }
 
-    fn show_sounds(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let width = ui.available_width();
-        ui.vertical_centered(|ui| ui.label("Embedded"));
-        for (index, sound) in self.doc.session.map().sounds.iter().enumerate() {
-            let rect = ui.allocate_space(vec2(width, ROW)).1;
-            let tooltip = "Sounds are kept in the map, but cannot be played or edited yet.";
-            Button::new(&sound.name, Look::Normal, tooltip)
-                .margin(5.0)
-                .show(ui, rect, ("sound", index));
-        }
-    }
-
     pub fn show_status(&mut self, ui: &mut Ui, bar: Rect) {
         self.panel_background(ui, bar);
         let mut bar = bar.shrink(2.0);
@@ -1104,6 +1127,13 @@ impl Editor {
                     "Drag with the left mouse button to create a brush. Hold shift to select several quads. Ctrl+right click selects a layer."
                 }
                 false => "Left mouse button places the quads. Right click clears the brush.",
+            }
+        } else if self.sources().is_some() {
+            match self.source_brush.is_empty() {
+                true => {
+                    "Drag with the left mouse button to create a brush. Ctrl+right click selects a layer."
+                }
+                false => "Left mouse button places the sources. Right click clears the brush.",
             }
         } else if self.brush.is_some() {
             "Left mouse button paints, with Shift it fills an area. Right click clears the brush."

@@ -5,6 +5,7 @@
 
 mod app;
 mod assets;
+mod audio;
 mod automap;
 mod camera;
 mod canvas;
@@ -24,6 +25,8 @@ mod script;
 mod server_settings;
 mod settings;
 mod smooth;
+mod sounds;
+mod sources;
 mod tools;
 mod widgets;
 

@@ -37,6 +37,7 @@ enum Drag {
 #[derive(Default)]
 pub struct State {
     drag: Drag,
+    pub sources: crate::sources::State,
     pub quads: crate::quads::State,
     uploaded_brush: Option<Brush>,
     /// The brushes of others, by client number
@@ -47,7 +48,9 @@ pub struct State {
 
 impl State {
     pub fn is_idle(&self) -> bool {
-        matches!(self.drag, Drag::None | Drag::Pan) && self.quads.is_idle()
+        matches!(self.drag, Drag::None | Drag::Pan)
+            && self.quads.is_idle()
+            && self.sources.is_idle()
     }
 }
 
@@ -154,6 +157,8 @@ impl Editor {
         let on_tiles = self.selected_layer().is_some_and(|l| l.tiles().is_some());
         let on_quads = self.quads().is_some();
         self.update_quad_layer();
+        self.update_source_layer();
+        let on_sources = self.sources().is_some();
         let picking = (space || self.picker_pinned) && on_tiles;
         let sizes = self.doc.session.map().layers().filter_map(Layer::tiles);
         let map_size = sizes.fold([0.0f32; 2], |size, t| {
@@ -209,12 +214,16 @@ impl Editor {
         let on_proof = !picking && self.use_proof(&response, &game);
         if on_proof {
             self.canvas.quads.hot = None;
+            self.canvas.sources.stop_pointing();
         } else if let (true, Some(mouse)) = (on_tiles, mouse) {
             self.use_tool(&response, active.world(mouse), picking);
         } else if on_quads {
             self.use_quads(&response, &world, typing);
+        } else if on_sources {
+            self.use_sources(&response, &world, typing);
         }
 
+        let hovered = response.hovered() && !on_proof || !self.canvas.is_idle();
         // Changes have to be uploaded after all edits of this frame were made.
         let changes = self.doc.session.take_changes();
         self.update_proof(&changes);
@@ -253,15 +262,16 @@ impl Editor {
             }));
             self.draw_overlays(&painter, &world, &game, &selected_group);
             self.draw_quad_handles(&mut renderer, &painter, &world, &mut show);
+            self.draw_sources(&painter, window);
+            self.draw_source_tool(&painter, &world, mouse.filter(|_| hovered));
         }
-        let hovered = response.hovered() && !on_proof || !self.canvas.is_idle();
         self.canvas.cursor = mouse.map(|mouse| {
             let tool = match self.canvas.drag {
                 _ if picking => Tool::Pick,
                 Drag::Grab(from) => Tool::Grab(from),
                 Drag::Fill(from) => Tool::Fill(from),
                 _ if hovered && on_tiles => Tool::Brush,
-                _ if hovered && on_quads => Tool::Quads,
+                _ if hovered && (on_quads || on_sources) => Tool::Quads,
                 _ => Tool::Away,
             };
             match self.canvas.cursor {
@@ -284,7 +294,7 @@ impl Editor {
                     let at = world.world(mouse);
                     self.draw_quad_tool(&mut renderer, &painter, &world, at, &mut show);
                 }
-            } else if hovered {
+            } else if hovered && !on_sources {
                 self.draw_tool(
                     &mut renderer,
                     &painter,
@@ -627,30 +637,15 @@ impl Editor {
                 }
             }
         }
-        match self.selected_layer().map(|l| &l.content) {
-            Some(LayerContent::Tiles(tiles)) => {
-                let size = [0, 0, tiles.width as i32, tiles.height as i32];
-                outline(painter, world.tiles(size), Color32::WHITE);
-                if self.show_info {
-                    each_visible(painter, world, tiles, [0, 0], |rect, cell| {
-                        let font = FontId::proportional(rect.height() * 0.3);
-                        painter.text(rect.min, Align2::LEFT_TOP, cell.index, font, Color32::WHITE);
-                    });
-                }
+        if let Some(LayerContent::Tiles(tiles)) = self.selected_layer().map(|l| &l.content) {
+            let size = [0, 0, tiles.width as i32, tiles.height as i32];
+            outline(painter, world.tiles(size), Color32::WHITE);
+            if self.show_info {
+                each_visible(painter, world, tiles, [0, 0], |rect, cell| {
+                    let font = FontId::proportional(rect.height() * 0.3);
+                    painter.text(rect.min, Align2::LEFT_TOP, cell.index, font, Color32::WHITE);
+                });
             }
-            Some(LayerContent::Sounds { sources, .. }) => {
-                for source in sources {
-                    let scale = painter.pixels_per_point();
-                    let at = world.screen(source.position.map(|v| v as f32 / 1024.0));
-                    painter.circle(
-                        snap(scale, at),
-                        5.0,
-                        Color32::from_black_alpha(150),
-                        Stroke::new(line_width(scale), Color32::WHITE),
-                    );
-                }
-            }
-            _ => {}
         }
         if group.clipping {
             outline(
@@ -662,7 +657,7 @@ impl Editor {
     }
 
     /// Converts positions in the group of a layer, if the layer exists.
-    fn layer_transform(&self, layer: Id, window: Rect) -> Option<Transform> {
+    pub fn layer_transform(&self, layer: Id, window: Rect) -> Option<Transform> {
         let map = self.doc.session.map();
         let group = &map.groups[map.locate(layer)?.0];
         let aspect = window.width() / window.height();

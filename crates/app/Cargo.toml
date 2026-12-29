@@ -17,6 +17,10 @@ include_dir = "0.7"
 # Only for the graphics backends, which eframe leaves to us without its default features.
 wgpu = { version = "25", default-features = false, features = ["dx12", "vulkan", "gles", "metal", "wgsl"] }
 rfd = "0.15"
+# Decoding and playing sounds
+unsafe-libopus = "0.2"
+ogg = "0.9"
+cpal = "0.16"
 
 [features]
 # Runs the input script in the file DDMAP_SCRIPT points to, see src/script.rs.
