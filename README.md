@@ -38,6 +38,21 @@ Only Windows has been tested so far.
 
 Right click groups and layers for their options. Right click an eye to show only that one.
 
+On quads layers:
+
+| Input | Action |
+|---|---|
+| Ctrl + Q | Add a quad at the mouse |
+| Drag a pivot (green) | Move the quad; with Shift only the pivot |
+| Drag a corner (red) | Move the corner; with Shift the texture |
+| Shift during a drag | Move along one axis |
+| Alt during a drag | Ignore the grid |
+| Click, Shift + click, Shift + drag | Select one or several quads or corners |
+| Drag on a free spot | Pick up quads as a brush, to place copies |
+| R | Rotate the selected quads until the next click; right click cancels |
+| Right click | Options of the quad or corner |
+| Shift + right click a pivot | Delete the selected quads |
+
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 

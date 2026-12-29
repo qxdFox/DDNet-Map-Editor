@@ -1,0 +1,943 @@
+//! Editing quads with the mouse and in popups, with the same controls as DDNet.
+
+use crate::app::Editor;
+use crate::canvas::{TILE, Transform, outline};
+use crate::render::{BRUSH, Renderer};
+use crate::widgets::{line_width, set_tooltip, snap};
+use ddmap::*;
+use eframe::egui::{
+    Color32, DragValue, Grid, Id as WidgetId, Key, Mesh, Order, Painter, Popup, PopupCloseBehavior,
+    Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, style::StyleModifier,
+};
+use session::Op;
+use std::collections::{HashMap, HashSet};
+
+/// Index of the pivot in the points of a quad
+const PIVOT: usize = 4;
+/// Squared distances in points: how close the mouse has to be to a point, and how far it has to
+/// move before it drags.
+const REACH: f32 = 500.0;
+const DRAG_START: f32 = 20.0;
+/// Size of the squares at the points of quads
+const HANDLE: f32 = 5.0;
+const MAX_VALUE: i32 = 1_000_000;
+
+type Point = [i32; 2];
+/// A quad and one of its points
+type Handle = (Id, usize);
+
+#[derive(Default)]
+enum Drag {
+    #[default]
+    None,
+    /// The button is down on a point, but the mouse has not moved yet.
+    Press(Handle, Pos2),
+    Move {
+        handle: Handle,
+        /// Where the point under the mouse was
+        origin: Point,
+        now: Point,
+        points: HashMap<Id, [Point; 5]>,
+        moved: [bool; 5],
+    },
+    Texture {
+        start: [f32; 2],
+        texcoords: HashMap<Id, [Point; 4]>,
+    },
+    /// Without a button, until the next click
+    Rotate {
+        points: HashMap<Id, [Point; 5]>,
+        angle: f32,
+    },
+    /// Selecting an area, from this world position
+    Area([f32; 2]),
+}
+
+#[derive(Default)]
+pub struct State {
+    /// The layer that everything here is about
+    layer: Option<Id>,
+    selected: HashSet<Id>,
+    /// Selected corners of all selected quads
+    corners: [bool; 4],
+    hot: Option<Handle>,
+    drag: Drag,
+    menu: Option<(Handle, Pos2)>,
+    mouse: Pos2,
+    uploaded_brush: Vec<Quad>,
+    /// The button for a new quad was clicked.
+    pub add: bool,
+}
+
+impl State {
+    pub fn is_idle(&self) -> bool {
+        matches!(self.drag, Drag::None)
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.selected.is_empty()
+    }
+
+    fn select(&mut self, (quad, point): Handle) {
+        self.selected = HashSet::from([quad]);
+        if point < PIVOT {
+            self.corners = std::array::from_fn(|i| i == point);
+        }
+    }
+
+    fn toggle(&mut self, (quad, point): Handle) {
+        let selected = self.selected.contains(&quad);
+        if point == PIVOT && selected {
+            self.selected.remove(&quad);
+            return;
+        }
+        self.selected.insert(quad);
+        if point < PIVOT {
+            self.corners[point] = !(selected && self.corners[point]);
+        }
+    }
+
+    fn is_selected(&self, (quad, point): Handle) -> bool {
+        self.selected.contains(&quad) && (point == PIVOT || self.corners[point])
+    }
+}
+
+fn world(point: Point) -> [f32; 2] {
+    point.map(|v| v as f32 / 1024.0)
+}
+
+/// Where the square of a point starts, in pixels. The shader calculates the same.
+fn square_at(point: Point, view: [f32; 4], window: [f32; 2], size: f32) -> [f32; 2] {
+    let point = world(point);
+    [0, 1].map(|i| {
+        let at = (point[i] - view[i]) / view[i + 2] * window[i];
+        (at - size * 0.5 + 0.5).floor()
+    })
+}
+
+fn fixed(position: [f32; 2]) -> Point {
+    position.map(|v| (v * 1024.0) as i32)
+}
+
+fn add(a: Point, b: Point) -> Point {
+    [a[0].saturating_add(b[0]), a[1].saturating_add(b[1])]
+}
+
+fn sub(a: Point, b: Point) -> Point {
+    [a[0].saturating_sub(b[0]), a[1].saturating_sub(b[1])]
+}
+
+fn rotate(point: Point, center: Point, angle: f32) -> Point {
+    let [x, y] = [0, 1].map(|i| point[i] as f64 - center[i] as f64);
+    let (sin, cos) = (angle as f64).sin_cos();
+    [
+        (x * cos - y * sin + center[0] as f64).round() as i32,
+        (x * sin + y * cos + center[1] as f64).round() as i32,
+    ]
+}
+
+/// Left, top, right and bottom of points
+fn bounds<'a>(points: impl IntoIterator<Item = &'a Point>) -> [i32; 4] {
+    let start = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    points.into_iter().fold(start, |b, p| {
+        [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ]
+    })
+}
+
+fn rectangle([left, top, right, bottom]: [i32; 4]) -> [Point; 4] {
+    [[left, top], [right, top], [left, bottom], [right, bottom]]
+}
+
+fn new_quad(id: Id, center: [f32; 2]) -> Quad {
+    let center = center.map(|v| (v as i32).saturating_mul(1024));
+    let half = 32 << 10;
+    let [left, top] = sub(center, [half; 2]);
+    let [right, bottom] = add(center, [half; 2]);
+    let [a, b, c, d] = rectangle([left, top, right, bottom]);
+    Quad {
+        id,
+        points: [a, b, c, d, center],
+        colors: [[255; 4]; 4],
+        texcoords: rectangle([0, 0, 1024, 1024]),
+        pos_env: -1,
+        pos_env_offset: 0,
+        color_env: -1,
+        color_env_offset: 0,
+    }
+}
+
+/// Flips (0: horizontally, 1: vertically) or rotates (by quarter turns) quads for the brush.
+pub fn transform(quads: &mut [Quad], how: usize, quarter_turns: usize) {
+    if how < 2 {
+        let b = bounds(quads.iter().flat_map(|q| &q.points[..PIVOT]));
+        for point in quads.iter_mut().flat_map(|q| &mut q.points) {
+            point[how] = b[how + 2].saturating_sub(point[how].saturating_sub(b[how]));
+        }
+        return;
+    }
+    let b = bounds(quads.iter().flat_map(|q| &q.points));
+    let center = [b[2].max(0) / 2, b[3].max(0) / 2];
+    let angle = quarter_turns as f32 * std::f32::consts::FRAC_PI_2;
+    let angle = if how == 2 { -angle } else { angle };
+    for point in quads.iter_mut().flat_map(|q| &mut q.points) {
+        *point = rotate(*point, center, angle);
+    }
+}
+
+/// The next envelope from `old` towards `new` that has the right number of channels
+fn suitable_envelope(map: &Map, old: i32, new: i32, channels: i32) -> i32 {
+    let new = new.clamp(-1, map.envelopes.len() as i32 - 1);
+    let step = if new < old { -1 } else { 1 };
+    let mut index = new;
+    while index >= 0 {
+        match map.envelopes.get(index as usize) {
+            Some(envelope) if envelope.channels == channels => return index,
+            Some(_) => index += step,
+            None => return old,
+        }
+    }
+    -1
+}
+
+fn envelope_value(value: &mut i32) -> DragValue<'_> {
+    DragValue::new(value)
+        .speed(0.05)
+        .custom_formatter(|v, _| match v < 0.0 {
+            true => "None".into(),
+            false => format!("{v}"),
+        })
+}
+
+fn color_button(ui: &mut Ui, color: [i32; 4]) -> Option<[i32; 4]> {
+    let old = color.map(|c| c.clamp(0, 255) as u8);
+    let mut new = old;
+    ui.color_edit_button_srgba_unmultiplied(&mut new);
+    (new != old).then(|| new.map(i32::from))
+}
+
+impl Editor {
+    pub fn quads(&self) -> Option<&[Quad]> {
+        match &self.selected_layer()?.content {
+            LayerContent::Quads(quads) => Some(quads),
+            _ => None,
+        }
+    }
+
+    fn selected_quads(&self) -> impl Iterator<Item = &Quad> {
+        let selected = &self.canvas.quads.selected;
+        let quads = self.quads().unwrap_or_default();
+        let quads = match selected.is_empty() {
+            true => &[],
+            false => quads,
+        };
+        quads.iter().filter(|q| selected.contains(&q.id))
+    }
+
+    /// Changes all selected quads.
+    fn change_quads(&mut self, label: &str, mut change: impl FnMut(&mut Quad)) {
+        let Some(layer) = self.selected else { return };
+        let old: Vec<Quad> = self.selected_quads().copied().collect();
+        let mut quads = old.clone();
+        quads.iter_mut().for_each(&mut change);
+        if quads != old {
+            self.session.edit(label, Op::SetQuads { layer, quads });
+        }
+    }
+
+    fn insert_quads(&mut self, label: &str, quads: Vec<Quad>) {
+        let Some((layer, end)) = self.selected.zip(self.quads().map(<[_]>::len)) else {
+            return;
+        };
+        let quads = (end as u32..).zip(quads).collect();
+        self.session.edit(label, Op::InsertQuads { layer, quads });
+    }
+
+    fn delete_quads(&mut self) {
+        let Some(layer) = self.selected else { return };
+        let quads: Vec<Id> = self.selected_quads().map(|q| q.id).collect();
+        self.session
+            .edit("Delete quads", Op::RemoveQuads { layer, quads });
+        self.canvas.quads.selected.clear();
+    }
+
+    /// Forgets the selection when another layer is selected.
+    pub fn update_quad_layer(&mut self) {
+        if self.canvas.quads.layer != self.selected {
+            if !self.canvas.quads.is_idle() {
+                self.session.end_group();
+            }
+            self.canvas.quads = State {
+                layer: self.selected,
+                ..Default::default()
+            };
+        }
+    }
+
+    fn quad_points(&self) -> HashMap<Id, [Point; 5]> {
+        self.selected_quads().map(|q| (q.id, q.points)).collect()
+    }
+
+    /// The point next to the mouse. Those of selected quads win if several are at one place.
+    fn quad_handle_at(&self, t: &Transform, mouse: Pos2) -> Option<Handle> {
+        // In the world, so that only the mouse has to be converted.
+        let at = t.world(mouse);
+        let mut best = (REACH * t.scale() * t.scale(), false);
+        let mut found = None;
+        for quad in self.quads()? {
+            for (i, point) in quad.points.iter().enumerate() {
+                let [x, y] = world(*point);
+                let distance = (x - at[0]).powi(2) + (y - at[1]).powi(2);
+                if distance > best.0 {
+                    continue;
+                }
+                let selected = self.canvas.quads.selected.contains(&quad.id);
+                if distance < best.0 || (selected && !best.1) {
+                    best = (distance, selected);
+                    found = Some((quad.id, i));
+                }
+            }
+        }
+        found
+    }
+
+    pub fn use_quads(&mut self, response: &Response, t: &Transform, typing: bool) {
+        let ctx = &response.ctx;
+        if let Some(mouse) = ctx.pointer_latest_pos() {
+            self.canvas.quads.mouse = mouse;
+        }
+        let mouse = self.canvas.quads.mouse;
+        let at = t.world(mouse);
+        let (modifiers, pressed, down, secondary, motion) = ctx.input(|i| {
+            let p = &i.pointer;
+            // The raw movement does not stop at the edge of the screen.
+            let raw = p.motion().map(|m| m / i.pixels_per_point);
+            (
+                i.modifiers,
+                p.primary_pressed(),
+                p.primary_down(),
+                p.secondary_pressed(),
+                raw.unwrap_or(p.delta()),
+            )
+        });
+        let key = |command: bool, key| {
+            let matches = modifiers.command == command && !modifiers.alt && !modifiers.shift;
+            !typing && matches && ctx.input(|i| i.key_pressed(key))
+        };
+        let inside = response.contains_pointer();
+
+        if self.canvas.quads.menu.is_some() {
+            let layer = ctx.layer_id_at(mouse);
+            let on_map = layer.is_none_or(|l| l.order == Order::Background);
+            if ((pressed || secondary) && on_map) || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.canvas.quads.menu = None;
+            }
+            self.canvas.quads.hot = None;
+            return;
+        }
+        let shortcut = key(true, Key::Q);
+        if self.canvas.is_idle() && (std::mem::take(&mut self.canvas.quads.add) || shortcut) {
+            let position = match shortcut && inside {
+                true => at,
+                false => t.world(response.rect.center()),
+            };
+            let quad = new_quad(self.session.new_id(), position);
+            self.insert_quads("Add quad", vec![quad]);
+        }
+
+        if self.canvas.quads.is_idle() {
+            let free = inside && self.quad_brush.is_empty() && self.canvas.is_idle();
+            let hot = free.then(|| self.quad_handle_at(t, mouse)).flatten();
+            self.canvas.quads.hot = hot;
+            if key(false, Key::R) && self.quad_brush.is_empty() && self.canvas.is_idle() {
+                let points = self.quad_points();
+                if !points.is_empty() {
+                    self.session.begin_group("Rotate quads");
+                    self.canvas.quads.drag = Drag::Rotate { points, angle: 0.0 };
+                    return;
+                }
+            }
+            if inside && secondary && !modifiers.command {
+                let state = &mut self.canvas.quads;
+                match hot {
+                    Some(handle) => {
+                        if !state.is_selected(handle) {
+                            state.select(handle);
+                        }
+                        if handle.1 == PIVOT && modifiers.shift {
+                            self.delete_quads();
+                        } else {
+                            state.menu = Some((handle, mouse));
+                        }
+                        return;
+                    }
+                    None => self.quad_brush.clear(),
+                }
+            }
+            if !(inside && pressed) || modifiers.command {
+                return;
+            }
+            if !self.quad_brush.is_empty() {
+                let offset = fixed(at);
+                let mut quads = self.quad_brush.clone();
+                for quad in &mut quads {
+                    quad.id = self.session.new_id();
+                    quad.points = quad.points.map(|p| add(p, offset));
+                }
+                return self.insert_quads("Place quads", quads);
+            }
+            self.canvas.quads.drag = match hot {
+                Some(handle) => Drag::Press(handle, mouse),
+                None => Drag::Area(at),
+            };
+            return;
+        }
+
+        let drag = std::mem::take(&mut self.canvas.quads.drag);
+        self.canvas.quads.drag = match drag {
+            Drag::None => Drag::None,
+            Drag::Press(handle, _) if !down => {
+                match modifiers.shift {
+                    true => self.canvas.quads.toggle(handle),
+                    false => self.canvas.quads.select(handle),
+                }
+                Drag::None
+            }
+            Drag::Press(handle, start) if start.distance_sq(mouse) > DRAG_START => {
+                self.start_quad_drag(handle, t.world(start), modifiers.shift)
+            }
+            Drag::Press(..) => drag,
+            Drag::Move {
+                handle,
+                origin,
+                points,
+                moved,
+                ..
+            } => {
+                let mut target = at;
+                if self.show_grid && !modifiers.alt {
+                    let spacing = TILE * self.grid_factor as f32;
+                    target = target.map(|v| (v / spacing).round() * spacing);
+                }
+                let mut offset = sub(fixed(target), origin);
+                if modifiers.shift {
+                    let vertical = offset[0].unsigned_abs() < offset[1].unsigned_abs();
+                    offset[!vertical as usize] = 0;
+                }
+                self.change_quads("Move quads", |quad| {
+                    let Some(old) = points.get(&quad.id) else {
+                        return;
+                    };
+                    for i in (0..5).filter(|i| moved[*i]) {
+                        quad.points[i] = add(old[i], offset);
+                    }
+                });
+                set_tooltip(ctx, "Hold shift to keep alignment on one axis.");
+                Drag::Move {
+                    handle,
+                    origin,
+                    now: add(origin, offset),
+                    points,
+                    moved,
+                }
+            }
+            Drag::Texture { start, texcoords } => {
+                let [dx, dy] = [0, 1].map(|i| ((at[i] - start[i]) * 1.024) as i32);
+                let corners = self.canvas.quads.corners;
+                self.change_quads("Move texture", |quad| {
+                    let Some(old) = texcoords.get(&quad.id) else {
+                        return;
+                    };
+                    let mut new = *old;
+                    for i in (0..4).filter(|i| corners[*i]) {
+                        // The corners on the same side move along, so the texture stays straight.
+                        for x in [i, (i + 2) % 4] {
+                            new[x][0] = new[x][0].saturating_add(dx);
+                        }
+                        for y in [i, i ^ 1] {
+                            new[y][1] = new[y][1].saturating_add(dy);
+                        }
+                    }
+                    quad.texcoords = new;
+                });
+                Drag::Texture { start, texcoords }
+            }
+            Drag::Rotate { points, angle } => {
+                let speed = if modifiers.shift { 0.0001 } else { 0.002 };
+                let angle = angle + motion.x * speed;
+                if secondary || self.selected_quads().next().is_none() {
+                    self.session.cancel_group();
+                    return;
+                }
+                self.change_quads("Rotate quads", |quad| {
+                    if let Some(old) = points.get(&quad.id) {
+                        for i in 0..PIVOT {
+                            quad.points[i] = rotate(old[i], quad.points[PIVOT], angle);
+                        }
+                    }
+                });
+                let text = format!(
+                    "Rotated by {:.1}°. Left click to finish, right click to cancel. Hold shift to rotate slower.",
+                    angle.to_degrees()
+                );
+                set_tooltip(ctx, &text);
+                if pressed {
+                    self.session.end_group();
+                    return;
+                }
+                Drag::Rotate { points, angle }
+            }
+            Drag::Area(start) if !down => {
+                self.finish_quad_area(start, at, modifiers.shift);
+                Drag::None
+            }
+            Drag::Area(_) => drag,
+        };
+        let dragging = matches!(
+            self.canvas.quads.drag,
+            Drag::Move { .. } | Drag::Texture { .. }
+        );
+        if dragging && !down {
+            self.session.end_group();
+            self.canvas.quads.drag = Drag::None;
+        }
+    }
+
+    fn start_quad_drag(&mut self, handle: Handle, start: [f32; 2], shift: bool) -> Drag {
+        let state = &mut self.canvas.quads;
+        if !state.is_selected(handle) {
+            state.select(handle);
+        }
+        let corners = state.corners;
+        let quads = self.quads().unwrap_or_default();
+        let Some(quad) = quads.iter().find(|q| q.id == handle.0) else {
+            return Drag::None;
+        };
+        let origin = quad.points[handle.1];
+        if handle.1 < PIVOT && shift {
+            let texcoords = self.selected_quads().map(|q| (q.id, q.texcoords));
+            let texcoords = texcoords.collect();
+            self.session.begin_group("Move texture");
+            return Drag::Texture { start, texcoords };
+        }
+        let points = self.quad_points();
+        self.session.begin_group("Move quads");
+        Drag::Move {
+            handle,
+            origin,
+            now: origin,
+            points,
+            moved: std::array::from_fn(|i| match (handle.1, i) {
+                (PIVOT, PIVOT) => true,
+                (PIVOT, _) => !shift,
+                (_, PIVOT) => false,
+                _ => corners[i],
+            }),
+        }
+    }
+
+    /// Selects the quads in an area, or takes them as the brush.
+    fn finish_quad_area(&mut self, a: [f32; 2], b: [f32; 2], select: bool) {
+        let min = [0, 1].map(|i| a[i].min(b[i]));
+        let max = [0, 1].map(|i| a[i].max(b[i]));
+        let inside = |q: &&Quad| {
+            let pivot = world(q.points[PIVOT]);
+            (0..2).all(|i| pivot[i] > min[i] && pivot[i] < max[i])
+        };
+        let quads = self.quads().unwrap_or_default().iter().filter(inside);
+        if select {
+            self.canvas.quads.selected = quads.map(|q| q.id).collect();
+            return;
+        }
+        let brush = quads.map(|q| Quad {
+            points: q.points.map(|p| sub(p, fixed(min))),
+            ..*q
+        });
+        self.quad_brush = brush.collect();
+        self.canvas.quads.selected.clear();
+        self.canvas.quads.corners = [false; 4];
+    }
+
+    /// Has to happen before the map is drawn, as that prepares the envelopes for all quads.
+    pub fn upload_quad_brush(&mut self, renderer: &mut Renderer) {
+        if self.canvas.quads.uploaded_brush != self.quad_brush {
+            renderer.upload_quads(BRUSH, &self.quad_brush);
+            self.canvas
+                .quads
+                .uploaded_brush
+                .clone_from(&self.quad_brush);
+        }
+    }
+
+    pub fn draw_quad_tool(
+        &self,
+        renderer: &mut Renderer,
+        painter: &Painter,
+        t: &Transform,
+        mouse: [f32; 2],
+        show: &mut impl FnMut(std::ops::Range<usize>) -> eframe::egui::layers::ShapeIdx,
+    ) {
+        if let Drag::Area(start) = self.canvas.quads.drag {
+            let rect = Rect::from_two_pos(t.screen(start), t.screen(mouse));
+            return outline(painter, rect, Color32::WHITE);
+        }
+        if self.quad_brush.is_empty() {
+            return;
+        }
+        let image = self.selected_layer().and_then(|l| l.props.image);
+        let [x, y, w, h] = t.view;
+        let view = [x - mouse[0], y - mouse[1], w, h];
+        show(renderer.draw_quads(BRUSH, image, view, None));
+        let b = bounds(self.quad_brush.iter().flat_map(|q| &q.points));
+        let [w, h] = world([b[2].max(0), b[3].max(0)]);
+        outline(painter, t.rect([mouse[0], mouse[1], w, h]), Color32::WHITE);
+    }
+
+    /// The points of all quads in the selected layer: green or pink pivots, red or blue corners.
+    pub fn draw_quad_handles(
+        &self,
+        renderer: &mut Renderer,
+        painter: &Painter,
+        t: &Transform,
+        show: &mut impl FnMut(std::ops::Range<usize>) -> eframe::egui::layers::ShapeIdx,
+    ) {
+        let (Some(layer), Some(quads)) = (self.selected, self.quads()) else {
+            return;
+        };
+        if !self.quad_brush.is_empty() {
+            return;
+        }
+        // The graphics card draws all of them, as a layer can have many thousands.
+        let scale = painter.pixels_per_point();
+        let window: [f32; 2] = (t.window.size() * scale).round().into();
+        let size = (HANDLE * scale).round();
+        show(renderer.draw_quad_handles(layer, t.view, window, size));
+
+        let state = &self.canvas.quads;
+        let active = match state.drag {
+            Drag::Press(handle, _) | Drag::Move { handle, .. } => Some(handle),
+            Drag::None => state.hot,
+            _ => None,
+        };
+        let visible = painter.clip_rect().expand(HANDLE);
+        let mut mesh = Mesh::default();
+        let border = line_width(scale);
+        let mut square = |point, outlined, color| {
+            let [x, y] = square_at(point, t.view, window, size).map(|v| v / scale);
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size / scale));
+            if visible.contains(rect.min) {
+                if outlined {
+                    mesh.add_colored_rect(rect.expand(border), Color32::BLACK);
+                }
+                mesh.add_colored_rect(rect, color);
+            }
+        };
+        if let Drag::Move { origin, now, .. } = &state.drag {
+            if now[0] == origin[0] || now[1] == origin[1] {
+                let line = [origin, now].map(|p| snap(scale, t.screen(world(*p))));
+                let red = Color32::from_rgb(255, 0, 25);
+                painter.line_segment(line, Stroke::new(border, red));
+                square(*origin, false, red);
+            }
+        }
+        // Pivots first, as corners at the same place are drawn above them.
+        for pivots in [true, false] {
+            for quad in self.selected_quads() {
+                for i in (0..5).filter(|i| (*i == PIVOT) == pivots) {
+                    if state.is_selected((quad.id, i)) {
+                        let color = match pivots {
+                            true => Color32::from_rgb(255, 0, 255),
+                            false => Color32::from_rgb(0, 255, 255),
+                        };
+                        square(quad.points[i], true, color);
+                    }
+                }
+            }
+        }
+        if let Some((id, i)) = active {
+            if let Some(quad) = quads.iter().find(|q| q.id == id) {
+                square(quad.points[i], false, Color32::WHITE);
+            }
+        }
+        painter.add(Shape::mesh(mesh));
+        if let Some((_, point)) = state.hot {
+            let text = match point {
+                PIVOT => {
+                    "Left mouse button to move. Hold shift to move pivot. Hold alt to ignore grid. Shift+right click to delete."
+                }
+                _ => {
+                    "Left mouse button to move. Hold shift to move the texture. Hold alt to ignore grid."
+                }
+            };
+            set_tooltip(painter.ctx(), text);
+        }
+    }
+
+    /// The popup of a quad or of one of its corners
+    pub fn quad_menu(&mut self) {
+        let Some(((id, point), at)) = self.canvas.quads.menu else {
+            return;
+        };
+        let quad = self.selected_quads().find(|q| q.id == id).copied();
+        let Some(quad) = quad else {
+            self.canvas.quads.menu = None;
+            return;
+        };
+        let mut open = true;
+        let layer = eframe::egui::LayerId::background();
+        Popup::new(WidgetId::new("quad menu"), self.ctx.clone(), at, layer)
+            .style(StyleModifier::default())
+            // Clicks in the color picker are outside of this popup, but must not close it.
+            .close_behavior(PopupCloseBehavior::IgnoreClicks)
+            .open_bool(&mut open)
+            .show(|ui| {
+                ui.set_width(130.0);
+                match point {
+                    PIVOT => self.edit_quad(ui, &quad),
+                    _ => self.edit_quad_corner(ui, &quad, point),
+                }
+            });
+        if !open {
+            self.canvas.quads.menu = None;
+        }
+    }
+
+    fn edit_quad(&mut self, ui: &mut Ui, quad: &Quad) {
+        let Some(layer) = self.selected else { return };
+        let count = self.quads().unwrap_or_default().len();
+        let mut quads = self.quads().unwrap_or_default().iter();
+        let index = quads.position(|q| q.id == quad.id).unwrap_or(0) as u32;
+        let label = "Edit quads";
+        Grid::new("quad").num_columns(2).show(ui, |ui| {
+            ui.label("Order");
+            let mut order = index;
+            ui.add(DragValue::new(&mut order).range(0..=count - 1).speed(0.1));
+            if order != index {
+                let quad = quad.id;
+                let index = order;
+                self.session
+                    .edit("Change order", Op::MoveQuad { layer, quad, index });
+            }
+            ui.end_row();
+            for (axis, name) in [(0, "Pos X"), (1, "Pos Y")] {
+                ui.label(name);
+                let old = quad.points[PIVOT][axis] >> 10;
+                let mut new = old;
+                ui.add(DragValue::new(&mut new).range(-MAX_VALUE..=MAX_VALUE));
+                if new != old {
+                    let offset = (new << 10).saturating_sub(quad.points[PIVOT][axis]);
+                    self.change_quads(label, |q| {
+                        for point in &mut q.points {
+                            point[axis] = point[axis].saturating_add(offset);
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+            ui.label("Color");
+            let average: [i32; 4] = std::array::from_fn(|c| {
+                let sum = |q: &Quad| q.colors.iter().map(|color| color[c] as i64).sum::<i64>();
+                let count = self.selected_quads().count().max(1) as i64 * 4;
+                (self.selected_quads().map(sum).sum::<i64>() / count) as i32
+            });
+            if let Some(color) = color_button(ui, average) {
+                self.change_quads(label, |q| q.colors = [color; 4]);
+            }
+            ui.end_row();
+            for (name, channels) in [("Pos.", 3), ("Color", 4)] {
+                let (old, old_offset) = match channels {
+                    3 => (quad.pos_env, quad.pos_env_offset),
+                    _ => (quad.color_env, quad.color_env_offset),
+                };
+                let (mut new, mut offset) = (old, old_offset);
+                ui.label(format!("{name} env"));
+                let last = self.session.map().envelopes.len() as i32 - 1;
+                ui.add(envelope_value(&mut new).range(-1..=last));
+                if new != old {
+                    new = suitable_envelope(self.session.map(), old, new, channels);
+                }
+                ui.end_row();
+                ui.label(format!("{name} TO"));
+                let value = DragValue::new(&mut offset).range(-MAX_VALUE..=MAX_VALUE);
+                ui.add(value).on_hover_text("Time offset in milliseconds");
+                ui.end_row();
+                if (new, offset) != (old, old_offset) {
+                    self.change_quads(label, |q| {
+                        let (env, time) = match channels {
+                            3 => (&mut q.pos_env, &mut q.pos_env_offset),
+                            _ => (&mut q.color_env, &mut q.color_env_offset),
+                        };
+                        // Only what was edited, as the other value can differ between quads.
+                        if new != old {
+                            *env = new;
+                        }
+                        if offset != old_offset {
+                            *time = offset;
+                        }
+                    });
+                }
+            }
+        });
+        ui.separator();
+        let image = self.selected_layer().and_then(|l| l.props.image);
+        let images = &self.session.map().images;
+        let image = images.iter().find(|i| Some(i.id) == image);
+        let size = image.map(|i| (i.width as i64, i.height as i64));
+        let size = size.filter(|(w, h)| *w > 0 && *h > 0);
+        let full = Vec2::new(ui.available_width(), 0.0);
+        let button = |ui: &mut Ui, text: &str, tooltip: &str| {
+            let button = eframe::egui::Button::new(text).min_size(full);
+            let response = ui.add(button);
+            if response.hovered() {
+                set_tooltip(ui.ctx(), tooltip);
+            }
+            if response.clicked() {
+                ui.close();
+            }
+            response.clicked()
+        };
+        if button(ui, "Square", "Square the selected quads.") {
+            self.change_quads("Square quads", |q| {
+                let corners = rectangle(bounds(&q.points[..PIVOT]));
+                q.points[..PIVOT].copy_from_slice(&corners);
+            });
+        }
+        if button(ui, "Align", "Align coordinates of the quad points.") {
+            self.change_quads("Align quads", |q| {
+                for point in &mut q.points[1..PIVOT] {
+                    *point = point.map(|v| v / 1000 * 1000);
+                }
+            });
+        }
+        if button(
+            ui,
+            "Center pivot",
+            "Center the pivot of the selected quads.",
+        ) {
+            self.change_quads("Center pivot", |q| {
+                let b = bounds(&q.points[..PIVOT]).map(i64::from);
+                q.points[PIVOT] = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2].map(|v| v as i32);
+            });
+        }
+        let tooltip = "Resize the selected quads based on the aspect ratio of the image.";
+        if let Some((w, h)) = size {
+            if button(ui, "Aspect ratio", tooltip) {
+                self.change_quads("Aspect ratio", |q| {
+                    let mut b = bounds(&q.points[..PIVOT]);
+                    let bottom = b[1] as i64 + (b[2] as i64 - b[0] as i64) * h / w;
+                    b[3] = bottom.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                    q.points[..PIVOT].copy_from_slice(&rectangle(b));
+                });
+            }
+        }
+        ui.separator();
+        if button(ui, "Delete", "Delete the selected quads.") {
+            self.delete_quads();
+        }
+    }
+
+    fn edit_quad_corner(&mut self, ui: &mut Ui, quad: &Quad, corner: usize) {
+        let corners = self.canvas.quads.corners;
+        let label = "Edit corners";
+        let chosen = move || (0..4).filter(move |i| corners[*i]);
+        Grid::new("corner").num_columns(2).show(ui, |ui| {
+            for (axis, name) in [(0, "Pos X"), (1, "Pos Y")] {
+                ui.label(name);
+                let old = quad.points[corner][axis] >> 10;
+                let mut new = old;
+                ui.add(DragValue::new(&mut new).range(-MAX_VALUE..=MAX_VALUE));
+                if new != old {
+                    self.change_quads(label, |q| {
+                        for i in chosen() {
+                            let value = &mut q.points[i][axis];
+                            *value = ((*value >> 10) + new - old).saturating_mul(1024);
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+            ui.label("Color");
+            if let Some(color) = color_button(ui, quad.colors[corner]) {
+                self.change_quads(label, |q| chosen().for_each(|i| q.colors[i] = color));
+            }
+            ui.end_row();
+            for (axis, name) in [(0, "Tex U"), (1, "Tex V")] {
+                ui.label(name);
+                let old = quad.texcoords[corner][axis];
+                let mut new = old;
+                ui.add(DragValue::new(&mut new).range(-MAX_VALUE..=MAX_VALUE));
+                if new != old {
+                    self.change_quads(label, |q| {
+                        for i in chosen() {
+                            let value = &mut q.texcoords[i][axis];
+                            *value = value.saturating_add(new.saturating_sub(old));
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squares_are_centered_on_their_points() {
+        for window in [[800.0, 450.0], [1366.0, 768.0], [3840.0, 2160.0]] {
+            for size in [4.0, 5.0, 6.0, 18.0] {
+                for i in 0..500 {
+                    let point = [i * 7919, i * -3571];
+                    let view = [-800.3, -4000.7, 9000.1, 9000.1 * window[1] / window[0]];
+                    let start = square_at(point, view, window, size);
+                    for axis in 0..2 {
+                        let at = world(point)[axis] - view[axis];
+                        let center = at / view[axis + 2] * window[axis];
+                        assert_eq!(start[axis].fract(), 0.0);
+                        assert!((start[axis] + size / 2.0 - center).abs() <= 0.51);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transforming_the_brush_returns_to_the_start() {
+        let mut quad = new_quad(Id(1), [32.0, 32.0]);
+        quad.points[0] = [5, 9];
+        for (how, times) in [(0, 2), (1, 2), (2, 4), (3, 4)] {
+            let mut quads = vec![quad];
+            transform(&mut quads, how, 1);
+            assert_ne!(quads[0], quad);
+            (1..times).for_each(|_| transform(&mut quads, how, 1));
+            for (a, b) in quads[0].points.iter().zip(quad.points) {
+                let close = |i: usize| (a[i] - b[i]).abs() <= 2;
+                assert!(close(0) && close(1), "{how}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn envelopes_with_other_channels_are_skipped() {
+        let envelope = |channels| Envelope {
+            name: String::new(),
+            channels,
+            synchronized: false,
+            points: vec![],
+        };
+        let map = Map {
+            envelopes: vec![envelope(4), envelope(3), envelope(4)],
+            ..Default::default()
+        };
+        assert_eq!(suitable_envelope(&map, -1, 0, 3), 1);
+        assert_eq!(suitable_envelope(&map, 1, 2, 3), 1);
+        assert_eq!(suitable_envelope(&map, 1, 0, 3), -1);
+        assert_eq!(suitable_envelope(&map, 0, 1, 4), 2);
+    }
+}

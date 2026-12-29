@@ -3,6 +3,7 @@
 use crate::app::Editor;
 use crate::coop::peer_color;
 use crate::render::{BRUSH, Paint, Renderer, Scene, peer_brush};
+use crate::widgets::{line_width, snap};
 use ddmap::*;
 use eframe::egui::{
     Align2, Color32, FontId, Key, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response,
@@ -13,7 +14,7 @@ use session::brush::{Brush, paint};
 use session::net::{Cursor, Tool};
 use std::collections::HashMap;
 
-const TILE: f32 = 32.0;
+pub const TILE: f32 = 32.0;
 /// Shades of the squares behind the map, the same as in DDNet's `checker.png`
 const CHECKER: [Color32; 2] = [Color32::from_gray(153), Color32::from_gray(186)];
 const DARK_CHECKER: [Color32; 2] = [Color32::from_gray(28), Color32::from_gray(38)];
@@ -36,6 +37,7 @@ enum Drag {
 #[derive(Default)]
 pub struct State {
     drag: Drag,
+    pub quads: crate::quads::State,
     uploaded_brush: Option<Brush>,
     /// The brushes of others, by client number
     uploaded_peers: HashMap<u32, Tiles>,
@@ -45,19 +47,19 @@ pub struct State {
 
 impl State {
     pub fn is_idle(&self) -> bool {
-        matches!(self.drag, Drag::None | Drag::Pan)
+        matches!(self.drag, Drag::None | Drag::Pan) && self.quads.is_idle()
     }
 }
 
 /// Converts between window and world.
 #[derive(Clone, Copy)]
-struct Transform {
-    view: [f32; 4],
-    window: Rect,
+pub struct Transform {
+    pub view: [f32; 4],
+    pub window: Rect,
 }
 
 impl Transform {
-    fn world(&self, p: Pos2) -> [f32; 2] {
+    pub fn world(&self, p: Pos2) -> [f32; 2] {
         let rel = (p - self.window.min) / self.window.size();
         [
             self.view[0] + rel.x * self.view[2],
@@ -65,7 +67,7 @@ impl Transform {
         ]
     }
 
-    fn screen(&self, [x, y]: [f32; 2]) -> Pos2 {
+    pub fn screen(&self, [x, y]: [f32; 2]) -> Pos2 {
         let rel = vec2(
             (x - self.view[0]) / self.view[2],
             (y - self.view[1]) / self.view[3],
@@ -74,11 +76,11 @@ impl Transform {
     }
 
     /// World units per point
-    fn scale(&self) -> f32 {
+    pub fn scale(&self) -> f32 {
         self.view[2] / self.window.width()
     }
 
-    fn rect(&self, [x, y, w, h]: [f32; 4]) -> Rect {
+    pub fn rect(&self, [x, y, w, h]: [f32; 4]) -> Rect {
         Rect::from_min_max(self.screen([x, y]), self.screen([x + w, y + h]))
     }
 
@@ -107,11 +109,11 @@ fn line(from: [i32; 2], to: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
     })
 }
 
-fn outline(painter: &Painter, rect: Rect, color: Color32) {
+pub fn outline(painter: &Painter, rect: Rect, color: Color32) {
     // Exactly one pixel wide, like in DDNet.
     let pixel = 1.0 / painter.pixels_per_point();
-    let snap = |p: Pos2| (p / pixel).round() * pixel;
-    let rect = Rect::from_min_max(snap(rect.min), snap(rect.max));
+    let snapped = |p| snap(painter.pixels_per_point(), p);
+    let rect = Rect::from_min_max(snapped(rect.min), snapped(rect.max));
     painter.rect_stroke(rect, 0.0, Stroke::new(pixel, color), StrokeKind::Inside);
 }
 
@@ -144,6 +146,8 @@ impl Editor {
             ctx.input(|i| (i.stable_dt.min(0.1), i.key_down(Key::Space) && !typing));
 
         let on_tiles = self.selected_layer().is_some_and(|l| l.tiles().is_some());
+        let on_quads = self.quads().is_some();
+        self.update_quad_layer();
         let picking = (space || self.picker_pinned) && on_tiles;
         let sizes = self.session.map().layers().filter_map(Layer::tiles);
         let map_size = sizes.fold([0.0f32; 2], |size, t| {
@@ -194,8 +198,11 @@ impl Editor {
             window,
         };
         let active = if picking { picker } else { world };
+        self.use_layer_tools(&response);
         if let (true, Some(mouse)) = (on_tiles, mouse) {
             self.use_tool(&response, active.world(mouse), picking);
+        } else if on_quads {
+            self.use_quads(&response, &world, typing);
         }
 
         // Changes have to be uploaded after all edits of this frame were made.
@@ -203,6 +210,7 @@ impl Editor {
         let renderer = self.renderer.clone();
         let mut renderer = renderer.lock().unwrap();
         renderer.update(self.session.map(), &changes);
+        self.upload_quad_brush(&mut renderer);
         renderer.begin_frame();
         let painter = ui.painter_at(area);
         let shared = self.renderer.clone();
@@ -233,6 +241,7 @@ impl Editor {
                 window: pixels.into(),
             }));
             self.draw_overlays(&painter, &world, &game, &selected_group);
+            self.draw_quad_handles(&mut renderer, &painter, &world, &mut show);
         }
         let hovered = response.hovered() || !self.canvas.is_idle();
         self.canvas.cursor = mouse.map(|mouse| {
@@ -240,7 +249,8 @@ impl Editor {
                 _ if picking => Tool::Pick,
                 Drag::Grab(from) => Tool::Grab(from),
                 Drag::Fill(from) => Tool::Fill(from),
-                _ if hovered => Tool::Brush,
+                _ if hovered && on_tiles => Tool::Brush,
+                _ if hovered && on_quads => Tool::Quads,
                 _ => Tool::Away,
             };
             match self.canvas.cursor {
@@ -258,7 +268,12 @@ impl Editor {
             self.draw_peer_tools(&mut renderer, &painter, window, &mut show);
         }
         if let Some(mouse) = mouse {
-            if hovered {
+            if on_quads {
+                if hovered {
+                    let at = world.world(mouse);
+                    self.draw_quad_tool(&mut renderer, &painter, &world, at, &mut show);
+                }
+            } else if hovered {
                 self.draw_tool(
                     &mut renderer,
                     &painter,
@@ -343,6 +358,29 @@ impl Editor {
         }
     }
 
+    /// What works the same on all layers
+    fn use_layer_tools(&mut self, response: &Response) {
+        let (command, pressed, down, secondary) = response.ctx.input(|i| {
+            let p = &i.pointer;
+            let (pressed, down) = (p.primary_pressed(), p.primary_down());
+            (i.modifiers.command, pressed, down, p.secondary_pressed())
+        });
+        if !self.canvas.is_idle() {
+            return;
+        }
+        if self.canvas.drag == Drag::Pan && !down {
+            self.canvas.drag = Drag::None;
+        }
+        if command && response.contains_pointer() {
+            if secondary {
+                self.select_layer_at(response);
+            }
+            if pressed {
+                self.canvas.drag = Drag::Pan;
+            }
+        }
+    }
+
     /// Picks up and paints tiles, with the same controls as DDNet.
     fn use_tool(&mut self, response: &Response, mouse: [f32; 2], picking: bool) {
         let (modifiers, pressed, down, secondary) = response.ctx.input(|i| {
@@ -355,21 +393,15 @@ impl Editor {
             )
         });
         let Some(layer) = self.selected else { return };
-        if response.hovered() && secondary {
-            if modifiers.command {
-                self.select_layer_at(response);
-            } else {
-                self.brush = None;
-            }
+        if response.hovered() && secondary && !modifiers.command {
+            self.brush = None;
         }
         if self.canvas.drag == Drag::None && response.contains_pointer() && pressed {
             let fits = |b: &Brush| {
                 let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
                 kind.is_some_and(|k| b.fits(k))
             };
-            self.canvas.drag = if modifiers.command {
-                Drag::Pan
-            } else if modifiers.shift && !picking {
+            self.canvas.drag = if modifiers.shift && !picking {
                 Drag::Fill(mouse)
             } else if self.brush.as_ref().is_some_and(fits) && !picking {
                 self.session.begin_group("Brush");
@@ -567,7 +599,8 @@ impl Editor {
             let spacing = TILE * self.grid_factor as f32;
             let step = spacing / world.scale();
             if step > 4.0 {
-                let stroke = Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 0, 0, 90));
+                let pixel = 1.0 / painter.pixels_per_point();
+                let stroke = Stroke::new(pixel, Color32::from_rgba_unmultiplied(255, 0, 0, 77));
                 let area = painter.clip_rect();
                 let start = world.screen(
                     world
@@ -595,12 +628,13 @@ impl Editor {
             }
             Some(LayerContent::Sounds { sources, .. }) => {
                 for source in sources {
+                    let scale = painter.pixels_per_point();
                     let at = world.screen(source.position.map(|v| v as f32 / 1024.0));
                     painter.circle(
-                        at,
+                        snap(scale, at),
                         5.0,
                         Color32::from_black_alpha(150),
-                        Stroke::new(1.0, Color32::WHITE),
+                        Stroke::new(line_width(scale), Color32::WHITE),
                     );
                 }
             }
@@ -704,13 +738,15 @@ impl Editor {
                 Tool::Away | Tool::Pick => peer_color(id).gamma_multiply(0.5),
                 _ => peer_color(id),
             };
+            let scale = painter.pixels_per_point();
+            let at = snap(scale, at);
             let shape = vec![
                 at,
                 at + vec2(0.0, 11.0),
                 at + vec2(3.0, 8.5),
                 at + vec2(8.0, 8.0),
             ];
-            let outline = Stroke::new(1.0, Color32::BLACK);
+            let outline = Stroke::new(line_width(scale), Color32::BLACK);
             painter.add(eframe::egui::Shape::convex_polygon(shape, color, outline));
             let layer = cursor.layer.and_then(|l| self.session.map().layer(l));
             let text = match layer {

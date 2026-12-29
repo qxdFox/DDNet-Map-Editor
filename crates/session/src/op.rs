@@ -1,5 +1,8 @@
 use ddmap::*;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+const MAX_QUADS: usize = 1 << 20;
 
 /// A single edit of the map. Objects are addressed by id, tiles by position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +52,26 @@ pub enum Op {
         image: Box<Image>,
     },
     RemoveImage(Id),
+    /// Replaces quads by those with the same id. Quads that are gone are skipped.
+    SetQuads {
+        layer: Id,
+        quads: Vec<Quad>,
+    },
+    /// Adds quads with the index that each has afterwards, in ascending order.
+    InsertQuads {
+        layer: Id,
+        quads: Vec<(u32, Quad)>,
+    },
+    RemoveQuads {
+        layer: Id,
+        quads: Vec<Id>,
+    },
+    /// Changes when a quad is drawn.
+    MoveQuad {
+        layer: Id,
+        quad: Id,
+        index: u32,
+    },
 }
 
 fn valid_size(width: u32, height: u32) -> bool {
@@ -59,6 +82,24 @@ fn valid_size(width: u32, height: u32) -> bool {
 
 fn valid_tiles(t: &Tiles) -> bool {
     valid_size(t.width, t.height) && t.cells.len() as u64 == t.width as u64 * t.height as u64
+}
+
+fn valid_content(content: &LayerContent) -> bool {
+    match content {
+        LayerContent::Tiles(tiles) => valid_tiles(tiles),
+        LayerContent::Quads(quads) => {
+            let ids: HashSet<Id> = quads.iter().map(|q| q.id).collect();
+            quads.len() <= MAX_QUADS && ids.len() == quads.len()
+        }
+        LayerContent::Sounds { .. } => true,
+    }
+}
+
+fn quads_mut(map: &mut Map, layer: Id) -> Option<&mut Vec<Quad>> {
+    match &mut map.layer_mut(layer)?.content {
+        LayerContent::Quads(quads) => Some(quads),
+        _ => None,
+    }
 }
 
 fn physics(layer: &Layer) -> Option<&Tiles> {
@@ -193,7 +234,7 @@ impl Op {
                 layer,
             } => {
                 let g = map.groups.iter().position(|g| g.id == *group)?;
-                if id_taken(map, layer.id) || layer.tiles().is_some_and(|t| !valid_tiles(t)) {
+                if id_taken(map, layer.id) || !valid_content(&layer.content) {
                     return None;
                 }
                 if let Some(new) = physics(layer) {
@@ -242,9 +283,7 @@ impl Op {
             Op::InsertGroup { index, group } => {
                 let mut ids = vec![group.id];
                 for layer in &group.layers {
-                    let valid = layer
-                        .tiles()
-                        .is_none_or(|t| !t.kind.is_physics() && valid_tiles(t));
+                    let valid = physics(layer).is_none() && valid_content(&layer.content);
                     if !valid || ids.contains(&layer.id) {
                         return None;
                     }
@@ -296,6 +335,72 @@ impl Op {
                     image,
                 })
             }
+            Op::SetQuads { layer, quads } => {
+                let current = quads_mut(map, *layer)?;
+                let new: HashMap<Id, &Quad> = quads.iter().map(|q| (q.id, q)).collect();
+                let mut old = vec![];
+                for quad in current {
+                    if let Some(new) = new.get(&quad.id) {
+                        old.push(std::mem::replace(quad, **new));
+                    }
+                }
+                (!old.is_empty()).then_some(Op::SetQuads {
+                    layer: *layer,
+                    quads: old,
+                })
+            }
+            Op::InsertQuads { layer, quads } => {
+                let current = quads_mut(map, *layer)?;
+                let mut ids: HashSet<Id> = current.iter().map(|q| q.id).collect();
+                let count = current.len() + quads.len();
+                if quads.is_empty()
+                    || count > MAX_QUADS
+                    || !quads.iter().all(|(_, q)| ids.insert(q.id))
+                {
+                    return None;
+                }
+                let mut rest = std::mem::take(current).into_iter();
+                current.reserve(count);
+                for (index, quad) in quads {
+                    let before = (*index as usize).saturating_sub(current.len());
+                    current.extend(rest.by_ref().take(before));
+                    current.push(*quad);
+                }
+                current.extend(rest);
+                Some(Op::RemoveQuads {
+                    layer: *layer,
+                    quads: quads.iter().map(|(_, q)| q.id).collect(),
+                })
+            }
+            Op::RemoveQuads { layer, quads } => {
+                let current = quads_mut(map, *layer)?;
+                let ids: HashSet<Id> = quads.iter().copied().collect();
+                let mut old = vec![];
+                let mut index = 0;
+                current.retain(|quad| {
+                    let remove = ids.contains(&quad.id);
+                    if remove {
+                        old.push((index, *quad));
+                    }
+                    index += 1;
+                    !remove
+                });
+                (!old.is_empty()).then_some(Op::InsertQuads {
+                    layer: *layer,
+                    quads: old,
+                })
+            }
+            Op::MoveQuad { layer, quad, index } => {
+                let current = quads_mut(map, *layer)?;
+                let from = current.iter().position(|q| q.id == *quad)?;
+                let moved = current.remove(from);
+                current.insert((*index as usize).min(current.len()), moved);
+                Some(Op::MoveQuad {
+                    layer: *layer,
+                    quad: *quad,
+                    index: from as u32,
+                })
+            }
         }
     }
 
@@ -305,8 +410,7 @@ impl Op {
         match (self, inverse) {
             (Op::SetCells { layer, cells }, Op::SetCells { cells: old, .. }) => {
                 let tiles = map.layer(*layer)?.tiles()?;
-                let written: std::collections::HashMap<_, _> =
-                    cells.iter().map(|(x, y, c)| ((*x, *y), *c)).collect();
+                let written: HashMap<_, _> = cells.iter().map(|(x, y, c)| ((*x, *y), *c)).collect();
                 let cells: Vec<_> = old
                     .iter()
                     .filter(|(x, y, _)| {
@@ -326,7 +430,37 @@ impl Op {
                 (map.groups.iter().find(|g| g.id == *group)?.props == *props)
                     .then(|| inverse.clone())
             }
+            (Op::SetQuads { layer, quads }, Op::SetQuads { quads: old, .. }) => {
+                let LayerContent::Quads(current) = &map.layer(*layer)?.content else {
+                    return None;
+                };
+                let written: HashMap<Id, &Quad> = quads.iter().map(|q| (q.id, q)).collect();
+                let unchanged = current.iter().filter(|q| written.get(&q.id) == Some(q));
+                let unchanged: HashSet<Id> = unchanged.map(|q| q.id).collect();
+                let quads = old.iter().filter(|q| unchanged.contains(&q.id));
+                let quads: Vec<Quad> = quads.copied().collect();
+                (!quads.is_empty()).then_some(Op::SetQuads {
+                    layer: *layer,
+                    quads,
+                })
+            }
             _ => Some(inverse.clone()),
+        }
+    }
+
+    /// Whether `next` replaces everything that this has set, so that only `next` matters.
+    pub(crate) fn is_replaced_by(&self, next: &Op) -> bool {
+        match (self, next) {
+            (Op::SetLayerProps { layer: a, .. }, Op::SetLayerProps { layer: b, .. }) => a == b,
+            (Op::SetGroupProps { group: a, .. }, Op::SetGroupProps { group: b, .. }) => a == b,
+            (
+                Op::SetQuads { layer: a, quads },
+                Op::SetQuads {
+                    layer: b,
+                    quads: next,
+                },
+            ) => a == b && quads.iter().map(|q| q.id).eq(next.iter().map(|q| q.id)),
+            _ => false,
         }
     }
 }

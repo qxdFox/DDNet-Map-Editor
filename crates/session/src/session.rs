@@ -1,11 +1,13 @@
 use crate::Op;
-use ddmap::{Id, Map};
+use ddmap::{Id, Layer, LayerContent, Map};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const MAX_UNDO: usize = 500;
 /// Dragging a value makes many small edits, which are undone together.
 const MERGE_WITHIN: Duration = Duration::from_millis(700);
+/// How often the others see something that is being dragged
+const DRAG_INTERVAL: Duration = Duration::from_millis(30);
 /// The upper bits of an id say which coop client created it, so ids never clash.
 pub(crate) const CLIENT_SHIFT: u32 = 40;
 
@@ -27,7 +29,10 @@ pub enum Change {
 struct Step {
     op: Op,
     inverse: Op,
+    /// Of the edit that `inverse` reverts
     seq: u64,
+    /// Of the edit that has set `op`, which can be a later one
+    last_seq: u64,
 }
 
 /// What a single undo reverts, for example one brush stroke.
@@ -52,12 +57,7 @@ impl Transaction {
         let [step] = &self.steps[..] else {
             return false;
         };
-        let same_target = match (&step.op, op) {
-            (Op::SetLayerProps { layer: a, .. }, Op::SetLayerProps { layer: b, .. }) => a == b,
-            (Op::SetGroupProps { group: a, .. }, Op::SetGroupProps { group: b, .. }) => a == b,
-            _ => false,
-        };
-        same_target && self.time.elapsed() < MERGE_WITHIN
+        step.op.is_replaced_by(op) && self.time.elapsed() < MERGE_WITHIN
     }
 }
 
@@ -80,6 +80,8 @@ pub struct Session {
     group_open: bool,
     pending: VecDeque<Pending>,
     outbox: Vec<(u64, Op)>,
+    /// When the last part of a drag was sent
+    drag_sent: Instant,
     online: bool,
     next_seq: u64,
     next_id: u64,
@@ -97,6 +99,7 @@ impl Session {
             group_open: false,
             pending: VecDeque::new(),
             outbox: vec![],
+            drag_sent: Instant::now(),
             online: false,
             next_seq: 1,
             next_id,
@@ -135,26 +138,69 @@ impl Session {
         self.undo.pop_if(|t| t.steps.is_empty());
     }
 
+    /// Reverts what was done since [`Self::begin_group`], as if it had never happened.
+    pub fn cancel_group(&mut self) {
+        if std::mem::take(&mut self.group_open) {
+            if let Some(transaction) = self.undo.pop() {
+                self.revert(transaction);
+            }
+        }
+    }
+
     /// Applies a local edit. Returns whether it was possible.
     pub fn edit(&mut self, label: &str, op: Op) -> bool {
-        let Some((seq, inverse)) = self.perform(op.clone()) else {
+        // Dragging makes hundreds of edits per second, of which only the last one matters.
+        let continued = self.undo.last().and_then(|t| {
+            let step = t.steps.last()?;
+            let continues = match self.group_open {
+                true => step.op.is_replaced_by(&op),
+                false => self.redo.is_empty() && t.label == label && t.continues_with(&op),
+            };
+            continues.then_some(step.last_seq)
+        });
+        let unsent = self.outbox.last().is_some_and(|o| Some(o.0) == continued);
+        let performed = match continued {
+            Some(seq) if unsent => self.replace_unsent(&op).map(|inverse| (seq, inverse)),
+            _ => self.perform(op.clone()),
+        };
+        let Some((seq, inverse)) = performed else {
             return false;
         };
-        let after_undo = !self.redo.is_empty();
         self.redo.clear();
-        let step = Step { op, inverse, seq };
         match self.undo.last_mut() {
-            Some(transaction) if self.group_open => transaction.steps.push(step),
-            Some(last) if !after_undo && last.label == label && last.continues_with(&step.op) => {
-                last.steps[0].op = step.op;
-                last.time = Instant::now();
+            Some(transaction) if continued.is_some() => {
+                let step = transaction.steps.last_mut().unwrap();
+                (step.op, step.last_seq) = (op, seq);
+                transaction.time = Instant::now();
             }
-            _ => self.undo.push(Transaction::new(label, vec![step])),
+            last => {
+                let step = Step {
+                    op,
+                    inverse,
+                    seq,
+                    last_seq: seq,
+                };
+                match last {
+                    Some(transaction) if self.group_open => transaction.steps.push(step),
+                    _ => self.undo.push(Transaction::new(label, vec![step])),
+                }
+            }
         }
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
         true
+    }
+
+    /// Applies an edit in place of the last one, which the server does not know about yet.
+    fn replace_unsent(&mut self, op: &Op) -> Option<Op> {
+        let inverse = self.apply(op)?;
+        if let (Some(unsent), Some(pending)) = (self.outbox.last_mut(), self.pending.back_mut()) {
+            unsent.1 = op.clone();
+            pending.op = op.clone();
+            pending.inverse.get_or_insert_with(|| inverse.clone());
+        }
+        Some(inverse)
     }
 
     fn perform(&mut self, op: Op) -> Option<(u64, Op)> {
@@ -194,6 +240,10 @@ impl Session {
                     max,
                 }
             }
+            Op::SetQuads { layer, .. }
+            | Op::InsertQuads { layer, .. }
+            | Op::RemoveQuads { layer, .. }
+            | Op::MoveQuad { layer, .. } => Change::Layer(*layer),
             _ => Change::Map,
         });
         Some(inverse)
@@ -226,7 +276,12 @@ impl Session {
                 continue;
             };
             if let Some((seq, inverse)) = self.perform(op.clone()) {
-                steps.push(Step { op, inverse, seq });
+                steps.push(Step {
+                    op,
+                    inverse,
+                    seq,
+                    last_seq: seq,
+                });
             }
         }
         Transaction::new(&transaction.label, steps)
@@ -261,8 +316,18 @@ impl Session {
         self.outbox.clear();
     }
 
-    /// Local edits that have to be sent to the server.
+    /// Local edits that have to be sent to the server. While something is being dragged, its
+    /// newest position is held back for a moment, as the next one will replace it.
     pub fn take_outbox(&mut self) -> Vec<(u64, Op)> {
+        let dragged = matches!(self.outbox.last(), Some((_, Op::SetQuads { .. })));
+        if !dragged || !self.group_open {
+            return std::mem::take(&mut self.outbox);
+        }
+        if self.drag_sent.elapsed() < DRAG_INTERVAL {
+            let newest = self.outbox.split_off(self.outbox.len() - 1);
+            return std::mem::replace(&mut self.outbox, newest);
+        }
+        self.drag_sent = Instant::now();
         std::mem::take(&mut self.outbox)
     }
 
@@ -301,10 +366,19 @@ impl Session {
     }
 }
 
+fn quad_ids(layer: &Layer) -> impl Iterator<Item = Id> {
+    let quads = match &layer.content {
+        LayerContent::Quads(quads) => &quads[..],
+        _ => &[],
+    };
+    quads.iter().map(|q| q.id)
+}
+
 pub(crate) fn highest_id(map: &Map) -> u64 {
     let groups = map.groups.iter().map(|g| g.id);
     let ids = groups
         .chain(map.layers().map(|l| l.id))
-        .chain(map.images.iter().map(|i| i.id));
+        .chain(map.images.iter().map(|i| i.id))
+        .chain(map.layers().flat_map(quad_ids));
     ids.map(|id| id.0).max().unwrap_or(0)
 }

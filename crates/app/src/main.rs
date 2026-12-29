@@ -10,6 +10,7 @@ mod canvas;
 mod coop;
 mod pace;
 mod panels;
+mod quads;
 mod render;
 #[cfg(feature = "script")]
 mod script;

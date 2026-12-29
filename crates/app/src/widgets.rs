@@ -223,6 +223,17 @@ pub fn take_tooltip(ctx: &Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp(tooltip_id()))
 }
 
+/// Width in points of outlines that are one point thick, rounded to whole pixels. Together with
+/// [`snap`], this makes them look the same on all sides, everywhere and in every resolution.
+pub fn line_width(pixels_per_point: f32) -> f32 {
+    pixels_per_point.round().max(1.0) / pixels_per_point
+}
+
+/// The corner between pixels that is closest to a position
+pub fn snap(pixels_per_point: f32, position: Pos2) -> Pos2 {
+    (position * pixels_per_point).round() / pixels_per_point
+}
+
 /// Gives all text of this frame the faint dark outline of DDNet's text. `skip` is the number of
 /// shapes on the background that stay as they are.
 pub fn outline_text(ctx: &Context, background: LayerId, skip: usize) {

@@ -7,7 +7,8 @@ edited yet.
 
 In the suggested order:
 
-1. Quads: adding, moving, colours, texture coordinates
+1. Quads: snapping to other quads while dragging (the red lines), slicing with the knife, quad art
+   from images
 2. Envelopes: the editor at the bottom and new points
 3. Automapper, with DDNet's rule files
 4. Server settings and map details (author, version, credits, license)

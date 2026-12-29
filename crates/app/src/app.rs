@@ -5,7 +5,7 @@ use crate::render::Renderer;
 use crate::settings::Settings;
 use crate::widgets::*;
 use crate::{assets, canvas, coop};
-use ddmap::{Id, Layer, Map, TilesKind};
+use ddmap::{Id, Layer, Map, Quad, TilesKind};
 use eframe::egui::*;
 use session::Session;
 use session::brush::{Brush, Numbers};
@@ -74,6 +74,8 @@ pub struct Editor {
     pub collapsed: HashSet<Id>,
 
     pub brush: Option<Brush>,
+    /// Quads to be placed, relative to the mouse
+    pub quad_brush: Vec<Quad>,
     pub brush_slots: [Option<Brush>; 10],
     pub numbers: Numbers,
     pub destructive: bool,
@@ -185,6 +187,7 @@ impl Editor {
             hidden: HashSet::new(),
             collapsed: HashSet::new(),
             brush: None,
+            quad_brush: vec![],
             brush_slots: Default::default(),
             numbers: Numbers::default(),
             destructive: true,
@@ -258,6 +261,7 @@ impl Editor {
         self.hidden.clear();
         self.collapsed.clear();
         self.brush = None;
+        self.quad_brush.clear();
         self.canvas = Default::default();
         self.selected_image = None;
         self.renderer.lock().unwrap().clear();
@@ -575,6 +579,10 @@ impl Editor {
     }
 
     pub fn transform_brush(&mut self, how: usize) {
+        if self.quads().is_some() {
+            crate::quads::transform(&mut self.quad_brush, how, self.quarter_turns);
+            return;
+        }
         let Some(brush) = &mut self.brush else { return };
         match how {
             0 => brush.flip_x(),
@@ -611,7 +619,7 @@ impl Editor {
             self.ctx.set_pixels_per_point(wanted);
         }
         // With outlines of whole pixels there are no gaps between them and what they surround.
-        let outline = scale.round().max(1.0) / scale;
+        let outline = line_width(scale);
         if self.ctx.style().visuals.window_stroke.width != outline {
             self.ctx
                 .all_styles_mut(|style| style.visuals.window_stroke.width = outline);
@@ -703,6 +711,7 @@ impl eframe::App for Editor {
                 }
                 self.send_coop(self.canvas.cursor);
             });
+        self.quad_menu();
         self.coop_window();
         self.confirm_window();
         outline_text(ctx, background.0, background.1);

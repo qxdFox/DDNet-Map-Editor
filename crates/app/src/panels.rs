@@ -271,6 +271,13 @@ impl Editor {
         });
         top.cut_left(5.0);
 
+        let look = selected(self.camera.preview_zoom);
+        let tooltip = "Toggle preview of how layers will be zoomed ingame.";
+        if button(&mut top, 40.0, "Zoom", look, All, tooltip) {
+            self.camera.preview_zoom ^= true;
+        }
+        top.cut_left(5.0);
+
         let tooltip = "[Ctrl+G] Toggle grid.";
         if button(
             &mut top,
@@ -320,7 +327,11 @@ impl Editor {
         }
         top.cut_left(5.0);
 
-        let look = Look::enabled(self.brush.is_some());
+        let has_brush = match self.quads() {
+            Some(_) => !self.quad_brush.is_empty(),
+            None => self.brush.is_some(),
+        };
+        let look = Look::enabled(has_brush);
         let tooltip = "[N] Flip the brush horizontally.";
         if button(&mut top, 25.0, icon::FLIP_X, look, Left, tooltip) {
             self.transform_brush(0);
@@ -371,6 +382,13 @@ impl Editor {
             self.picker_pinned ^= true;
         }
         bottom.cut_left(5.0);
+        if self.quads().is_some() {
+            let tooltip = "[Ctrl+Q] Add a new quad.";
+            if button(&mut bottom, 60.0, "Add quad", normal, All, tooltip) {
+                self.canvas.quads.add = true;
+            }
+            bottom.cut_left(5.0);
+        }
         let tooltip = "[Ctrl+D] Toggle brush draw mode: preserve or override existing tiles.";
         let look = selected(self.destructive);
         if button(&mut bottom, 65.0, "Destructive", look, All, tooltip) {
@@ -541,7 +559,9 @@ impl Editor {
             let here = || peers.iter().filter(|p| layers.contains(&p.0));
             for (i, (_, color, _)) in here().enumerate() {
                 let at = rect.right_center() - vec2(5.0 + 6.0 * i as f32, 0.0);
-                ui.painter().circle(at, 2.5, *color, (0.5, Color32::BLACK));
+                let scale = ui.ctx().pixels_per_point();
+                let stroke = (line_width(scale), Color32::BLACK);
+                ui.painter().circle(snap(scale, at), 2.5, *color, stroke);
             }
             if response.hovered() && here().next().is_some() {
                 let names: Vec<&str> = here().map(|p| p.2.as_str()).collect();
@@ -681,22 +701,27 @@ impl Editor {
             );
         }
         ui.separator();
+        let mut added = None;
         if ui.button("Add tile layer").clicked() {
-            let game = self
-                .session
-                .map()
-                .physics_layer(TilesKind::Game)
-                .and_then(Layer::tiles);
+            let map = self.session.map();
+            let game = map.physics_layer(TilesKind::Game).and_then(Layer::tiles);
             let (width, height) = game.map_or((50, 50), |t| (t.width, t.height));
+            let tiles = Tiles::new(TilesKind::Tiles, width, height);
+            added = Some(("Add tile layer", LayerContent::Tiles(tiles)));
+        }
+        if ui.button("Add quads layer").clicked() {
+            added = Some(("Add quads layer", LayerContent::Quads(vec![])));
+        }
+        if let Some((label, content)) = added {
             let layer = Layer {
                 id: self.session.new_id(),
                 props: LayerProps::default(),
-                content: LayerContent::Tiles(Tiles::new(TilesKind::Tiles, width, height)),
+                content,
             };
             self.selected = Some(layer.id);
             let index = self.session.map().groups[index].layers.len() as u32;
             self.session.edit(
-                "Add tile layer",
+                label,
                 Op::InsertLayer {
                     group: id,
                     index,
@@ -1008,6 +1033,16 @@ impl Editor {
             ui.ctx()
                 .request_repaint_after(shown.saturating_sub(time.elapsed()));
             message
+        } else if self.quads().is_some() {
+            match self.quad_brush.is_empty() {
+                true if self.canvas.quads.has_selection() => {
+                    "Press R to rotate the selected quads. Hold shift to select several quads."
+                }
+                true => {
+                    "Drag with the left mouse button to create a brush. Hold shift to select several quads. Ctrl+right click selects a layer."
+                }
+                false => "Left mouse button places the quads. Right click clears the brush.",
+            }
         } else if self.brush.is_some() {
             "Left mouse button paints, with Shift it fills an area. Right click clears the brush."
         } else {

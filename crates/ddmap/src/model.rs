@@ -235,6 +235,7 @@ pub struct Cell {
 /// Coordinates are 22.10 fixed point (positions) and 1/1024 (texture coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Quad {
+    pub id: Id,
     /// Top left, top right, bottom left, bottom right, pivot
     pub points: [[i32; 2]; 5],
     pub colors: [[i32; 4]; 4],
@@ -389,6 +390,7 @@ impl Map {
         let (top, bottom) = (sky([94, 132, 174]), sky([204, 232, 255]));
         let (w, h) = (800 << 10, 600 << 10);
         let quad = Quad {
+            id: Id(5),
             points: [[-w, -h], [w, -h], [-w, h], [w, h], [0, 0]],
             colors: [top, top, bottom, bottom],
             texcoords: [[0, 0], [1024, 0], [0, 1024], [1024, 1024]],

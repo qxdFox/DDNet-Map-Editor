@@ -34,13 +34,70 @@ impl Random {
     }
 }
 
+const SKY: Id = Id(2);
+
+fn quads(map: &Map) -> &[Quad] {
+    match map.layer(SKY).map(|l| &l.content) {
+        Some(LayerContent::Quads(quads)) => quads,
+        _ => &[],
+    }
+}
+
+fn moved(quad: &Quad, x: i32) -> Quad {
+    let mut quad = *quad;
+    quad.points.iter_mut().for_each(|p| p[0] = x);
+    quad
+}
+
+fn random_quad_edit(session: &mut Session, random: &mut Random) {
+    let current = quads(session.map()).to_vec();
+    let some: Vec<Quad> = current
+        .iter()
+        .filter(|_| random.below(3) == 0)
+        .copied()
+        .collect();
+    let index = random.below(8) as u32;
+    let op = match random.below(6) {
+        0 | 1 => {
+            let base = Map::default_map();
+            let mut new = |index| {
+                let id = session.new_id();
+                (
+                    index,
+                    Quad {
+                        id,
+                        ..quads(&base)[0]
+                    },
+                )
+            };
+            let quads = vec![new(index), new(index + 1), new(index + 4)];
+            Op::InsertQuads { layer: SKY, quads }
+        }
+        2 => Op::RemoveQuads {
+            layer: SKY,
+            quads: some.iter().map(|q| q.id).collect(),
+        },
+        3 if !current.is_empty() => Op::MoveQuad {
+            layer: SKY,
+            quad: current[random.below(current.len() as u64) as usize].id,
+            index,
+        },
+        _ => {
+            let x = random.below(1000) as i32;
+            let quads = some.iter().map(|q| moved(q, x)).collect();
+            Op::SetQuads { layer: SKY, quads }
+        }
+    };
+    session.edit("", op);
+}
+
 fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
     let layers: Vec<Id> = session.map().layers().map(|l| l.id).collect();
     let groups: Vec<Id> = session.map().groups.iter().map(|g| g.id).collect();
     let layer = layers[random.below(layers.len() as u64) as usize];
     let group = groups[random.below(groups.len() as u64) as usize];
     let index = random.below(4) as u32;
-    match random.below(16) {
+    match random.below(22) {
         0 => {
             let kind =
                 [TilesKind::Front, TilesKind::Tele, TilesKind::Switch][random.below(3) as usize];
@@ -98,6 +155,7 @@ fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
             props.name = format!("{}", random.below(100));
             session.edit("", Op::SetLayerProps { layer, props });
         }
+        16..=21 => random_quad_edit(session, random),
         9 | 10 if with_undo => drop(session.undo()),
         11 if with_undo => drop(session.redo()),
         _ => {
@@ -272,4 +330,147 @@ fn brush_transformations_are_consistent() {
     b.flip_x();
     b.flip_y();
     assert_eq!(b, turned);
+}
+
+/// Drags quads like the mouse does, with hundreds of edits per second.
+#[test]
+fn dragging_quads_is_one_step_and_sent_rarely() {
+    let mut server = Map::default_map();
+    let mut a = Session::new(server.clone());
+    let mut b = Session::new(server.clone());
+    a.go_online();
+    b.go_online();
+    let original = quads(&server)[0];
+    let mut sent = 0;
+    a.begin_group("Move quads");
+    for x in 0..500 {
+        let quad = moved(&quads(a.map())[0], x);
+        assert!(a.edit(
+            "",
+            Op::SetQuads {
+                layer: SKY,
+                quads: vec![quad]
+            }
+        ));
+        if x == 250 {
+            // Someone else changes another part of the map in the middle of it.
+            let cells = vec![(
+                1,
+                1,
+                Cell {
+                    index: 1,
+                    ..Default::default()
+                },
+            )];
+            assert!(b.edit("", Op::SetCells { layer: GAME, cells }));
+            for (seq, op) in b.take_outbox() {
+                op.apply(&mut server);
+                b.acknowledge(seq);
+                a.receive(&op);
+            }
+        }
+        for (seq, op) in a.take_outbox() {
+            sent += 1;
+            op.apply(&mut server);
+            a.acknowledge(seq);
+            b.receive(&op);
+        }
+    }
+    a.end_group();
+    for (seq, op) in a.take_outbox() {
+        op.apply(&mut server);
+        a.acknowledge(seq);
+        b.receive(&op);
+    }
+    assert!(sent < 100, "sent {sent} times");
+    assert!(*a.map() == server && *b.map() == server);
+    assert_eq!(quads(&server)[0].points[0][0], 499);
+    assert_eq!(a.history().0.count(), 1);
+    assert!(a.undo());
+    assert_eq!(quads(a.map())[0], original);
+    assert_eq!(tile(&a, GAME, 1, 1), 1);
+    assert!(a.redo());
+    assert_eq!(quads(a.map())[0].points[0][0], 499);
+}
+
+#[test]
+fn a_canceled_drag_leaves_nothing_behind() {
+    let mut session = Session::new(Map::default_map());
+    let before = session.map().clone();
+    session.begin_group("Rotate quads");
+    for x in 0..5 {
+        let quads = vec![moved(&quads(session.map())[0], x)];
+        assert!(session.edit("", Op::SetQuads { layer: SKY, quads }));
+    }
+    session.cancel_group();
+    assert!(*session.map() == before);
+    assert!(!session.undo() && !session.redo());
+}
+
+#[test]
+fn undoing_keeps_quads_that_others_have_changed() {
+    let mut session = Session::new(Map::default_map());
+    let first = quads(session.map())[0];
+    let second = Quad {
+        id: session.new_id(),
+        ..first
+    };
+    let inserted = Op::InsertQuads {
+        layer: SKY,
+        quads: vec![(1, second)],
+    };
+    assert!(session.edit("Add quad", inserted));
+    let quads_moved = vec![moved(&first, 7), moved(&second, 7)];
+    assert!(session.edit(
+        "Move",
+        Op::SetQuads {
+            layer: SKY,
+            quads: quads_moved
+        }
+    ));
+    let theirs = moved(&second, 9);
+    session.receive(&Op::SetQuads {
+        layer: SKY,
+        quads: vec![theirs],
+    });
+    assert!(session.undo());
+    assert_eq!(quads(session.map()), [first, theirs]);
+}
+
+#[test]
+fn broken_quads_are_rejected() {
+    let mut map = Map::default_map();
+    let quad = quads(&map)[0];
+    for op in [
+        Op::InsertQuads {
+            layer: SKY,
+            quads: vec![(0, quad)],
+        },
+        Op::InsertQuads {
+            layer: GAME,
+            quads: vec![(0, Quad { id: Id(99), ..quad })],
+        },
+        Op::InsertQuads {
+            layer: SKY,
+            quads: vec![(0, Quad { id: Id(99), ..quad }); 2],
+        },
+        Op::RemoveQuads {
+            layer: SKY,
+            quads: vec![Id(99)],
+        },
+        Op::MoveQuad {
+            layer: SKY,
+            quad: Id(99),
+            index: 0,
+        },
+    ] {
+        assert!(op.apply(&mut map).is_none());
+        assert!(map == Map::default_map());
+    }
+    let far = Op::InsertQuads {
+        layer: SKY,
+        quads: vec![(u32::MAX, Quad { id: Id(99), ..quad })],
+    };
+    assert!(far.apply(&mut map).is_some());
+    assert_eq!(quads(&map).len(), 2);
 }

@@ -9,7 +9,7 @@ use eframe::egui::Color32;
 use eframe::egui_wgpu::{CallbackTrait, RenderState, wgpu};
 use rayon::prelude::*;
 use session::Change;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
@@ -62,7 +62,12 @@ struct TileBuffer {
 struct QuadBuffer {
     count: u32,
     buffer: wgpu::Buffer,
+    /// What it uses of `Renderer::slot_keys`
+    slots: HashSet<SlotKey>,
 }
+
+/// Color or position, number and time offset of an envelope
+type SlotKey = (bool, i32, i32);
 
 /// Which built-in tileset the physics layers use.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,6 +92,11 @@ enum Item {
         buffer: wgpu::Buffer,
         count: u32,
     },
+    /// The points of quads
+    Handles {
+        buffer: wgpu::Buffer,
+        count: u32,
+    },
 }
 
 struct DrawCall {
@@ -101,6 +111,7 @@ pub struct Renderer {
     checker_pipeline: wgpu::RenderPipeline,
     tile_pipeline: wgpu::RenderPipeline,
     quad_pipeline: wgpu::RenderPipeline,
+    handle_pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     cells_layout: wgpu::BindGroupLayout,
     tileset_layout: wgpu::BindGroupLayout,
@@ -114,7 +125,9 @@ pub struct Renderer {
     quads: HashMap<Id, QuadBuffer>,
     /// Envelope values the quads refer to. The first two are "no movement" and "no tint".
     slots: Vec<[f32; 4]>,
-    slot_keys: HashMap<(bool, i32, i32), u32>,
+    slot_keys: HashMap<SlotKey, u32>,
+    /// Numbers below the highest one in `slot_keys` that are not used anymore
+    free_slots: Vec<u32>,
     uniforms: Vec<DrawUniform>,
     calls: Vec<DrawCall>,
 }
@@ -286,6 +299,12 @@ impl Renderer {
             "quads",
             &[&frame_layout, &image_layout],
             wgpu::PrimitiveTopology::TriangleList,
+            std::slice::from_ref(&instances),
+        );
+        let handle_pipeline = pipeline(
+            "handles",
+            &[&frame_layout],
+            wgpu::PrimitiveTopology::TriangleList,
             &[instances],
         );
         let samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|mode| {
@@ -326,6 +345,7 @@ impl Renderer {
             checker_pipeline,
             tile_pipeline,
             quad_pipeline,
+            handle_pipeline,
             frame_layout,
             cells_layout,
             tileset_layout,
@@ -337,6 +357,7 @@ impl Renderer {
             quads: HashMap::new(),
             slots: vec![],
             slot_keys: HashMap::new(),
+            free_slots: vec![],
             uniforms: vec![],
             calls: vec![],
             device,
@@ -349,6 +370,7 @@ impl Renderer {
         self.tiles.clear();
         self.quads.clear();
         self.slot_keys.clear();
+        self.free_slots.clear();
     }
 
     /// Uploads what has changed since the last call.
@@ -362,10 +384,13 @@ impl Renderer {
                 Change::Layer(layer) => (*layer, None),
                 Change::Map => continue,
             };
-            match (map.layer(layer).and_then(Layer::tiles), area) {
-                (Some(tiles), Some((min, max))) => self.update_cells(layer, tiles, min, max),
-                (Some(tiles), None) => self.upload_tiles(layer, tiles),
-                (None, _) => {}
+            match (map.layer(layer).map(|l| &l.content), area) {
+                (Some(LayerContent::Tiles(tiles)), Some((min, max))) => {
+                    self.update_cells(layer, tiles, min, max);
+                }
+                (Some(LayerContent::Tiles(tiles)), None) => self.upload_tiles(layer, tiles),
+                (Some(LayerContent::Quads(quads)), _) => self.upload_quads(layer, quads),
+                _ => {}
             }
         }
     }
@@ -398,7 +423,8 @@ impl Renderer {
         }
         self.tiles
             .retain(|id, _| *id == BRUSH || id.0 > PEER_BRUSHES || map.layer(*id).is_some());
-        self.quads.retain(|id, _| map.layer(*id).is_some());
+        self.quads
+            .retain(|id, _| *id == BRUSH || map.layer(*id).is_some());
         for layer in map.layers() {
             if self.tiles.contains_key(&layer.id) || self.quads.contains_key(&layer.id) {
                 continue;
@@ -518,14 +544,26 @@ impl Renderer {
         if envelope < 0 {
             return color as u32;
         }
-        let next = self.slot_keys.len() as u32 + 2;
-        *self
-            .slot_keys
-            .entry((color, envelope, offset))
-            .or_insert(next)
+        let key = (color, envelope, offset);
+        if let Some(slot) = self.slot_keys.get(&key) {
+            return *slot;
+        }
+        let next = (self.slot_keys.len() + self.free_slots.len()) as u32 + 2;
+        let slot = self.free_slots.pop().unwrap_or(next);
+        self.slot_keys.insert(key, slot);
+        slot
     }
 
-    fn upload_quads(&mut self, id: Id, quads: &[Quad]) {
+    /// Editing a time offset would use up more and more slots without this.
+    fn free_slots(&mut self, old: HashSet<SlotKey>) {
+        for key in old {
+            if !self.quads.values().any(|b| b.slots.contains(&key)) {
+                self.free_slots.extend(self.slot_keys.remove(&key));
+            }
+        }
+    }
+
+    pub fn upload_quads(&mut self, id: Id, quads: &[Quad]) {
         let instances: Vec<QuadInstance> = quads
             .iter()
             .map(|q| QuadInstance {
@@ -545,13 +583,20 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&instances),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-        self.quads.insert(
-            id,
-            QuadBuffer {
-                count: quads.len() as u32,
-                buffer,
-            },
-        );
+        let slots = quads.iter().flat_map(|q| {
+            [
+                (false, q.pos_env, q.pos_env_offset),
+                (true, q.color_env, q.color_env_offset),
+            ]
+        });
+        let new = QuadBuffer {
+            count: quads.len() as u32,
+            buffer,
+            slots: slots.filter(|(_, envelope, _)| *envelope >= 0).collect(),
+        };
+        if let Some(old) = self.quads.insert(id, new) {
+            self.free_slots(old.slots);
+        }
     }
 
     pub fn begin_frame(&mut self) {
@@ -576,7 +621,7 @@ impl Renderer {
     /// Queues all layers of a map. The physics layers come last, as in DDNet's editor.
     pub fn draw_map(&mut self, scene: &Scene) -> Range<usize> {
         let start = self.calls.len();
-        self.slots = vec![[0.0; 4]; self.slot_keys.len() + 2];
+        self.slots = vec![[0.0; 4]; self.slot_keys.len() + self.free_slots.len() + 2];
         self.slots[1] = [1.0; 4];
         for ((color, index, offset), slot) in &self.slot_keys {
             let default = if *color { [1.0; 4] } else { [0.0; 4] };
@@ -636,29 +681,65 @@ impl Renderer {
                 let color = std::array::from_fn(|i| color[i] * tint[i]);
                 self.draw_tiles(layer.id, tiles.kind, p.image, color, view, [0.0; 2], clip);
             }
-            LayerContent::Quads(quads) if !quads.is_empty() => {
-                let Some(buffer) = self.quads.get(&layer.id) else {
-                    return;
-                };
-                let texture = p
-                    .image
-                    .and_then(|id| self.images.get(&id))
-                    .unwrap_or(&self.blank);
-                let (buffer, count) = (buffer.buffer.clone(), buffer.count);
-                let item = Item::Quads {
-                    texture: texture.image.clone(),
-                    buffer,
-                    count,
-                };
-                let uniform = DrawUniform {
-                    view,
-                    color: [1.0; 4],
-                    ..Zeroable::zeroed()
-                };
-                self.push(item, uniform, clip);
+            LayerContent::Quads(_) => {
+                self.draw_quads(layer.id, p.image, view, clip);
             }
-            _ => {}
+            LayerContent::Sounds { .. } => {}
         }
+    }
+
+    /// Queues an uploaded quads layer.
+    pub fn draw_quads(
+        &mut self,
+        id: Id,
+        image: Option<Id>,
+        view: [f32; 4],
+        clip: Option<[f32; 4]>,
+    ) -> Range<usize> {
+        let start = self.calls.len();
+        if let Some(quads) = self.quads.get(&id).filter(|q| q.count > 0) {
+            let texture = image
+                .and_then(|id| self.images.get(&id))
+                .unwrap_or(&self.blank);
+            let item = Item::Quads {
+                texture: texture.image.clone(),
+                buffer: quads.buffer.clone(),
+                count: quads.count,
+            };
+            let uniform = DrawUniform {
+                view,
+                color: [1.0; 4],
+                ..Zeroable::zeroed()
+            };
+            self.push(item, uniform, clip);
+        }
+        start..self.calls.len()
+    }
+
+    /// Queues the points of a quads layer as squares. Their size and that of the window are given
+    /// in pixels.
+    pub fn draw_quad_handles(
+        &mut self,
+        id: Id,
+        view: [f32; 4],
+        window: [f32; 2],
+        size: f32,
+    ) -> Range<usize> {
+        let start = self.calls.len();
+        if let Some(quads) = self.quads.get(&id).filter(|q| q.count > 0) {
+            let item = Item::Handles {
+                buffer: quads.buffer.clone(),
+                count: quads.count,
+            };
+            let uniform = DrawUniform {
+                view,
+                origin: window,
+                size: [size; 2],
+                ..Zeroable::zeroed()
+            };
+            self.push(item, uniform, None);
+        }
+        start..self.calls.len()
     }
 
     /// Queues an uploaded tile layer, moved by `position` (in tiles).
@@ -993,6 +1074,12 @@ impl CallbackTrait for Paint {
                     pass.set_bind_group(1, texture, &[]);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..6, 0..*count);
+                }
+                Item::Handles { buffer, count } => {
+                    pass.set_pipeline(&renderer.handle_pipeline);
+                    pass.set_bind_group(0, frame, &offset);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..30, 0..*count);
                 }
             }
         }

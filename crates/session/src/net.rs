@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 3;
+const PROTOCOL: u32 = 4;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -69,6 +69,8 @@ pub enum Tool {
     Grab([f32; 2]),
     /// Filling an area, from this position to the mouse
     Fill([f32; 2]),
+    /// Editing quads
+    Quads,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

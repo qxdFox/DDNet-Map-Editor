@@ -20,8 +20,11 @@ features follow from that:
 - **Rendering** knows what changed and uploads only that.
 
 A new editing feature should therefore start with a new `Op`, or an existing one, and gets undo and
-coop with it. Groups, layers and images are referred to by an `Id` that never changes, as indices
+coop with it. Groups, layers, images and quads are referred to by an `Id` that never changes, as indices
 would shift when somebody else inserts a layer.
+
+Dragging quads ([quads.rs](../crates/app/src/quads.rs)) makes an edit per frame. `Session` joins
+them into one step for undo, and sends the newest position about 33 times per second.
 
 ## Coop
 

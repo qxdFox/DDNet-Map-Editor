@@ -217,7 +217,8 @@ impl Loader<'_> {
                     props.name = unpack_name(d.get(7..10));
                 }
                 let raw = self.records(d, QUAD_INTS, "quads");
-                LayerContent::Quads(raw.chunks_exact(QUAD_INTS).map(read_quad).collect())
+                let quads = raw.chunks_exact(QUAD_INTS);
+                LayerContent::Quads(quads.map(|q| read_quad(self.id(), q)).collect())
             }
             kind @ (LAYER_SOUNDS | LAYER_SOUNDS_DEPRECATED) => {
                 if !(1..=2).contains(&version) {
@@ -437,8 +438,9 @@ fn read_cell(kind: TilesKind, t: &[u8]) -> Cell {
     }
 }
 
-fn read_quad(q: &[i32]) -> Quad {
+fn read_quad(id: Id, q: &[i32]) -> Quad {
     Quad {
+        id,
         points: std::array::from_fn(|i| ints(q, i * 2)),
         colors: std::array::from_fn(|i| ints(q, 10 + i * 4)),
         texcoords: std::array::from_fn(|i| ints(q, 26 + i * 2)),

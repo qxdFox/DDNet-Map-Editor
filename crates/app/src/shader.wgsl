@@ -145,3 +145,30 @@ fn vs_quads(@builtin(vertex_index) i: u32, q: QuadInstance) -> QuadVertex {
 fn fs_quads(in: QuadVertex) -> @location(0) vec4f {
     return tint(textureSample(quad_texture, repeated, in.uv), in.color);
 }
+
+// ---- Points of quads that can be dragged: green pivots and red corners. `size` and `origin`, the size of
+// the window, are in pixels. The squares are on whole pixels, see `square_at` in quads.rs.
+
+struct HandleVertex {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) color: vec4f,
+}
+
+@vertex
+fn vs_handles(@builtin(vertex_index) i: u32, q: QuadInstance) -> HandleVertex {
+    var corners = array<u32, 6>(0u, 1u, 3u, 0u, 3u, 2u);
+    var points = array<vec2f, 5>(q.pivot, q.p01.xy, q.p01.zw, q.p23.xy, q.p23.zw);
+    let corner = corners[i % 6u];
+    let at = (points[i / 6u] - draw.view.xy) / draw.view.zw * draw.origin;
+    let start = floor(at - draw.size * 0.5 + 0.5);
+    let p = (start + vec2f(f32(corner & 1u), f32(corner >> 1u)) * draw.size) / draw.origin;
+    var out: HandleVertex;
+    out.position = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+    out.color = select(vec4f(1.0, 0.0, 0.0, 1.0), vec4f(0.0, 1.0, 0.0, 1.0), i < 6u);
+    return out;
+}
+
+@fragment
+fn fs_handles(in: HandleVertex) -> @location(0) vec4f {
+    return in.color;
+}

@@ -7,6 +7,8 @@ pub struct Camera {
     /// Moves the picture without affecting parallax (shift + pan)
     pub shift: [f32; 2],
     pub zoom: f32,
+    /// Zooms every group like the game does: the less a background moves, the less it zooms.
+    pub preview_zoom: bool,
     target_zoom: f32,
     max_zoom: f32,
     /// Point of the window to zoom into, from 0 to 1
@@ -23,6 +25,7 @@ impl Default for Camera {
             position: [0.0; 2],
             shift: [0.0; 2],
             zoom: 2.0,
+            preview_zoom: false,
             target_zoom: 2.0,
             max_zoom: MAX_ZOOM,
             anchor: [0.5; 2],
@@ -40,7 +43,14 @@ fn screen_size(aspect: f32) -> [f32; 2] {
 impl Camera {
     /// World rectangle that the whole window shows: x, y, width, height.
     pub fn view(&self, group: &GroupProps, aspect: f32) -> [f32; 4] {
-        let size = screen_size(aspect).map(|s| s * self.zoom);
+        let zoom = match self.preview_zoom {
+            true => {
+                let share = group.parallax[0].max(group.parallax[1]).clamp(0, 100);
+                1.0 + (self.zoom - 1.0) * share as f32 / 100.0
+            }
+            false => self.zoom,
+        };
+        let size = screen_size(aspect).map(|s| s * zoom);
         let [x, y] = [0, 1].map(|i| {
             group.offset[i] as f32
                 + self.position[i] * group.parallax[i] as f32 / 100.0
@@ -114,6 +124,31 @@ mod tests {
             assert!(x <= 0.0 && y <= 0.0 && x + w >= size[0] && y + h >= size[1]);
             assert!(camera.zoom >= MAX_ZOOM);
         }
+    }
+
+    #[test]
+    fn the_preview_zooms_backgrounds_less() {
+        let aspect = 16.0 / 9.0;
+        let width = |preview_zoom, parallax| {
+            let camera = Camera {
+                zoom: 3.0,
+                preview_zoom,
+                ..Default::default()
+            };
+            let group = GroupProps {
+                parallax,
+                ..Default::default()
+            };
+            camera.view(&group, aspect)[2] / screen_size(aspect)[0]
+        };
+        for parallax in [[0, 0], [50, 20], [100, 100]] {
+            assert_eq!(width(false, parallax), 3.0);
+        }
+        assert_eq!(width(true, [0, 0]), 1.0);
+        assert_eq!(width(true, [50, 20]), 2.0);
+        assert_eq!(width(true, [100, 100]), 3.0);
+        assert_eq!(width(true, [300, -5]), 3.0);
+        assert_eq!(width(true, [-50, -5]), 1.0);
     }
 
     #[test]
