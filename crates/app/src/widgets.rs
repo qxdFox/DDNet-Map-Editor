@@ -25,6 +25,11 @@ pub mod icon {
     pub const CIRCLE: &str = "\u{f111}";
     pub const MINUS: &str = "\u{f068}";
     pub const MUSIC: &str = "\u{f001}";
+    pub const TRASH: &str = "\u{f1f8}";
+    pub const SORT_UP: &str = "\u{f0de}";
+    pub const SORT_DOWN: &str = "\u{f0dd}";
+    pub const PENCIL: &str = "\u{f303}";
+    pub const ARROWS_ROTATE: &str = "\u{f021}";
     pub const PLUS: &str = "\u{2b}";
     pub const XMARK: &str = "\u{f00d}";
     pub const UNDO: &str = "\u{f2ea}";
@@ -58,6 +63,11 @@ impl Look {
         } else {
             Self::Disabled
         }
+    }
+
+    /// For everything that is not a [`Button`]
+    pub fn fill(self, ui: &Ui, hovered: bool) -> Color32 {
+        self.color(hovered, ui.visuals().dark_mode)
     }
 
     fn color(self, hovered: bool, dark: bool) -> Color32 {

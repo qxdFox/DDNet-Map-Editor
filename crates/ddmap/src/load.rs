@@ -91,7 +91,12 @@ impl Loader<'_> {
             if let Some(settings) = blob(file, field(&info.data, 5, -1)) {
                 let settings = settings.strip_suffix(&[0]).unwrap_or(settings);
                 if !settings.is_empty() {
-                    map.settings = settings.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
+                    let commands = settings.split(|b| *b == 0);
+                    let settings = commands.map(|command| Setting {
+                        id: self.id(),
+                        command: command.to_vec(),
+                    });
+                    map.settings = settings.collect();
                 }
             }
         }

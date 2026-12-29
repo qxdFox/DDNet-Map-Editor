@@ -85,6 +85,10 @@ impl Editor {
                 self.close_map(self.doc.id);
             }
             ui.separator();
+            if ui.button("Map details").clicked() {
+                self.show_map_details();
+            }
+            ui.separator();
             if ui.button("Exit").clicked() {
                 self.quit();
             }
@@ -1150,10 +1154,15 @@ impl Editor {
             (Panel::Log, "Log", "Toggle the list of messages."),
             (Panel::History, "History", "Toggle the editor history."),
             (Panel::Envelopes, "Envelopes", "Toggle the envelope editor."),
+            (
+                Panel::ServerSettings,
+                "Server settings",
+                "Toggle the server settings editor.",
+            ),
         ] {
             let look = Look::selected(self.panel == panel);
             if Button::new(text, look, tooltip)
-                .show(ui, bar.cut_right(100.0), text)
+                .show(ui, bar.cut_right(80.0), text)
                 .clicked()
             {
                 self.panel = if self.panel == panel {
@@ -1161,8 +1170,9 @@ impl Editor {
                 } else {
                     panel
                 };
+                self.doc.server_settings.focus();
             }
-            bar.cut_right(10.0);
+            bar.cut_right(5.0);
         }
         let shown = Duration::from_secs(8);
         let message = self
@@ -1222,6 +1232,9 @@ impl Editor {
         if self.panel == Panel::Envelopes {
             let area = rect.shrink2(vec2(2.0, 2.0));
             return self.show_envelopes(ui, area);
+        }
+        if self.panel == Panel::ServerSettings {
+            return self.show_server_settings(ui, rect.shrink(2.0));
         }
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(4.0)), |ui| {
             ScrollArea::vertical()

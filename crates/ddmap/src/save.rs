@@ -133,7 +133,12 @@ impl Map {
         item.push(if self.settings.is_empty() {
             -1
         } else {
-            file.add_data(self.settings.iter().flat_map(|s| c_string(s)).collect())
+            file.add_data(
+                self.settings
+                    .iter()
+                    .flat_map(|s| c_string(&s.command))
+                    .collect(),
+            )
         });
         file.add_item(ITEM_INFO, 0, item);
 

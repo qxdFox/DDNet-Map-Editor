@@ -244,11 +244,16 @@ impl Session {
             | Op::InsertQuads { layer, .. }
             | Op::RemoveQuads { layer, .. }
             | Op::MoveQuad { layer, .. } => Change::Layer(*layer),
-            // Envelopes are looked up whenever the map is drawn.
+            // Envelopes are looked up whenever the map is drawn, the others are not part of it.
             Op::SetEnvelope(_)
             | Op::InsertEnvelope { .. }
             | Op::RemoveEnvelope(_)
-            | Op::MoveEnvelope { .. } => return Some(inverse),
+            | Op::MoveEnvelope { .. }
+            | Op::SetInfo(_)
+            | Op::InsertSetting { .. }
+            | Op::RemoveSetting(_)
+            | Op::MoveSetting { .. }
+            | Op::SetSetting(_) => return Some(inverse),
             _ => Change::Map,
         });
         Some(inverse)
@@ -391,6 +396,7 @@ pub(crate) fn highest_id(map: &Map) -> u64 {
         .chain(map.images.iter().map(|i| i.id))
         .chain(map.sounds.iter().map(|s| s.id))
         .chain(map.envelopes.iter().map(|e| e.id))
+        .chain(map.settings.iter().map(|s| s.id))
         .chain(map.layers().flat_map(content_ids));
     ids.map(|id| id.0).max().unwrap_or(0)
 }

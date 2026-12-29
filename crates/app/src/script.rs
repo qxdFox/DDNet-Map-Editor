@@ -144,6 +144,7 @@ impl Script {
                             }
                         }
                         "shift" => modifiers |= Modifiers::SHIFT,
+                        "alt" => modifiers |= Modifiers::ALT,
                         name => key = Key::from_name(name),
                     }
                 }

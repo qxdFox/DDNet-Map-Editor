@@ -72,6 +72,11 @@ In the envelope editor (**Envelopes** at the bottom):
 Automapper rules are chosen in the options of a tile layer. Rule files in `editor/automap` of DDNet's
 own folder are used as well, and changes to them are noticed while the editor is open.
 
+**Server settings** at the bottom lists the commands of the map. While typing one, Tab completes it
+(Ctrl+Space shows everything that fits), Enter adds it or replaces the one about the same thing,
+Alt+Enter changes the selected one, and Alt+Up and Alt+Down move it. Author, version, credits and
+license are under **File > Map details**.
+
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 

@@ -20,6 +20,7 @@ mod quads;
 mod render;
 #[cfg(feature = "script")]
 mod script;
+mod server_settings;
 mod settings;
 mod smooth;
 mod tools;

@@ -8,6 +8,7 @@ pub mod brush;
 pub mod net;
 mod op;
 mod session;
+pub mod settings;
 pub mod tiles;
 
 pub use op::Op;

@@ -31,6 +31,7 @@ pub enum Mode {
 pub enum Panel {
     None,
     Envelopes,
+    ServerSettings,
     History,
     Log,
 }

@@ -24,7 +24,8 @@ pub const MAX_IMAGES: usize = 64;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Map {
     pub info: Info,
-    pub settings: Vec<Vec<u8>>,
+    /// Commands that the server executes when it loads the map
+    pub settings: Vec<Setting>,
     pub images: Vec<Image>,
     pub sounds: Vec<Sound>,
     pub groups: Vec<Group>,
@@ -38,6 +39,12 @@ pub struct Info {
     pub version: Vec<u8>,
     pub credits: Vec<u8>,
     pub license: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Setting {
+    pub id: Id,
+    pub command: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

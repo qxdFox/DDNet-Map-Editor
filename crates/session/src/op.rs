@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 const MAX_QUADS: usize = 1 << 20;
 const MAX_ENV_POINTS: usize = 1 << 16;
+const MAX_SETTINGS: usize = 1 << 16;
+const MAX_TEXT: usize = 1 << 16;
 
 /// A single edit of the map. Objects are addressed by id, tiles by position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +86,18 @@ pub enum Op {
     },
     /// Replaces the envelope with the same id. The number of channels cannot change.
     SetEnvelope(Box<Envelope>),
+    SetInfo(Box<Info>),
+    InsertSetting {
+        index: u32,
+        setting: Setting,
+    },
+    RemoveSetting(Id),
+    MoveSetting {
+        setting: Id,
+        index: u32,
+    },
+    /// Replaces the command of the setting with the same id.
+    SetSetting(Setting),
 }
 
 fn valid_size(width: u32, height: u32) -> bool {
@@ -114,6 +128,11 @@ fn valid_envelope(envelope: &Envelope) -> bool {
         && points.windows(2).all(|p| p[0].time <= p[1].time)
 }
 
+/// Texts end with a zero in the file.
+fn valid_text(text: &[u8]) -> bool {
+    text.len() <= MAX_TEXT && !text.contains(&0)
+}
+
 fn quads_mut(map: &mut Map, layer: Id) -> Option<&mut Vec<Quad>> {
     match &mut map.layer_mut(layer)?.content {
         LayerContent::Quads(quads) => Some(quads),
@@ -135,6 +154,7 @@ fn id_taken(map: &Map, id: Id) -> bool {
         || map.images.iter().any(|i| i.id == id)
         || map.sounds.iter().any(|s| s.id == id)
         || map.envelope(id).is_some()
+        || map.settings.iter().any(|s| s.id == id)
 }
 
 impl Op {
@@ -456,6 +476,48 @@ impl Op {
                 let old = std::mem::replace(current, (**envelope).clone());
                 Some(Op::SetEnvelope(Box::new(old)))
             }
+            Op::SetInfo(info) => {
+                let texts = [&info.author, &info.version, &info.credits, &info.license];
+                if !texts.iter().all(|t| valid_text(t)) {
+                    return None;
+                }
+                let old = std::mem::replace(&mut map.info, (**info).clone());
+                Some(Op::SetInfo(Box::new(old)))
+            }
+            Op::InsertSetting { index, setting } => {
+                let full = map.settings.len() >= MAX_SETTINGS;
+                if full || !valid_text(&setting.command) || id_taken(map, setting.id) {
+                    return None;
+                }
+                let index = (*index as usize).min(map.settings.len());
+                map.settings.insert(index, setting.clone());
+                Some(Op::RemoveSetting(setting.id))
+            }
+            Op::RemoveSetting(id) => {
+                let index = map.settings.iter().position(|s| s.id == *id)?;
+                Some(Op::InsertSetting {
+                    index: index as u32,
+                    setting: map.settings.remove(index),
+                })
+            }
+            Op::MoveSetting { setting, index } => {
+                let from = map.settings.iter().position(|s| s.id == *setting)?;
+                let moved = map.settings.remove(from);
+                let index = (*index as usize).min(map.settings.len());
+                map.settings.insert(index, moved);
+                Some(Op::MoveSetting {
+                    setting: *setting,
+                    index: from as u32,
+                })
+            }
+            Op::SetSetting(setting) => {
+                let current = map.settings.iter_mut().find(|s| s.id == setting.id)?;
+                if !valid_text(&setting.command) {
+                    return None;
+                }
+                let old = std::mem::replace(current, setting.clone());
+                Some(Op::SetSetting(old))
+            }
         }
     }
 
@@ -502,6 +564,8 @@ impl Op {
             (Op::SetEnvelope(envelope), _) => {
                 (map.envelope(envelope.id)? == &**envelope).then(|| inverse.clone())
             }
+            (Op::SetInfo(info), _) => (map.info == **info).then(|| inverse.clone()),
+            (Op::SetSetting(setting), _) => map.settings.contains(setting).then(|| inverse.clone()),
             _ => Some(inverse.clone()),
         }
     }

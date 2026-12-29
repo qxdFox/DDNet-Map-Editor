@@ -38,6 +38,7 @@ pub struct Document {
     pub animation_speed: f64,
     pub proof: crate::proof::State,
     pub envelopes: crate::envelope_panel::State,
+    pub server_settings: crate::server_settings::State,
     /// What the renderer needs for this map, while it is not shown
     buffers: Buffers,
 }
@@ -66,6 +67,7 @@ impl Document {
             animation_speed: 1.0,
             proof: Default::default(),
             envelopes: Default::default(),
+            server_settings: Default::default(),
             buffers: Default::default(),
         };
         document.select_game_layer();

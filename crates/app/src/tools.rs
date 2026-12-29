@@ -5,7 +5,7 @@ use crate::assets::{self, Pixels};
 use crate::quad_tools::QuadArt;
 use crate::widgets::checkbox;
 use ddmap::*;
-use eframe::egui::{DragValue, Grid, Key, Modal, Ui};
+use eframe::egui::{DragValue, Grid, Key, Modal, TextEdit, Ui};
 use session::Op;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,6 +23,24 @@ pub enum Dialog {
     QuadArt(QuadArt, Pixels, String),
     TileArt(TileArt, String),
     RemoveEnvelopes(Vec<Id>),
+    Details([String; 4]),
+}
+
+/// The texts of the map details, with the bytes that DDNet has room for
+const DETAILS: [(&str, usize); 4] = [
+    ("Author", 31),
+    ("Version", 15),
+    ("Credits", 127),
+    ("License", 31),
+];
+
+fn details(info: &mut Info) -> [&mut Vec<u8>; 4] {
+    [
+        &mut info.author,
+        &mut info.version,
+        &mut info.credits,
+        &mut info.license,
+    ]
 }
 
 /// An image as tile layers, whose tilesets consist of tiles with one color each.
@@ -71,9 +89,13 @@ impl TileArt {
 
 /// The part of a name that fits into a map file
 fn short(name: &str) -> String {
-    let fits = name
+    cut(name, 11)
+}
+
+fn cut(text: &str, bytes: usize) -> String {
+    let fits = text
         .char_indices()
-        .take_while(|(i, c)| i + c.len_utf8() <= 11);
+        .take_while(|(i, c)| i + c.len_utf8() <= bytes);
     fits.map(|(_, c)| c).collect()
 }
 
@@ -106,6 +128,26 @@ impl Editor {
         }
         if ui.button("Add quad art").clicked() {
             self.choose_art(true);
+        }
+    }
+
+    pub fn show_map_details(&mut self) {
+        let mut info = self.doc.session.map().info.clone();
+        let texts = details(&mut info).map(|t| String::from_utf8_lossy(t).into_owned());
+        self.dialog = Some(Dialog::Details(texts));
+    }
+
+    fn change_details(&mut self, texts: [String; 4]) {
+        let mut info = self.doc.session.map().info.clone();
+        for ((old, new), (_, limit)) in details(&mut info).into_iter().zip(texts).zip(DETAILS) {
+            // Old maps have other encodings, which stay as they are.
+            if String::from_utf8_lossy(old) != new {
+                *old = cut(&new, limit).into_bytes();
+            }
+        }
+        if info != self.doc.session.map().info {
+            let op = Op::SetInfo(Box::new(info));
+            self.doc.session.edit("Change map details", op);
         }
     }
 
@@ -302,6 +344,18 @@ impl Editor {
                     ui.label(format!("Remove {count} unused envelopes from this map?"));
                     "Remove"
                 }
+                Dialog::Details(texts) => {
+                    ui.label("Map details");
+                    Grid::new("details").num_columns(2).show(ui, |ui| {
+                        for (text, (name, limit)) in texts.iter_mut().zip(DETAILS) {
+                            ui.label(name);
+                            let edit = TextEdit::singleline(text).char_limit(limit);
+                            ui.add_sized([200.0, 14.0], edit);
+                            ui.end_row();
+                        }
+                    });
+                    "Confirm"
+                }
             };
             ui.horizontal(|ui| {
                 confirm = ui.button(action).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
@@ -324,6 +378,7 @@ impl Editor {
                 }
                 self.doc.session.end_group();
             }
+            Dialog::Details(texts) if confirm => self.change_details(texts),
             dialog => self.dialog = Some(dialog),
         }
     }

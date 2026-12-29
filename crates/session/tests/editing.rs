@@ -125,13 +125,38 @@ fn random_envelope_edit(session: &mut Session, random: &mut Random) {
     session.edit("envelope", op);
 }
 
+fn random_setting_edit(session: &mut Session, random: &mut Random) {
+    let index = random.below(5) as u32;
+    let some = session.map().settings.get(index as usize).map(|s| s.id);
+    let command = random.below(9).to_string().into_bytes();
+    let op = match (random.below(6), some) {
+        (0, _) => Op::SetInfo(Box::new(Info {
+            author: command,
+            ..Default::default()
+        })),
+        (1 | 2, _) | (_, None) => {
+            let id = session.new_id();
+            let setting = Setting { id, command };
+            Op::InsertSetting { index, setting }
+        }
+        (3, Some(id)) => Op::RemoveSetting(id),
+        (4, Some(setting)) => Op::MoveSetting {
+            setting,
+            index: random.below(5) as u32,
+        },
+        (_, Some(id)) => Op::SetSetting(Setting { id, command }),
+    };
+    session.edit("setting", op);
+}
+
 fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
     let layers: Vec<Id> = session.map().layers().map(|l| l.id).collect();
     let groups: Vec<Id> = session.map().groups.iter().map(|g| g.id).collect();
     let layer = layers[random.below(layers.len() as u64) as usize];
     let group = groups[random.below(groups.len() as u64) as usize];
     let index = random.below(4) as u32;
-    match random.below(26) {
+    match random.below(28) {
+        26 | 27 => random_setting_edit(session, random),
         0 => {
             let kind =
                 [TilesKind::Front, TilesKind::Tele, TilesKind::Switch][random.below(3) as usize];
