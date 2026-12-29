@@ -149,38 +149,39 @@ impl Editor {
         let on_quads = self.quads().is_some();
         self.update_quad_layer();
         let picking = (space || self.picker_pinned) && on_tiles;
-        let sizes = self.session.map().layers().filter_map(Layer::tiles);
+        let sizes = self.doc.session.map().layers().filter_map(Layer::tiles);
         let map_size = sizes.fold([0.0f32; 2], |size, t| {
             [
                 size[0].max(t.width as f32 * TILE),
                 size[1].max(t.height as f32 * TILE),
             ]
         });
-        self.camera.set_map_size(map_size, aspect);
+        self.doc.camera.set_map_size(map_size, aspect);
         if !picking {
             self.navigate(&response, window, typing);
         }
-        if self.camera.animate(seconds, aspect) {
+        if self.doc.camera.animate(seconds, aspect) {
             ctx.request_repaint();
         }
 
         let group = |id: Option<Id>| {
-            let g = self.session.map().locate(id?)?.0;
-            Some(self.session.map().groups[g].props.clone())
+            let g = self.doc.session.map().locate(id?)?.0;
+            Some(self.doc.session.map().groups[g].props.clone())
         };
-        let selected_group = group(self.selected).unwrap_or_default();
+        let selected_group = group(self.doc.selected).unwrap_or_default();
         let game_group = self
+            .doc
             .session
             .map()
             .game_group()
             .map(|g| g.props.clone())
             .unwrap_or_default();
         let world = Transform {
-            view: self.camera.view(&selected_group, aspect),
+            view: self.doc.camera.view(&selected_group, aspect),
             window,
         };
         let game = Transform {
-            view: self.camera.view(&game_group, aspect),
+            view: self.doc.camera.view(&game_group, aspect),
             window,
         };
         let mouse = ctx.pointer_latest_pos();
@@ -209,11 +210,11 @@ impl Editor {
         }
 
         // Changes have to be uploaded after all edits of this frame were made.
-        let changes = self.session.take_changes();
+        let changes = self.doc.session.take_changes();
         self.update_proof(&changes);
         let renderer = self.renderer.clone();
         let mut renderer = renderer.lock().unwrap();
-        renderer.update(self.session.map(), &changes);
+        renderer.update(self.doc.session.map(), &changes);
         self.upload_quad_brush(&mut renderer);
         renderer.begin_frame();
         let painter = ui.painter_at(area);
@@ -237,11 +238,11 @@ impl Editor {
         } else {
             let pixels = window.size() * ctx.pixels_per_point();
             show(renderer.draw_map(&Scene {
-                map: self.session.map(),
-                view: &|group| self.camera.view(group, aspect),
-                visible: &|id| !self.hidden.contains(&id),
-                show_detail: self.show_detail,
-                millis: self.millis,
+                map: self.doc.session.map(),
+                view: &|group| self.doc.camera.view(group, aspect),
+                visible: &|id| !self.doc.hidden.contains(&id),
+                show_detail: self.doc.show_detail,
+                millis: self.doc.millis,
                 window: pixels.into(),
             }));
             self.draw_overlays(&painter, &world, &game, &selected_group);
@@ -263,7 +264,7 @@ impl Editor {
                 _ => Cursor {
                     position: game.world(mouse),
                     target: world.world(mouse),
-                    layer: self.selected,
+                    layer: self.doc.selected,
                     tool,
                 },
             }
@@ -300,6 +301,7 @@ impl Editor {
     fn navigate(&mut self, response: &Response, window: Rect, typing: bool) {
         let ctx = response.ctx.clone();
         let scale = self
+            .doc
             .camera
             .view(&GroupProps::default(), window.width() / window.height())[2]
             / window.width();
@@ -308,9 +310,9 @@ impl Editor {
             || (self.canvas.drag == Drag::Pan && response.dragged_by(PointerButton::Primary));
         if pan_button {
             let target = if modifiers.shift {
-                &mut self.camera.shift
+                &mut self.doc.camera.shift
             } else {
-                &mut self.camera.position
+                &mut self.doc.camera.position
             };
             target[0] -= delta.x * scale;
             target[1] -= delta.y * scale;
@@ -336,7 +338,7 @@ impl Editor {
         if wheel != 0.0 {
             match &mut self.brush {
                 Some(brush) if modifiers.shift => brush.adjust(wheel.signum() as i16),
-                _ => self.camera.zoom_by(1.1f32.powf(-wheel), anchor),
+                _ => self.doc.camera.zoom_by(1.1f32.powf(-wheel), anchor),
             }
         }
         if typing || modifiers.command {
@@ -351,15 +353,15 @@ impl Editor {
             (Key::S, 0.0, 1.0),
         ] {
             if pressed(key) {
-                self.camera.position[0] += x * step;
-                self.camera.position[1] += y * step;
+                self.doc.camera.position[0] += x * step;
+                self.doc.camera.position[1] += y * step;
             }
         }
         if pressed(Key::Minus) {
-            self.camera.zoom_by(1.331, anchor);
+            self.doc.camera.zoom_by(1.331, anchor);
         }
         if pressed(Key::Plus) || pressed(Key::Equals) {
-            self.camera.zoom_by(1.0 / 1.331, anchor);
+            self.doc.camera.zoom_by(1.0 / 1.331, anchor);
         }
     }
 
@@ -397,7 +399,9 @@ impl Editor {
                 p.secondary_pressed(),
             )
         });
-        let Some(layer) = self.selected else { return };
+        let Some(layer) = self.doc.selected else {
+            return;
+        };
         if response.hovered() && secondary && !modifiers.command {
             self.brush = None;
         }
@@ -409,7 +413,7 @@ impl Editor {
             self.canvas.drag = if modifiers.shift && !picking {
                 Drag::Fill(mouse)
             } else if self.brush.as_ref().is_some_and(fits) && !picking {
-                self.session.begin_group("Brush");
+                self.doc.session.begin_group("Brush");
                 let at = tile_at(mouse);
                 self.paint_at(layer, at);
                 Drag::Draw(at)
@@ -425,7 +429,7 @@ impl Editor {
                 line(last, at).for_each(|p| self.paint_at(layer, p));
                 self.canvas.drag = Drag::Draw(at);
                 if !down {
-                    self.session.end_group();
+                    self.doc.session.end_group();
                 }
             }
             Drag::Grab(start) if !down => {
@@ -440,16 +444,16 @@ impl Editor {
                 self.picker_pinned = false;
             }
             Drag::Fill(start) if !down => {
-                self.session.begin_group("Fill");
+                self.doc.session.begin_group("Fill");
                 let area = tiles_between(start, mouse);
                 paint(
-                    &mut self.session,
+                    &mut self.doc.session,
                     layer,
                     self.brush.as_ref(),
                     area,
                     self.destructive,
                 );
-                self.session.end_group();
+                self.doc.session.end_group();
             }
             _ => {}
         }
@@ -462,7 +466,7 @@ impl Editor {
         let Some(brush) = &self.brush else { return };
         let area = [x, y, brush.tiles.width as i32, brush.tiles.height as i32];
         paint(
-            &mut self.session,
+            &mut self.doc.session,
             layer,
             Some(brush),
             area,
@@ -477,24 +481,31 @@ impl Editor {
         };
         let window = response.ctx.screen_rect();
         let aspect = window.width() / window.height();
-        let found = self.session.map().groups.iter().rev().find_map(|group| {
-            let t = Transform {
-                view: self.camera.view(&group.props, aspect),
-                window,
-            };
-            let [x, y] = tile_at(t.world(mouse));
-            let hit = |l: &&Layer| {
-                let tile = l.tiles().and_then(|t| t.get(x, y));
-                !self.hidden.contains(&l.id) && tile.is_some_and(|c| c.index != 0)
-            };
-            if self.hidden.contains(&group.id) {
-                None
-            } else {
-                group.layers.iter().rev().find(hit)
-            }
-        });
+        let found = self
+            .doc
+            .session
+            .map()
+            .groups
+            .iter()
+            .rev()
+            .find_map(|group| {
+                let t = Transform {
+                    view: self.doc.camera.view(&group.props, aspect),
+                    window,
+                };
+                let [x, y] = tile_at(t.world(mouse));
+                let hit = |l: &&Layer| {
+                    let tile = l.tiles().and_then(|t| t.get(x, y));
+                    !self.doc.hidden.contains(&l.id) && tile.is_some_and(|c| c.index != 0)
+                };
+                if self.doc.hidden.contains(&group.id) {
+                    None
+                } else {
+                    group.layers.iter().rev().find(hit)
+                }
+            });
         if let Some(layer) = found {
-            self.selected = Some(layer.id);
+            self.doc.selected = Some(layer.id);
         }
     }
 
@@ -591,10 +602,11 @@ impl Editor {
         group: &GroupProps,
     ) {
         for layer in self
+            .doc
             .session
             .map()
             .layers()
-            .filter(|l| !self.hidden.contains(&l.id))
+            .filter(|l| !self.doc.hidden.contains(&l.id))
         {
             if let Some(tiles) = layer.tiles().filter(|t| t.kind.is_physics()) {
                 draw_numbers(painter, game, tiles, [0, 0]);
@@ -656,10 +668,10 @@ impl Editor {
 
     /// Converts positions in the group of a layer, if the layer exists.
     fn layer_transform(&self, layer: Id, window: Rect) -> Option<Transform> {
-        let map = self.session.map();
+        let map = self.doc.session.map();
         let group = &map.groups[map.locate(layer)?.0];
         let aspect = window.width() / window.height();
-        let view = self.camera.view(&group.props, aspect);
+        let view = self.doc.camera.view(&group.props, aspect);
         Some(Transform { view, window })
     }
 
@@ -672,7 +684,7 @@ impl Editor {
         show: &mut impl FnMut(std::ops::Range<usize>) -> eframe::egui::layers::ShapeIdx,
     ) {
         let mut uploaded = std::mem::take(&mut self.canvas.uploaded_peers);
-        let peers = self.coop.as_ref().map(|c| &c.peers);
+        let peers = self.shown_coop().map(|c| &c.peers);
         uploaded.retain(|client, _| {
             let keep = peers.is_some_and(|p| p.contains_key(client));
             if !keep {
@@ -680,7 +692,7 @@ impl Editor {
             }
             keep
         });
-        for highlight in self.coop.iter().flat_map(|c| &c.highlights) {
+        for highlight in self.shown_coop().iter().flat_map(|c| &c.highlights) {
             if let Some(t) = self.layer_transform(highlight.layer, window) {
                 let color = highlight.color.gamma_multiply(highlight.strength() * 0.3);
                 painter.rect_filled(t.tiles(highlight.area), 0.0, color);
@@ -700,7 +712,7 @@ impl Editor {
                 outline(painter, t.tiles(area), color);
                 continue;
             }
-            let layer = self.session.map().layer(layer);
+            let layer = self.doc.session.map().layer(layer);
             let (Tool::Brush, Some(held), Some((kind, image))) = (
                 cursor.tool,
                 &peer.held,
@@ -753,7 +765,7 @@ impl Editor {
             ];
             let outline = Stroke::new(line_width(scale), Color32::BLACK);
             painter.add(eframe::egui::Shape::convex_polygon(shape, color, outline));
-            let layer = cursor.layer.and_then(|l| self.session.map().layer(l));
+            let layer = cursor.layer.and_then(|l| self.doc.session.map().layer(l));
             let text = match layer {
                 Some(layer) => format!("{} ({})", peer.name, self.layer_label(layer)),
                 None => peer.name.clone(),

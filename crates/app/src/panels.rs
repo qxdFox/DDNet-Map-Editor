@@ -1,11 +1,12 @@
 //! Menu bar, toolbar, layer and image lists, status bar.
 
-use crate::app::{Action, Editor, Mode, Panel};
+use crate::app::{Editor, Mode, Panel};
 use crate::assets;
 use crate::coop::peer_color;
 use crate::proof::Mode as Proof;
 use crate::widgets::*;
 use ddmap::*;
+use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
     Align2, Color32, ColorImage, DragValue, FontId, Grid, Popup, PopupCloseBehavior, Rect,
     Response, ScrollArea, TextEdit, TextureHandle, Ui, UiBuilder, vec2,
@@ -61,30 +62,29 @@ impl Editor {
         let file = item(&mut bar, ui, "File");
         Popup::menu(&file).gap(-1.0).show(|ui| {
             ui.set_width(130.0);
-            for (text, keys, action) in [
-                ("New", "Ctrl+N", Action::New),
-                ("Open", "Ctrl+O", Action::Open),
-            ] {
-                if ui
-                    .add(eframe::egui::Button::new(text).shortcut_text(keys))
-                    .clicked()
-                {
-                    self.unless_unsaved(action);
-                }
+            let item = |ui: &mut Ui, text, keys| {
+                let button = eframe::egui::Button::new(text).shortcut_text(keys);
+                ui.add(button).clicked()
+            };
+            if item(ui, "New", "Ctrl+N") {
+                self.new_map();
+            }
+            if item(ui, "Open", "Ctrl+O") {
+                self.choose_maps();
             }
             for (text, keys, choose) in
                 [("Save", "Ctrl+S", false), ("Save as", "Ctrl+Shift+S", true)]
             {
-                if ui
-                    .add(eframe::egui::Button::new(text).shortcut_text(keys))
-                    .clicked()
-                {
+                if item(ui, text, keys) {
                     self.save(choose);
                 }
             }
+            if item(ui, "Close", "Ctrl+F4") {
+                self.close_map(self.doc.id);
+            }
             ui.separator();
             if ui.button("Exit").clicked() {
-                self.unless_unsaved(Action::Quit);
+                self.quit();
             }
         });
         let menu = item(&mut bar, ui, "Settings");
@@ -101,11 +101,9 @@ impl Editor {
             Look::Normal
         };
         let rect = bar.cut_left(60.0);
-        let peers = self.other_peers().count();
-        let text = if self.coop.is_some() {
-            format!("Coop ({})", peers + 1)
-        } else {
-            "Coop".into()
+        let text = match &self.coop {
+            Some(coop) => format!("Coop ({})", coop.peers.len() + 1),
+            None => "Coop".into(),
         };
         let button = Button {
             left_aligned: true,
@@ -125,7 +123,7 @@ impl Editor {
             .show(ui, close, "close")
             .clicked()
         {
-            self.unless_unsaved(Action::Quit);
+            self.quit();
         }
         let tooltip = "Open the DDNet Wiki page about mapping in a web browser.";
         if Button::new("?", Look::Normal, tooltip)
@@ -139,9 +137,9 @@ impl Editor {
         let [x, y] = mouse.unwrap_or_default().map(|v| v / 32.0);
         let text = format!(
             "X: {x:.1}, Y: {y:.1}, Z: {:.1}, T: {:.1}, A: {:.1}, G: {}  {}",
-            self.camera.zoom * 100.0,
-            self.millis / 1000.0,
-            self.animation_speed,
+            self.doc.camera.zoom * 100.0,
+            self.doc.millis / 1000.0,
+            self.doc.animation_speed,
             self.grid_factor,
             chrono::Local::now().format("%H:%M"),
         );
@@ -154,33 +152,108 @@ impl Editor {
         );
     }
 
-    /// The tab of the map. There is only one, as only one map can be open.
-    fn show_tab(&mut self, ui: &mut Ui, mut row: Rect) {
-        let name = self.tab_name();
+    fn show_tabs(&mut self, ui: &mut Ui, row: Rect) {
+        const GAP: f32 = 2.0;
+        const CLOSE: f32 = 18.0;
+        let names = self.tab_names();
         let font = FontId::proportional(10.0);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(name.clone(), font, Color32::WHITE);
-        let tab = row.cut_left((galley.size().x + 10.0).clamp(60.0, 120.0));
-        let close = row.cut_left(18.0);
-        let button = Button::new(&name, Look::Selected, "The open map.");
-        button.corners(Corners::Left).show(ui, tab, "tab");
-        let modified = self.is_modified();
-        let (icon, size) = match modified && !ui.rect_contains_pointer(close) {
-            true => (icon::CIRCLE, 6.0),
-            false => (icon::XMARK, 9.0),
+        let width = |name: &String| {
+            let painter = ui.painter();
+            let galley = painter.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE);
+            (galley.size().x + 10.0).clamp(60.0, 120.0)
         };
-        let tooltip = match modified {
-            true => "Close the map. It has unsaved changes.",
-            false => "Close the map.",
-        };
-        let button = Button::new(icon, Look::Normal, tooltip).size(size);
-        if button
-            .corners(Corners::Right)
-            .show(ui, close, "close tab")
-            .clicked()
-        {
-            self.unless_unsaved(Action::New);
+        let widths: Vec<f32> = names.iter().map(width).collect();
+        let total = widths.iter().map(|w| w + CLOSE + GAP).sum::<f32>() - GAP;
+        let (mut select, mut close) = (None, None);
+        let reveal = std::mem::take(&mut self.reveal_tab);
+
+        let mut child = ui.new_child(UiBuilder::new().max_rect(row));
+        child.style_mut().always_scroll_the_only_direction = true;
+        let area =
+            ScrollArea::horizontal().scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+        area.show(&mut child, |ui| {
+            let (_, mut row) = ui.allocate_space(vec2(total, row.height()));
+            for (i, (document, name)) in self.documents().zip(&names).enumerate() {
+                let tab = row.cut_left(widths[i] + CLOSE);
+                row.cut_left(GAP);
+                if reveal && i == self.tab {
+                    ui.scroll_to_rect(tab, None);
+                }
+                let mut label = tab;
+                let cross = label.cut_right(CLOSE);
+                let shared = self.is_shared(document.id);
+                let path = document.path.as_ref();
+                let path = path.map_or("unnamed".into(), |p| p.display().to_string());
+                let mut tooltip = format!("Select map '{path}'.");
+                if shared {
+                    tooltip.push_str(" Shared in coop.");
+                }
+                let button = Button::new(name, Look::selected(i == self.tab), &tooltip);
+                let button = button.corners(Corners::Left);
+                let response = button.show(ui, label, ("tab", document.id));
+
+                let modified = document.is_modified();
+                let saving = document.saving > 0;
+                let (icon, size) = match modified && !ui.rect_contains_pointer(cross) {
+                    true => (icon::CIRCLE, 6.0),
+                    false => (icon::XMARK, 9.0),
+                };
+                let tooltip = match (saving, modified) {
+                    (true, _) => "This map is being saved.",
+                    (_, true) => "Close this map. It has unsaved changes.",
+                    _ => "Close this map.",
+                };
+                let button = Button::new(icon, Look::Normal, tooltip).size(size);
+                let button = button.corners(Corners::Right);
+                let cross_response = button.show(ui, cross, ("close tab", document.id));
+                if saving {
+                    let spinner = Rect::from_center_size(cross.center(), vec2(10.0, 10.0));
+                    ui.painter()
+                        .rect_filled(spinner, 0.0, Color32::from_gray(80));
+                    eframe::egui::Spinner::new().paint_at(ui, spinner);
+                }
+                if shared {
+                    let line = tab.with_min_y(tab.bottom() - 2.0);
+                    ui.painter()
+                        .rect_filled(line, 0.0, Color32::from_rgb(0, 200, 0));
+                }
+
+                if response.clicked() {
+                    select = Some(i);
+                }
+                if response.middle_clicked()
+                    || cross_response.clicked()
+                    || cross_response.middle_clicked()
+                {
+                    close = Some(document.id);
+                }
+                popup(&response, true, 90.0, |ui| {
+                    if ui.button("Close").clicked() {
+                        close = Some(document.id);
+                        ui.close();
+                    }
+                    let Some(path) = &document.path else { return };
+                    if ui.button("Copy name").clicked() {
+                        ui.ctx().copy_text(document.file_name());
+                        ui.close();
+                    }
+                    if ui.button("Copy path").clicked() {
+                        ui.ctx().copy_text(path.display().to_string());
+                        ui.close();
+                    }
+                    if ui.button("Show file").clicked() {
+                        assets::show_file(path);
+                        ui.close();
+                    }
+                });
+            }
+        });
+        if let Some(tab) = select {
+            self.select_tab(tab);
+            self.reveal_tab = true;
+        }
+        if let Some(id) = close {
+            self.close_map(id);
         }
     }
 
@@ -213,7 +286,7 @@ impl Editor {
             }
         }
         let tabs = bar.cut_top(20.0);
-        self.show_tab(ui, tabs);
+        self.show_tabs(ui, tabs);
         bar.cut_top(5.0);
         let mut top = bar.cut_top(22.0);
         bar.cut_top(5.0);
@@ -235,19 +308,19 @@ impl Editor {
             &mut top,
             40.0,
             "HD",
-            selected(self.show_detail),
+            selected(self.doc.show_detail),
             All,
             tooltip,
         ) {
-            self.show_detail ^= true;
+            self.doc.show_detail ^= true;
         }
         top.cut_left(5.0);
 
         let tooltip = "Jump to beginning of animation.";
         if button(&mut top, 25.0, icon::TO_START, normal, Left, tooltip) {
-            (self.millis, self.animate) = (0.0, false);
+            (self.doc.millis, self.doc.animate) = (0.0, false);
         }
-        let play = match self.animate {
+        let play = match self.doc.animate {
             true => icon::PAUSE,
             false => icon::PLAY,
         };
@@ -256,23 +329,23 @@ impl Editor {
             &mut top,
             25.0,
             play,
-            selected(self.animate),
+            selected(self.doc.animate),
             Middle,
             tooltip,
         ) {
-            self.animate ^= true;
+            self.doc.animate ^= true;
         }
         let settings = arrow(&mut top, "Change the animation settings.");
         popup(&settings, false, 90.0, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Speed");
-                let speed = DragValue::new(&mut self.animation_speed);
+                let speed = DragValue::new(&mut self.doc.animation_speed);
                 ui.add(speed.range(0.1..=10.0).speed(0.02));
             });
         });
         top.cut_left(5.0);
 
-        let mode = self.proof.mode;
+        let mode = self.doc.proof.mode;
         let look = selected(mode != Proof::Off);
         let tooltip = "Toggle proof borders. These borders represent the area that a player can see with default zoom.";
         if button(&mut top, 40.0, "Proof", look, Left, tooltip) {
@@ -295,7 +368,7 @@ impl Editor {
                     "These borders represent what will be shown in the menu.",
                 ),
             ] {
-                let item = ui.selectable_label(self.proof.mode == mode, name);
+                let item = ui.selectable_label(self.doc.proof.mode == mode, name);
                 if item.hovered() {
                     set_tooltip(ui.ctx(), tooltip);
                 }
@@ -307,10 +380,10 @@ impl Editor {
         });
         top.cut_left(5.0);
 
-        let look = selected(self.camera.preview_zoom);
+        let look = selected(self.doc.camera.preview_zoom);
         let tooltip = "Toggle preview of how layers will be zoomed ingame.";
         if button(&mut top, 40.0, "Zoom", look, All, tooltip) {
-            self.camera.preview_zoom ^= true;
+            self.doc.camera.preview_zoom ^= true;
         }
         top.cut_left(5.0);
 
@@ -339,18 +412,18 @@ impl Editor {
         top.cut_left(5.0);
 
         if button(&mut top, 20.0, icon::MINUS, normal, Left, "[-] Zoom out.") {
-            self.camera.zoom_by(1.331, [0.5; 2]);
+            self.doc.camera.zoom_by(1.331, [0.5; 2]);
         }
         let tooltip = "Zoom to normal and remove editor offset.";
         if button(&mut top, 25.0, icon::MAGNIFIER, normal, Middle, tooltip) {
-            self.camera.reset_zoom();
+            self.doc.camera.reset_zoom();
         }
         if button(&mut top, 20.0, icon::PLUS, normal, Right, "[+] Zoom in.") {
-            self.camera.zoom_by(1.0 / 1.331, [0.5; 2]);
+            self.doc.camera.zoom_by(1.0 / 1.331, [0.5; 2]);
         }
         top.cut_left(5.0);
 
-        let (undo, redo) = self.session.history();
+        let (undo, redo) = self.doc.session.history();
         let undo = Look::enabled(undo.count() > 0);
         let redo = Look::enabled(redo.count() > 0);
         let tooltip = "[Ctrl+Z] Undo the last action.";
@@ -399,14 +472,15 @@ impl Editor {
             self.transform_brush(3);
         }
 
-        let look = match self.camera.position == self.proof.focus() && self.camera.shift == [0.0; 2]
+        let look = match self.doc.camera.position == self.doc.proof.focus()
+            && self.doc.camera.shift == [0.0; 2]
         {
             true => Look::Disabled,
             false => Look::Selected,
         };
         let tooltip = "[Home] Restore map focus.";
         if button(&mut bottom, 50.0, "Refocus", look, All, tooltip) {
-            self.camera.refocus(self.proof.focus());
+            self.doc.camera.refocus(self.doc.proof.focus());
         }
         bottom.cut_left(5.0);
         let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
@@ -512,6 +586,7 @@ impl Editor {
             return layer.props.name.clone();
         }
         let image = self
+            .doc
             .session
             .map()
             .images
@@ -524,7 +599,7 @@ impl Editor {
             (LayerContent::Sounds { sound, .. }, _) => {
                 let sound = usize::try_from(*sound)
                     .ok()
-                    .and_then(|i| self.session.map().sounds.get(i));
+                    .and_then(|i| self.doc.session.map().sounds.get(i));
                 sound.map_or("Sounds".into(), |s| s.name.clone())
             }
         }
@@ -532,7 +607,7 @@ impl Editor {
 
     /// The eye in front of a group or layer. `siblings` are what a right click hides.
     fn show_eye(&mut self, ui: &Ui, rect: Rect, id: Id, siblings: &[Id], look: Look) {
-        let icon = if self.hidden.contains(&id) {
+        let icon = if self.doc.hidden.contains(&id) {
             icon::EYE_SLASH
         } else {
             icon::EYE
@@ -544,18 +619,18 @@ impl Editor {
             ..Button::new(icon, look, tooltip)
         }
         .show(ui, rect, ("eye", id));
-        if response.clicked() && !self.hidden.remove(&id) {
-            self.hidden.insert(id);
+        if response.clicked() && !self.doc.hidden.remove(&id) {
+            self.doc.hidden.insert(id);
         }
         if response.secondary_clicked() {
             let others = || siblings.iter().filter(|s| **s != id);
-            let alone = others().all(|s| self.hidden.contains(s));
-            self.hidden.remove(&id);
+            let alone = others().all(|s| self.doc.hidden.contains(s));
+            self.doc.hidden.remove(&id);
             for other in others() {
                 if alone {
-                    self.hidden.remove(other)
+                    self.doc.hidden.remove(other)
                 } else {
-                    self.hidden.insert(*other)
+                    self.doc.hidden.insert(*other)
                 };
             }
         }
@@ -568,7 +643,7 @@ impl Editor {
             label: String,
             physics: bool,
         }
-        let map = self.session.map();
+        let map = self.doc.session.map();
         let groups: Vec<(Id, String, Vec<Row>)> = map
             .groups
             .iter()
@@ -611,7 +686,7 @@ impl Editor {
 
         for (id, label, layers) in groups {
             let mut rect = row(ui);
-            let collapsed = self.collapsed.contains(&id);
+            let collapsed = self.doc.collapsed.contains(&id);
             self.show_eye(
                 ui,
                 rect.cut_left(15.0),
@@ -619,7 +694,7 @@ impl Editor {
                 &group_ids,
                 Look::selected(collapsed),
             );
-            let active = layers.iter().any(|l| Some(l.id) == self.selected);
+            let active = layers.iter().any(|l| Some(l.id) == self.doc.selected);
             let tooltip = "Click to select, double click to collapse, right click for options.";
             let button = Button::new(&label, Look::selected(active), tooltip)
                 .margin(5.0)
@@ -629,10 +704,10 @@ impl Editor {
                 let ids: Vec<Id> = layers.iter().map(|l| l.id).collect();
                 mark(ui, rect, &response, &ids);
             }
-            if response.double_clicked() && !self.collapsed.remove(&id) {
-                self.collapsed.insert(id);
+            if response.double_clicked() && !self.doc.collapsed.remove(&id) {
+                self.doc.collapsed.insert(id);
             } else if response.clicked() && !active {
-                self.selected = layers.first().map(|l| l.id).or(self.selected);
+                self.doc.selected = layers.first().map(|l| l.id).or(self.doc.selected);
             }
             popup(&response, true, 145.0, |ui| self.edit_group(ui, id));
             if !collapsed {
@@ -641,7 +716,7 @@ impl Editor {
                     let mut rect = row(ui);
                     rect.cut_left(12.0);
                     self.show_eye(ui, rect.cut_left(15.0), layer.id, &layer_ids, Look::Normal);
-                    let look = match (Some(layer.id) == self.selected, layer.physics) {
+                    let look = match (Some(layer.id) == self.doc.selected, layer.physics) {
                         (true, true) => Look::DimSelected,
                         (true, false) => Look::Selected,
                         (false, true) => Look::Dim,
@@ -654,7 +729,7 @@ impl Editor {
                     let response = button.show(ui, rect, ("layer", layer.id));
                     mark(ui, rect, &response, &[layer.id]);
                     if response.clicked() || response.secondary_clicked() {
-                        self.selected = Some(layer.id);
+                        self.doc.selected = Some(layer.id);
                     }
                     popup(&response, true, 150.0, |ui| self.edit_layer(ui, layer.id));
                 }
@@ -667,12 +742,12 @@ impl Editor {
             .clicked()
         {
             let group = Group {
-                id: self.session.new_id(),
+                id: self.doc.session.new_id(),
                 props: GroupProps::default(),
                 layers: vec![],
             };
-            let index = self.session.map().groups.len() as u32;
-            self.session.edit(
+            let index = self.doc.session.map().groups.len() as u32;
+            self.doc.session.edit(
                 "Add group",
                 Op::InsertGroup {
                     index,
@@ -682,21 +757,21 @@ impl Editor {
         }
         ui.add_space(4.0);
         let rect = row(ui);
-        let all = group_ids.iter().all(|id| self.collapsed.contains(id));
+        let all = group_ids.iter().all(|id| self.doc.collapsed.contains(id));
         let text = if all { "Expand all" } else { "Collapse all" };
         if Button::new(text, Look::Normal, "Expand or collapse all groups.")
             .show(ui, rect, "collapse all")
             .clicked()
         {
-            self.collapsed.clear();
+            self.doc.collapsed.clear();
             if !all {
-                self.collapsed.extend(group_ids);
+                self.doc.collapsed.extend(group_ids);
             }
         }
     }
 
     fn edit_group(&mut self, ui: &mut Ui, id: Id) {
-        let map = self.session.map();
+        let map = self.doc.session.map();
         let Some(index) = map.groups.iter().position(|g| g.id == id) else {
             return;
         };
@@ -729,7 +804,7 @@ impl Editor {
             }
         });
         if p != *old {
-            self.session.edit(
+            self.doc.session.edit(
                 "Edit group",
                 Op::SetGroupProps {
                     group: id,
@@ -740,7 +815,7 @@ impl Editor {
         ui.separator();
         let mut added = None;
         if ui.button("Add tile layer").clicked() {
-            let map = self.session.map();
+            let map = self.doc.session.map();
             let game = map.physics_layer(TilesKind::Game).and_then(Layer::tiles);
             let (width, height) = game.map_or((50, 50), |t| (t.width, t.height));
             let tiles = Tiles::new(TilesKind::Tiles, width, height);
@@ -751,13 +826,13 @@ impl Editor {
         }
         if let Some((label, content)) = added {
             let layer = Layer {
-                id: self.session.new_id(),
+                id: self.doc.session.new_id(),
                 props: LayerProps::default(),
                 content,
             };
-            self.selected = Some(layer.id);
-            let index = self.session.map().groups[index].layers.len() as u32;
-            self.session.edit(
+            self.doc.selected = Some(layer.id);
+            let index = self.doc.session.map().groups[index].layers.len() as u32;
+            self.doc.session.edit(
                 label,
                 Op::InsertLayer {
                     group: id,
@@ -771,7 +846,8 @@ impl Editor {
                 .button(format!("Add {} layer", kind.name().to_lowercase()))
                 .clicked()
             {
-                self.selected = add_physics_layer(&mut self.session, kind).or(self.selected);
+                self.doc.selected =
+                    add_physics_layer(&mut self.doc.session, kind).or(self.doc.selected);
             }
         }
         ui.separator();
@@ -790,7 +866,7 @@ impl Editor {
                 to = Some(index + 1);
             }
             if let Some(to) = to {
-                self.session.edit(
+                self.doc.session.edit(
                     "Move group",
                     Op::MoveGroup {
                         group: id,
@@ -799,14 +875,14 @@ impl Editor {
                 );
             }
             if !is_game && ui.button("Delete group").clicked() {
-                self.session.edit("Delete group", Op::RemoveGroup(id));
+                self.doc.session.edit("Delete group", Op::RemoveGroup(id));
                 ui.close();
             }
         });
     }
 
     fn edit_layer(&mut self, ui: &mut Ui, id: Id) {
-        let map = self.session.map();
+        let map = self.doc.session.map();
         let Some((g, index)) = map.locate(id) else {
             return;
         };
@@ -850,7 +926,7 @@ impl Editor {
                 });
         }
         if p != *old {
-            self.session.edit(
+            self.doc.session.edit(
                 "Edit layer",
                 Op::SetLayerProps {
                     layer: id,
@@ -870,7 +946,7 @@ impl Editor {
                 let fits = new[0] as u64 * new[1] as u64 <= MAX_LAYER_TILES;
                 let button = eframe::egui::Button::new("Resize");
                 if ui.add_enabled(new != size && fits, button).clicked() {
-                    self.session.edit(
+                    self.doc.session.edit(
                         "Resize",
                         Op::Resize {
                             layer: id,
@@ -898,7 +974,7 @@ impl Editor {
                 to = Some(index + 1);
             }
             if let Some(to) = to {
-                self.session.edit(
+                self.doc.session.edit(
                     "Move layer",
                     Op::MoveLayer {
                         layer: id,
@@ -909,14 +985,14 @@ impl Editor {
             }
             let is_game = tiles.is_some_and(|(kind, _)| kind == TilesKind::Game);
             if !is_game && ui.button("Delete layer").clicked() {
-                self.session.edit("Delete layer", Op::RemoveLayer(id));
+                self.doc.session.edit("Delete layer", Op::RemoveLayer(id));
                 ui.close();
             }
         });
     }
 
     fn show_images(&mut self, ui: &mut Ui) {
-        let map = self.session.map();
+        let map = self.doc.session.map();
         let used = |id| map.layers().any(|l| l.props.image == Some(id));
         let images: Vec<_> = map
             .images
@@ -929,7 +1005,7 @@ impl Editor {
             ui.vertical_centered(|ui| ui.label(if external { "External" } else { "Embedded" }));
             for (id, name, _, used) in images.iter().filter(|i| i.2 == external) {
                 let rect = ui.allocate_space(vec2(width, ROW)).1;
-                let look = match (self.selected_image == Some(*id), used) {
+                let look = match (self.doc.selected_image == Some(*id), used) {
                     (true, _) => Look::Selected,
                     (false, true) => Look::Normal,
                     (false, false) => Look::Dim,
@@ -942,7 +1018,7 @@ impl Editor {
                 let button = Button::new(name, look, tooltip).margin(5.0);
                 let response = button.show(ui, rect, ("image", id));
                 if response.clicked() {
-                    self.selected_image = Some(*id);
+                    self.doc.selected_image = Some(*id);
                 }
                 response.on_hover_ui(|ui| self.preview_image(ui, *id));
             }
@@ -961,7 +1037,7 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 2.0;
         let width = ui.available_width();
         ui.vertical_centered(|ui| ui.label("Embedded"));
-        for (index, sound) in self.session.map().sounds.iter().enumerate() {
+        for (index, sound) in self.doc.session.map().sounds.iter().enumerate() {
             let rect = ui.allocate_space(vec2(width, ROW)).1;
             let tooltip = "Sounds are kept in the map, but cannot be played or edited yet.";
             Button::new(&sound.name, Look::Normal, tooltip)
@@ -971,7 +1047,7 @@ impl Editor {
     }
 
     fn preview_image(&self, ui: &mut Ui, id: Id) {
-        let Some(image) = self.session.map().images.iter().find(|i| i.id == id) else {
+        let Some(image) = self.doc.session.map().images.iter().find(|i| i.id == id) else {
             return;
         };
         ui.label(format!("{}x{}", image.width, image.height));
@@ -1005,9 +1081,10 @@ impl Editor {
         let Some(path) = dialog.pick_file() else {
             return;
         };
-        match assets::load_image(&path, self.session.new_id()) {
+        match assets::load_image(&path, self.doc.session.new_id()) {
             Ok(image)
                 if self
+                    .doc
                     .session
                     .map()
                     .images
@@ -1020,9 +1097,9 @@ impl Editor {
                 ));
             }
             Ok(image) => {
-                let index = self.session.map().images.len() as u32;
-                self.selected_image = Some(image.id);
-                if !self.session.edit(
+                let index = self.doc.session.map().images.len() as u32;
+                self.doc.selected_image = Some(image.id);
+                if !self.doc.session.edit(
                     "Add image",
                     Op::InsertImage {
                         index,
@@ -1113,7 +1190,7 @@ impl Editor {
                         self.log.iter().for_each(|line| drop(ui.label(line)));
                         return;
                     }
-                    let (undo, redo) = self.session.history();
+                    let (undo, redo) = self.doc.session.history();
                     undo.for_each(|label| drop(ui.label(label)));
                     redo.for_each(|label| drop(ui.weak(label)));
                 });

@@ -140,23 +140,23 @@ impl State {
 
 impl Editor {
     pub fn set_proof_mode(&mut self, mode: Mode) {
-        self.proof.mode = mode;
+        self.doc.proof.mode = mode;
         if mode == Mode::Menu {
             self.find_menu_places();
         }
     }
 
     fn find_menu_places(&mut self) {
-        let game = self.session.map().physics_layer(TilesKind::Game);
-        self.proof.places = menu_places(game.and_then(Layer::tiles));
+        let game = self.doc.session.map().physics_layer(TilesKind::Game);
+        self.doc.proof.places = menu_places(game.and_then(Layer::tiles));
     }
 
     /// Follows checkpoint tiles that are placed or removed.
     pub fn update_proof(&mut self, changes: &[Change]) {
-        if self.proof.mode != Mode::Menu {
+        if self.doc.proof.mode != Mode::Menu {
             return;
         }
-        let game = self.session.map().physics_layer(TilesKind::Game);
+        let game = self.doc.session.map().physics_layer(TilesKind::Game);
         let game = game.map(|l| l.id);
         if changes.iter().any(|c| match c {
             Change::Cells { layer, .. } | Change::Layer(layer) => Some(*layer) == game,
@@ -169,7 +169,7 @@ impl Editor {
     /// Switches to another page of the menu with a click. Returns whether the mouse is used for
     /// that, and so not for the layer.
     pub fn use_proof(&mut self, response: &Response, t: &Transform) -> bool {
-        if self.proof.mode != Mode::Menu || !self.canvas.is_idle() {
+        if self.doc.proof.mode != Mode::Menu || !self.canvas.is_idle() {
             return false;
         }
         let (command, pressed, down, mouse) = response.ctx.input(|i| {
@@ -181,34 +181,40 @@ impl Editor {
         let hovered = hovered.and_then(|mouse| {
             let [x, y] = t.world(mouse);
             (0..PAGES.len()).find(|i| {
-                let place = self.proof.place(self.camera.position, *i);
+                let place = self.doc.proof.place(self.doc.camera.position, *i);
                 (place[0] - x).hypot(place[1] - y) <= RADIUS
             })
         });
         if let Some(page) = hovered {
-            let text = describe(&self.proof.places, self.proof.current, page);
+            let text = describe(&self.doc.proof.places, self.doc.proof.current, page);
             set_tooltip(&response.ctx, &text);
             if pressed {
-                self.proof.pressed = Some(page);
+                self.doc.proof.pressed = Some(page);
             }
         }
         if !down {
-            if let Some(page) = self.proof.pressed.take().filter(|p| hovered == Some(*p)) {
-                self.proof.current = page;
-                self.camera.position = self.proof.places[page];
+            if let Some(page) = self
+                .doc
+                .proof
+                .pressed
+                .take()
+                .filter(|p| hovered == Some(*p))
+            {
+                self.doc.proof.current = page;
+                self.doc.camera.position = self.doc.proof.places[page];
                 response.ctx.request_repaint();
             }
         }
-        hovered.is_some() || self.proof.pressed.is_some()
+        hovered.is_some() || self.doc.proof.pressed.is_some()
     }
 
     pub fn draw_proof(&self, painter: &Painter, t: &Transform) {
-        let zoom = match self.proof.mode {
+        let zoom = match self.doc.proof.mode {
             Mode::Off => return,
             Mode::Ingame => 1.0,
             Mode::Menu => MENU_ZOOM,
         };
-        let center = self.camera.position;
+        let center = self.doc.camera.position;
         let scale = painter.pixels_per_point();
         let points = screens(t, center, zoom, scale);
         if points.len() > 2 {
@@ -230,14 +236,14 @@ impl Editor {
         };
         let tee = [center[0], center[1] - RAISED];
         circle(tee, Color32::from_rgba_unmultiplied(0, 0, 255, 77));
-        if self.proof.mode == Mode::Menu {
-            let places = &self.proof.places;
+        if self.doc.proof.mode == Mode::Menu {
+            let places = &self.doc.proof.places;
             for page in 0..places.len() {
                 // Several pages can share a place.
                 let drawn = places[..page].contains(&places[page]);
-                if !drawn && places[page] != places[self.proof.current] {
+                if !drawn && places[page] != places[self.doc.proof.current] {
                     let color = Color32::from_rgba_unmultiplied(0, 255, 0, 77);
-                    circle(self.proof.place(center, page), color);
+                    circle(self.doc.proof.place(center, page), color);
                 }
             }
         }

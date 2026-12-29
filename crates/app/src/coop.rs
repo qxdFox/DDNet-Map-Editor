@@ -1,6 +1,7 @@
 //! The coop side of the editor: hosting, joining and showing the others.
 
 use crate::app::Editor;
+use crate::documents::Document;
 use crate::smooth::{INTERVAL, Track};
 use ddmap::Id;
 use eframe::egui::*;
@@ -77,6 +78,8 @@ fn areas<T>(cells: &[(u16, u16, T)]) -> Vec<[i32; 4]> {
 }
 
 pub struct Coop {
+    /// The map that is shared. When joining, it is known once it has arrived.
+    document: Option<u64>,
     client: Client,
     server: Option<Server>,
     /// Own client number, once connected
@@ -120,6 +123,7 @@ pub fn peer_color(id: u32) -> Color32 {
 
 impl Editor {
     fn connect(&mut self, address: String, host: Option<Server>) {
+        let document = host.is_some().then_some(self.doc.id);
         let login = Login {
             name: self.coop_form.name.clone(),
             password: self.coop_form.password.clone(),
@@ -127,6 +131,7 @@ impl Editor {
         };
         let ctx = self.ctx.clone();
         self.coop = Some(Coop {
+            document,
             client: Client::connect(address, login, move || ctx.request_repaint()),
             server: host,
             id: None,
@@ -141,7 +146,7 @@ impl Editor {
     }
 
     fn host(&mut self) {
-        self.session.end_group();
+        self.doc.session.end_group();
         let form = &self.coop_form;
         // Scripted test runs must not be reachable from outside.
         let interface = if cfg!(feature = "script") {
@@ -150,7 +155,7 @@ impl Editor {
             Ipv4Addr::UNSPECIFIED
         };
         match Server::start(
-            self.session.map().clone(),
+            self.doc.session.map().clone(),
             interface,
             form.port,
             form.password.clone(),
@@ -158,7 +163,7 @@ impl Editor {
             Ok(server) => {
                 let address = format!("127.0.0.1:{}", server.port());
                 // From here on, edits are collected for the server.
-                self.session.go_online();
+                self.doc.session.go_online();
                 self.connect(address, Some(server));
             }
             Err(e) => self.notify(format!("Could not host on port {}: {e}", form.port)),
@@ -166,8 +171,28 @@ impl Editor {
     }
 
     pub fn leave_coop(&mut self) {
-        self.coop = None;
-        self.session.go_offline();
+        let document = self.coop.take().and_then(|c| c.document);
+        if let Some(document) = document.and_then(|id| self.document_mut(id)) {
+            document.session.go_offline();
+        }
+    }
+
+    /// Whether a map is the one that is edited together with others
+    pub fn is_shared(&self, document: u64) -> bool {
+        let coop = self.coop.as_ref();
+        coop.is_some_and(|c| c.document == Some(document))
+    }
+
+    /// The coop session, if its map is the one that is shown
+    pub fn shown_coop(&self) -> Option<&Coop> {
+        self.coop
+            .as_ref()
+            .filter(|c| c.document == Some(self.doc.id))
+    }
+
+    fn shared_session(&mut self) -> Option<&mut Session> {
+        let document = self.coop.as_ref()?.document?;
+        Some(&mut self.document_mut(document)?.session)
     }
 
     pub fn update_coop(&mut self) {
@@ -185,16 +210,21 @@ impl Editor {
                     if let Some(map) = map {
                         let mut session = Session::new(*map);
                         session.go_online();
-                        self.open_session(session, None);
+                        let document = Document::new(session, None);
+                        coop.document = Some(document.id);
+                        self.open(document);
                     }
-                    self.session.set_client(client);
+                    if let Some(session) = self.shared_session() {
+                        session.set_client(client);
+                    }
                     self.notify("Coop: connected".into());
                 }
                 Ok(ToClient::Op { client, seq, op }) => {
                     if coop.id == Some(client) {
-                        self.session.acknowledge(seq);
+                        if let Some(session) = self.shared_session() {
+                            session.acknowledge(seq);
+                        }
                     } else {
-                        self.session.receive(&op);
                         if let Op::SetCells { layer, cells } = &op {
                             let highlight = |area| Highlight {
                                 layer: *layer,
@@ -206,6 +236,9 @@ impl Editor {
                                 .extend(areas(cells).into_iter().map(highlight));
                             let excess = coop.highlights.len().saturating_sub(MAX_HIGHLIGHTS);
                             coop.highlights.drain(..excess);
+                        }
+                        if let Some(session) = self.shared_session() {
+                            session.receive(&op);
                         }
                     }
                 }
@@ -249,12 +282,15 @@ impl Editor {
             }
             coop.highlights.retain(|h| h.strength() > 0.0);
         }
+        self.upload_hidden_changes();
     }
 
     /// Sends local edits and, not too often, what the mouse is doing.
     pub fn send_coop(&mut self, cursor: Option<Cursor>) {
+        let shown = self.shown_coop().is_some();
+        let ops = self.shared_session().map(Session::take_outbox);
         let Some(coop) = &mut self.coop else { return };
-        for (seq, op) in self.session.take_outbox() {
+        for (seq, op) in ops.unwrap_or_default() {
             coop.client.send(ToServer::Op { seq, op });
         }
         let wait = Duration::from_secs_f64(INTERVAL);
@@ -262,7 +298,17 @@ impl Editor {
             return;
         }
         coop.last_sent = Instant::now();
-        let held = self.brush.as_ref().map(|b| Held::new(&b.tiles));
+        // The others do not see what happens on maps that are not shared.
+        let cursor = match shown {
+            true => cursor,
+            false => coop.last_cursor.map(|c| Cursor {
+                layer: None,
+                tool: Tool::Away,
+                ..c
+            }),
+        };
+        let brush = self.brush.as_ref().filter(|_| shown);
+        let held = brush.map(|b| Held::new(&b.tiles));
         if held != coop.last_held {
             coop.last_held.clone_from(&held);
             coop.client.send(ToServer::Held(held));
@@ -314,6 +360,7 @@ impl Editor {
             ui.add(DragValue::new(&mut form.port).range(1024..=65535));
             host = ui.button("Host this map").clicked();
         });
+        ui.small("Only this map is shared, not the ones in other tabs.");
         ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone with it can edit.");
         ui.separator();
         ui.horizontal(|ui| {
@@ -332,21 +379,28 @@ impl Editor {
             self.host();
         }
         if join {
-            self.unless_unsaved(crate::app::Action::Join);
+            self.connect(self.coop_form.address.clone(), None);
         }
     }
 
-    pub fn join(&mut self) {
-        self.connect(self.coop_form.address.clone(), None);
-    }
-
     fn coop_status(&mut self, ui: &mut Ui) {
+        let shared = self.coop.as_ref().and_then(|c| c.document);
+        let tab = self.documents().position(|d| Some(d.id) == shared);
+        let shown = tab == Some(self.tab);
+        let name = tab.map(|tab| self.tab_names().swap_remove(tab));
+        let mut show = false;
         let Some(coop) = &mut self.coop else { return };
         match (&coop.server, coop.id) {
             (_, None) => ui.label("Connecting..."),
             (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
             (None, _) => ui.label("Connected"),
         };
+        if let Some(name) = name {
+            ui.horizontal(|ui| {
+                ui.label(format!("Shared map: {name}"));
+                show = !shown && ui.small_button("Show").clicked();
+            });
+        }
         if let Some(latency) = coop.client.latency() {
             ui.weak(format!("Your ping: {latency} ms"));
         }
@@ -379,9 +433,6 @@ impl Editor {
             });
             ui.small("Added to your own connection only.");
         });
-        if let Some(position) = jump {
-            self.camera.position = position;
-        }
         let text = if coop.server.is_some() {
             "Stop hosting"
         } else {
@@ -390,10 +441,17 @@ impl Editor {
         if ui.button(text).clicked() {
             self.leave_coop();
         }
+        if let Some(tab) = tab.filter(|_| show || jump.is_some()) {
+            self.select_tab(tab);
+        }
+        if let Some(position) = jump {
+            self.doc.camera.position = position;
+        }
     }
 
+    /// The others, if the shared map is shown
     pub fn other_peers(&self) -> impl Iterator<Item = (u32, &Peer)> {
-        let coop = self.coop.as_ref();
+        let coop = self.shown_coop();
         coop.into_iter()
             .flat_map(|c| c.peers.iter().map(|(id, p)| (*id, p)))
     }

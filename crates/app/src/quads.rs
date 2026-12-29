@@ -240,39 +240,46 @@ impl Editor {
 
     /// Changes all selected quads.
     fn change_quads(&mut self, label: &str, mut change: impl FnMut(&mut Quad)) {
-        let Some(layer) = self.selected else { return };
+        let Some(layer) = self.doc.selected else {
+            return;
+        };
         let old: Vec<Quad> = self.selected_quads().copied().collect();
         let mut quads = old.clone();
         quads.iter_mut().for_each(&mut change);
         if quads != old {
-            self.session.edit(label, Op::SetQuads { layer, quads });
+            self.doc.session.edit(label, Op::SetQuads { layer, quads });
         }
     }
 
     fn insert_quads(&mut self, label: &str, quads: Vec<Quad>) {
-        let Some((layer, end)) = self.selected.zip(self.quads().map(<[_]>::len)) else {
+        let Some((layer, end)) = self.doc.selected.zip(self.quads().map(<[_]>::len)) else {
             return;
         };
         let quads = (end as u32..).zip(quads).collect();
-        self.session.edit(label, Op::InsertQuads { layer, quads });
+        self.doc
+            .session
+            .edit(label, Op::InsertQuads { layer, quads });
     }
 
     fn delete_quads(&mut self) {
-        let Some(layer) = self.selected else { return };
+        let Some(layer) = self.doc.selected else {
+            return;
+        };
         let quads: Vec<Id> = self.selected_quads().map(|q| q.id).collect();
-        self.session
+        self.doc
+            .session
             .edit("Delete quads", Op::RemoveQuads { layer, quads });
         self.canvas.quads.selected.clear();
     }
 
     /// Forgets the selection when another layer is selected.
     pub fn update_quad_layer(&mut self) {
-        if self.canvas.quads.layer != self.selected {
+        if self.canvas.quads.layer != self.doc.selected {
             if !self.canvas.quads.is_idle() {
-                self.session.end_group();
+                self.doc.session.end_group();
             }
             self.canvas.quads = State {
-                layer: self.selected,
+                layer: self.doc.selected,
                 ..Default::default()
             };
         }
@@ -345,7 +352,7 @@ impl Editor {
                 true => at,
                 false => t.world(response.rect.center()),
             };
-            let quad = new_quad(self.session.new_id(), position);
+            let quad = new_quad(self.doc.session.new_id(), position);
             self.insert_quads("Add quad", vec![quad]);
         }
 
@@ -356,7 +363,7 @@ impl Editor {
             if key(false, Key::R) && self.quad_brush.is_empty() && self.canvas.is_idle() {
                 let points = self.quad_points();
                 if !points.is_empty() {
-                    self.session.begin_group("Rotate quads");
+                    self.doc.session.begin_group("Rotate quads");
                     self.canvas.quads.drag = Drag::Rotate { points, angle: 0.0 };
                     return;
                 }
@@ -385,7 +392,7 @@ impl Editor {
                 let offset = fixed(at);
                 let mut quads = self.quad_brush.clone();
                 for quad in &mut quads {
-                    quad.id = self.session.new_id();
+                    quad.id = self.doc.session.new_id();
                     quad.points = quad.points.map(|p| add(p, offset));
                 }
                 return self.insert_quads("Place quads", quads);
@@ -470,7 +477,7 @@ impl Editor {
                 let speed = if modifiers.shift { 0.0001 } else { 0.002 };
                 let angle = angle + motion.x * speed;
                 if secondary || self.selected_quads().next().is_none() {
-                    self.session.cancel_group();
+                    self.doc.session.cancel_group();
                     return;
                 }
                 self.change_quads("Rotate quads", |quad| {
@@ -486,7 +493,7 @@ impl Editor {
                 );
                 set_tooltip(ctx, &text);
                 if pressed {
-                    self.session.end_group();
+                    self.doc.session.end_group();
                     return;
                 }
                 Drag::Rotate { points, angle }
@@ -502,7 +509,7 @@ impl Editor {
             Drag::Move { .. } | Drag::Texture { .. }
         );
         if dragging && !down {
-            self.session.end_group();
+            self.doc.session.end_group();
             self.canvas.quads.drag = Drag::None;
         }
     }
@@ -521,11 +528,11 @@ impl Editor {
         if handle.1 < PIVOT && shift {
             let texcoords = self.selected_quads().map(|q| (q.id, q.texcoords));
             let texcoords = texcoords.collect();
-            self.session.begin_group("Move texture");
+            self.doc.session.begin_group("Move texture");
             return Drag::Texture { start, texcoords };
         }
         let points = self.quad_points();
-        self.session.begin_group("Move quads");
+        self.doc.session.begin_group("Move quads");
         Drag::Move {
             handle,
             origin,
@@ -605,7 +612,7 @@ impl Editor {
         t: &Transform,
         show: &mut impl FnMut(std::ops::Range<usize>) -> eframe::egui::layers::ShapeIdx,
     ) {
-        let (Some(layer), Some(quads)) = (self.selected, self.quads()) else {
+        let (Some(layer), Some(quads)) = (self.doc.selected, self.quads()) else {
             return;
         };
         if !self.quad_brush.is_empty() {
@@ -707,7 +714,9 @@ impl Editor {
     }
 
     fn edit_quad(&mut self, ui: &mut Ui, quad: &Quad) {
-        let Some(layer) = self.selected else { return };
+        let Some(layer) = self.doc.selected else {
+            return;
+        };
         let count = self.quads().unwrap_or_default().len();
         let mut quads = self.quads().unwrap_or_default().iter();
         let index = quads.position(|q| q.id == quad.id).unwrap_or(0) as u32;
@@ -719,7 +728,8 @@ impl Editor {
             if order != index {
                 let quad = quad.id;
                 let index = order;
-                self.session
+                self.doc
+                    .session
                     .edit("Change order", Op::MoveQuad { layer, quad, index });
             }
             ui.end_row();
@@ -755,10 +765,10 @@ impl Editor {
                 };
                 let (mut new, mut offset) = (old, old_offset);
                 ui.label(format!("{name} env"));
-                let last = self.session.map().envelopes.len() as i32 - 1;
+                let last = self.doc.session.map().envelopes.len() as i32 - 1;
                 ui.add(envelope_value(&mut new).range(-1..=last));
                 if new != old {
-                    new = suitable_envelope(self.session.map(), old, new, channels);
+                    new = suitable_envelope(self.doc.session.map(), old, new, channels);
                 }
                 ui.end_row();
                 ui.label(format!("{name} TO"));
@@ -784,7 +794,7 @@ impl Editor {
         });
         ui.separator();
         let image = self.selected_layer().and_then(|l| l.props.image);
-        let images = &self.session.map().images;
+        let images = &self.doc.session.map().images;
         let image = images.iter().find(|i| Some(i.id) == image);
         let size = image.map(|i| (i.width as i64, i.height as i64));
         let size = size.filter(|(w, h)| *w > 0 && *h > 0);

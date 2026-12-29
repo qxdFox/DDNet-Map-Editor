@@ -8,6 +8,7 @@ mod assets;
 mod camera;
 mod canvas;
 mod coop;
+mod documents;
 mod pace;
 mod panels;
 mod proof;
@@ -22,7 +23,7 @@ mod widgets;
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let paths = std::env::args_os().skip(1).map(Into::into).collect();
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -37,6 +38,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         app::APP_ID,
         options,
-        Box::new(|cc| Ok(Box::new(app::Editor::new(cc, path)))),
+        Box::new(|cc| Ok(Box::new(app::Editor::new(cc, paths)))),
     )
 }

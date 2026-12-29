@@ -12,7 +12,8 @@ With [Rust](https://rustup.rs) 1.87 or newer:
 
     cargo run --release -p ddnet-map-editor
 
-A map can be passed as an argument, dropped into the window, or opened with Ctrl+O.
+Maps can be passed as arguments, dropped into the window, or opened with Ctrl+O. Each one gets its
+own tab. The brush stays the same in all tabs, to copy tiles and quads between maps.
 Only Windows has been tested so far.
 
 ## Controls
@@ -34,6 +35,8 @@ Only Windows has been tested so far.
 | Ctrl + H, M, G, I, D | High detail, animation, grid, tile numbers, destructive brush |
 | Shift + G | Show or hide the physics layers |
 | Up, Down | Select another layer |
+| Ctrl + Tab, Shift + Ctrl + Tab | Go to the next or previous map |
+| Ctrl + F4, or middle click on a tab | Close the map |
 | Tab | Hide the interface |
 
 Right click groups and layers for their options. Right click an eye to show only that one.
@@ -65,6 +68,8 @@ join. For connections over the internet, the host has to forward the port (TCP, 
 changed). The others receive the map from the host. Everyone has their own undo history, which never reverts what
 somebody else has painted since.
 
+- Only the map that was shown when you started hosting is shared. Its tab has a green line. You can
+  work on your other maps meanwhile, which nobody else sees. Joining opens the map in a new tab.
 - You see the cursors of the others, their brush, what they select, and the tiles they have just
   changed. Dots in the layer list show who works on which layer.
 - Set a password when hosting: whoever can connect can edit everything.

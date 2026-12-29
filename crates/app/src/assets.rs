@@ -17,6 +17,31 @@ pub struct Pixels {
     pub data: Vec<u8>,
 }
 
+/// Shows a file in the file browser of the system.
+pub fn show_file(path: &Path) {
+    #[cfg(windows)]
+    let result = {
+        use std::os::windows::process::CommandExt;
+        // Explorer has its own rules for quotes. Paths cannot contain any.
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+    };
+    #[cfg(not(windows))]
+    let result = {
+        let open = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let folder = path.parent().unwrap_or(path);
+        std::process::Command::new(open).arg(folder).spawn()
+    };
+    if let Err(e) = result {
+        eprintln!("Could not show '{}': {e}", path.display());
+    }
+}
+
 pub fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
     let image = image::load_from_memory(bytes)
         .map_err(|e| e.to_string())?

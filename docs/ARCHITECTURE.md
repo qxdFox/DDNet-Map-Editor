@@ -23,6 +23,10 @@ A new editing feature should therefore start with a new `Op`, or an existing one
 coop with it. Groups, layers, images and quads are referred to by an `Id` that never changes, as indices
 would shift when somebody else inserts a layer.
 
+Each open map is a `Document` ([documents.rs](../crates/app/src/documents.rs)) with its own session,
+view and graphics card data, so switching tabs uploads nothing. Coop belongs to one document, which
+keeps receiving edits while another one is shown.
+
 Dragging quads ([quads.rs](../crates/app/src/quads.rs)) makes an edit per frame. `Session` joins
 them into one step for undo, and sends the newest position about 33 times per second.
 

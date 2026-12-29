@@ -62,7 +62,7 @@ struct TileBuffer {
 struct QuadBuffer {
     count: u32,
     buffer: wgpu::Buffer,
-    /// What it uses of `Renderer::slot_keys`
+    /// What it uses of `Buffers::slot_keys`
     slots: HashSet<SlotKey>,
 }
 
@@ -105,6 +105,27 @@ struct DrawCall {
     clip: Option<[f32; 4]>,
 }
 
+/// Everything of one map on the graphics card. Each open map has its own, so that switching between
+/// them does not upload them again.
+#[derive(Default)]
+pub struct Buffers {
+    images: HashMap<Id, Texture>,
+    tiles: HashMap<Id, TileBuffer>,
+    quads: HashMap<Id, QuadBuffer>,
+    /// The slot of `Renderer::slots` for each used envelope
+    slot_keys: HashMap<SlotKey, u32>,
+    /// Numbers below the highest one in `slot_keys` that are not used anymore
+    free_slots: Vec<u32>,
+}
+
+impl Buffers {
+    /// Removes the brushes, which are uploaded again when they are needed.
+    pub fn forget_tools(&mut self) {
+        self.tiles
+            .retain(|id, _| *id != BRUSH && id.0 <= PEER_BRUSHES);
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -120,14 +141,10 @@ pub struct Renderer {
     frame_bind: Option<wgpu::BindGroup>,
     blank: Texture,
     builtin: HashMap<Builtin, Texture>,
-    images: HashMap<Id, Texture>,
-    tiles: HashMap<Id, TileBuffer>,
-    quads: HashMap<Id, QuadBuffer>,
+    /// The map that is shown
+    pub map: Buffers,
     /// Envelope values the quads refer to. The first two are "no movement" and "no tint".
     slots: Vec<[f32; 4]>,
-    slot_keys: HashMap<SlotKey, u32>,
-    /// Numbers below the highest one in `slot_keys` that are not used anymore
-    free_slots: Vec<u32>,
     uniforms: Vec<DrawUniform>,
     calls: Vec<DrawCall>,
 }
@@ -352,25 +369,12 @@ impl Renderer {
             image_layout,
             samplers,
             frame_bind: None,
-            images: HashMap::new(),
-            tiles: HashMap::new(),
-            quads: HashMap::new(),
+            map: Buffers::default(),
             slots: vec![],
-            slot_keys: HashMap::new(),
-            free_slots: vec![],
             uniforms: vec![],
             calls: vec![],
             device,
         }
-    }
-
-    /// Forgets everything about the current map.
-    pub fn clear(&mut self) {
-        self.images.clear();
-        self.tiles.clear();
-        self.quads.clear();
-        self.slot_keys.clear();
-        self.free_slots.clear();
     }
 
     /// Uploads what has changed since the last call.
@@ -397,11 +401,16 @@ impl Renderer {
 
     /// Uploads new images and layers and frees those that are gone.
     fn update_objects(&mut self, map: &Map) {
-        self.images
+        self.map
+            .images
             .retain(|id, _| map.images.iter().any(|i| i.id == *id));
         let limit = self.device.limits().max_texture_dimension_2d;
         let missing = map.images.iter().filter_map(|image| {
-            let known = self.images.get(&image.id).and_then(|t| t.source.as_ref());
+            let known = self
+                .map
+                .images
+                .get(&image.id)
+                .and_then(|t| t.source.as_ref());
             let pixels = image.pixels.as_ref()?;
             let fits = (1..=limit).contains(&image.width) && (1..=limit).contains(&image.height);
             let new = known.is_none_or(|known| !Arc::ptr_eq(known, pixels));
@@ -418,15 +427,17 @@ impl Renderer {
                 let layouts = [&self.tileset_layout, &self.image_layout];
                 let mut texture = create_texture(&self.device, &self.queue, layouts, &prepared);
                 texture.source = Some((*pixels).clone());
-                self.images.insert(image.id, texture);
+                self.map.images.insert(image.id, texture);
             }
         }
-        self.tiles
+        self.map
+            .tiles
             .retain(|id, _| *id == BRUSH || id.0 > PEER_BRUSHES || map.layer(*id).is_some());
-        self.quads
+        self.map
+            .quads
             .retain(|id, _| *id == BRUSH || map.layer(*id).is_some());
         for layer in map.layers() {
-            if self.tiles.contains_key(&layer.id) || self.quads.contains_key(&layer.id) {
+            if self.map.tiles.contains_key(&layer.id) || self.map.quads.contains_key(&layer.id) {
                 continue;
             }
             match &layer.content {
@@ -438,13 +449,13 @@ impl Renderer {
     }
 
     pub fn remove_tiles(&mut self, id: Id) {
-        self.tiles.remove(&id);
+        self.map.tiles.remove(&id);
     }
 
     /// Uploads a complete tile layer, reusing its textures if the size is the same.
     pub fn upload_tiles(&mut self, id: Id, tiles: &Tiles) {
         let size = [tiles.width, tiles.height];
-        if self.tiles.get(&id).is_none_or(|b| b.size != size) {
+        if self.map.tiles.get(&id).is_none_or(|b| b.size != size) {
             let mut chunks = vec![];
             for y in (0..tiles.height).step_by(CHUNK as usize) {
                 for x in (0..tiles.width).step_by(CHUNK as usize) {
@@ -477,7 +488,7 @@ impl Renderer {
                     });
                 }
             }
-            self.tiles.insert(id, TileBuffer { size, chunks });
+            self.map.tiles.insert(id, TileBuffer { size, chunks });
         }
         self.update_cells(
             id,
@@ -489,6 +500,7 @@ impl Renderer {
 
     fn update_cells(&mut self, id: Id, tiles: &Tiles, min: [u16; 2], max: [u16; 2]) {
         let Some(buffer) = self
+            .map
             .tiles
             .get(&id)
             .filter(|b| b.size == [tiles.width, tiles.height])
@@ -545,20 +557,20 @@ impl Renderer {
             return color as u32;
         }
         let key = (color, envelope, offset);
-        if let Some(slot) = self.slot_keys.get(&key) {
+        if let Some(slot) = self.map.slot_keys.get(&key) {
             return *slot;
         }
-        let next = (self.slot_keys.len() + self.free_slots.len()) as u32 + 2;
-        let slot = self.free_slots.pop().unwrap_or(next);
-        self.slot_keys.insert(key, slot);
+        let next = (self.map.slot_keys.len() + self.map.free_slots.len()) as u32 + 2;
+        let slot = self.map.free_slots.pop().unwrap_or(next);
+        self.map.slot_keys.insert(key, slot);
         slot
     }
 
     /// Editing a time offset would use up more and more slots without this.
     fn free_slots(&mut self, old: HashSet<SlotKey>) {
         for key in old {
-            if !self.quads.values().any(|b| b.slots.contains(&key)) {
-                self.free_slots.extend(self.slot_keys.remove(&key));
+            if !self.map.quads.values().any(|b| b.slots.contains(&key)) {
+                self.map.free_slots.extend(self.map.slot_keys.remove(&key));
             }
         }
     }
@@ -594,7 +606,7 @@ impl Renderer {
             buffer,
             slots: slots.filter(|(_, envelope, _)| *envelope >= 0).collect(),
         };
-        if let Some(old) = self.quads.insert(id, new) {
+        if let Some(old) = self.map.quads.insert(id, new) {
             self.free_slots(old.slots);
         }
     }
@@ -621,9 +633,9 @@ impl Renderer {
     /// Queues all layers of a map. The physics layers come last, as in DDNet's editor.
     pub fn draw_map(&mut self, scene: &Scene) -> Range<usize> {
         let start = self.calls.len();
-        self.slots = vec![[0.0; 4]; self.slot_keys.len() + self.free_slots.len() + 2];
+        self.slots = vec![[0.0; 4]; self.map.slot_keys.len() + self.map.free_slots.len() + 2];
         self.slots[1] = [1.0; 4];
-        for ((color, index, offset), slot) in &self.slot_keys {
+        for ((color, index, offset), slot) in &self.map.slot_keys {
             let default = if *color { [1.0; 4] } else { [0.0; 4] };
             let mut values = envelope(scene.map, *index, *offset, scene.millis, default);
             if !color {
@@ -697,9 +709,9 @@ impl Renderer {
         clip: Option<[f32; 4]>,
     ) -> Range<usize> {
         let start = self.calls.len();
-        if let Some(quads) = self.quads.get(&id).filter(|q| q.count > 0) {
+        if let Some(quads) = self.map.quads.get(&id).filter(|q| q.count > 0) {
             let texture = image
-                .and_then(|id| self.images.get(&id))
+                .and_then(|id| self.map.images.get(&id))
                 .unwrap_or(&self.blank);
             let item = Item::Quads {
                 texture: texture.image.clone(),
@@ -726,7 +738,7 @@ impl Renderer {
         size: f32,
     ) -> Range<usize> {
         let start = self.calls.len();
-        if let Some(quads) = self.quads.get(&id).filter(|q| q.count > 0) {
+        if let Some(quads) = self.map.quads.get(&id).filter(|q| q.count > 0) {
             let item = Item::Handles {
                 buffer: quads.buffer.clone(),
                 count: quads.count,
@@ -758,7 +770,7 @@ impl Renderer {
         let builtin = |b| &self.builtin[&b];
         let texture = match kind {
             TilesKind::Tiles => image
-                .and_then(|id| self.images.get(&id))
+                .and_then(|id| self.map.images.get(&id))
                 .unwrap_or(&self.blank),
             TilesKind::Game => builtin(Builtin::Entities),
             TilesKind::Front => builtin(Builtin::Front),
@@ -771,7 +783,7 @@ impl Renderer {
         if kind == TilesKind::Speedup {
             passes.push((builtin(Builtin::Arrows).tileset.clone(), 1));
         }
-        let Some(buffer) = self.tiles.get(&id) else {
+        let Some(buffer) = self.map.tiles.get(&id) else {
             return start..start;
         };
         let mut draws = vec![];

@@ -16,7 +16,7 @@ In the suggested order:
 6. Sounds: list, sources and playback
 7. Moving layers to other groups by dragging, selecting several layers
 8. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-9. Appending maps, several open maps, tile explanations, other entity tilesets
+9. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

@@ -1,16 +1,17 @@
 //! State of the editor, files, shortcuts and the overall layout.
 
-use crate::camera::Camera;
+use crate::documents::Document;
 use crate::render::Renderer;
 use crate::settings::Settings;
 use crate::widgets::*;
 use crate::{assets, canvas, coop};
-use ddmap::{Id, Layer, Map, Quad, TilesKind};
+use ddmap::{Id, Layer, Map, Quad};
 use eframe::egui::*;
 use session::Session;
 use session::brush::{Brush, Numbers};
-use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,12 +35,9 @@ pub enum Panel {
 }
 
 /// Things that would lose unsaved changes.
-#[derive(Clone, PartialEq)]
-pub enum Action {
-    New,
-    Open,
-    OpenPath(PathBuf),
-    Join,
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Close(u64),
     Quit,
 }
 
@@ -49,7 +47,6 @@ type Loaded = Result<(Map, Vec<String>), String>;
 struct Saved {
     path: PathBuf,
     revision: u64,
-    /// Which map this was, as another one may have been opened in the meantime
     document: u64,
     result: Result<(), String>,
 }
@@ -57,21 +54,21 @@ struct Saved {
 pub struct Editor {
     pub ctx: Context,
     pace: crate::pace::Pace,
-    pub session: Session,
-    path: Option<PathBuf>,
-    document: u64,
-    saved_revision: u64,
+    /// The map that is shown
+    pub doc: Document,
+    /// The other open maps in the order of their tabs
+    pub other_docs: Vec<Document>,
+    /// Which tab `doc` has
+    pub tab: usize,
+    /// Scrolls to the selected tab.
+    pub reveal_tab: bool,
     saves: (Sender<Saved>, Receiver<Saved>),
-    saving: usize,
     loading: Option<(PathBuf, Receiver<Loaded>)>,
-    autosaved: (Instant, u64),
+    /// Maps to open after that one
+    load_next: VecDeque<PathBuf>,
+    autosaved: Instant,
 
     pub renderer: Arc<Mutex<Renderer>>,
-    pub camera: Camera,
-    pub selected: Option<Id>,
-    /// Hidden groups and layers, only on this computer
-    pub hidden: HashSet<Id>,
-    pub collapsed: HashSet<Id>,
 
     pub brush: Option<Brush>,
     /// Quads to be placed, relative to the mouse
@@ -84,25 +81,21 @@ pub struct Editor {
 
     pub mode: Mode,
     pub panel: Panel,
-    pub selected_image: Option<Id>,
     pub toolbox_width: f32,
-    pub show_detail: bool,
     pub show_grid: bool,
     pub show_info: bool,
     pub show_interface: bool,
     pub settings: Settings,
-    pub animate: bool,
-    pub millis: f64,
-    pub animation_speed: f64,
     /// Tiles between two lines of the grid
     pub grid_factor: i32,
     /// How far the brush is rotated at once
     pub quarter_turns: usize,
-    pub proof: crate::proof::State,
 
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
     confirm: Option<Action>,
+    /// The tab key was pressed, with these modifiers.
+    tab_key: Option<Modifiers>,
     may_quit: bool,
     pub message: Option<(String, Instant)>,
     pub log: Vec<String>,
@@ -129,7 +122,10 @@ fn load_texture(ctx: &Context, name: &str) -> TextureHandle {
 fn write_map(map: &Map, path: &Path) -> Result<(), String> {
     let bytes = map.write().map_err(|e| e.to_string())?;
     let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.tmp", std::process::id()));
+    // The same file can be saved twice at once.
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".{}-{number}.tmp", std::process::id()));
     let temporary = path.with_file_name(name);
     let result = std::fs::write(&temporary, bytes).and_then(|_| std::fs::rename(&temporary, path));
     result.map_err(|e| {
@@ -143,7 +139,10 @@ fn write_autosave(map: &Map, folder: &Path, name: &str) -> Result<(), String> {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    write_map(map, &folder.join(format!("{name}_{}.map", time.as_secs())))?;
+    // Several open maps can have the same name.
+    let paths = (time.as_secs()..).map(|time| folder.join(format!("{name}_{time}.map")));
+    let path = paths.into_iter().find(|p| !p.exists()).unwrap();
+    write_map(map, &path)?;
     // Only files that match our own naming scheme are ever removed.
     let mut old: Vec<PathBuf> = std::fs::read_dir(folder)
         .map_err(|e| e.to_string())?
@@ -164,29 +163,24 @@ fn write_autosave(map: &Map, folder: &Path, name: &str) -> Result<(), String> {
 }
 
 impl Editor {
-    pub fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext, paths: Vec<PathBuf>) -> Self {
         setup(&cc.egui_ctx);
         let state = cc
             .wgpu_render_state
             .as_ref()
             .expect("the wgpu renderer is always used");
-        let session = Session::new(Map::default_map());
-        let mut editor = Self {
+        let editor = Self {
             ctx: cc.egui_ctx.clone(),
             pace: crate::pace::Pace::start(cc.egui_ctx.clone()),
-            path: None,
-            document: 0,
-            saved_revision: session.revision(),
-            session,
+            doc: Document::blank(),
+            other_docs: vec![],
+            tab: 0,
+            reveal_tab: false,
             saves: channel(),
-            saving: 0,
             loading: None,
-            autosaved: (Instant::now(), 0),
+            load_next: paths.into(),
+            autosaved: Instant::now(),
             renderer: Arc::new(Mutex::new(Renderer::new(state))),
-            camera: Camera::default(),
-            selected: None,
-            hidden: HashSet::new(),
-            collapsed: HashSet::new(),
             brush: None,
             quad_brush: vec![],
             brush_slots: Default::default(),
@@ -196,22 +190,17 @@ impl Editor {
             picker_pinned: false,
             mode: Mode::Layers,
             panel: Panel::None,
-            selected_image: None,
             toolbox_width: 100.0,
-            show_detail: true,
             show_grid: false,
             show_info: false,
             show_interface: true,
             settings: Settings::load(assets::data_folder().as_deref()),
-            animate: false,
-            millis: 0.0,
-            animation_speed: 1.0,
             grid_factor: 1,
-            proof: Default::default(),
             quarter_turns: 1,
             coop: None,
             coop_form: Default::default(),
             confirm: None,
+            tab_key: None,
             may_quit: false,
             message: None,
             log: vec![],
@@ -220,10 +209,6 @@ impl Editor {
             script: crate::script::Script::from_env(),
         };
         set_dark_mode(&editor.ctx, editor.settings.dark_mode);
-        editor.select_game_layer();
-        if let Some(path) = path {
-            editor.load(&path);
-        }
         editor
     }
 
@@ -241,41 +226,22 @@ impl Editor {
         self.message = Some((text, Instant::now()));
     }
 
-    fn select_game_layer(&mut self) {
-        self.selected = self
-            .session
-            .map()
-            .physics_layer(TilesKind::Game)
-            .map(|l| l.id);
-    }
-
-    pub fn is_modified(&self) -> bool {
-        self.session.revision() != self.saved_revision
-    }
-
-    pub fn open_session(&mut self, session: Session, path: Option<PathBuf>) {
-        self.saved_revision = session.revision();
-        self.autosaved.1 = session.revision();
-        self.session = session;
-        self.path = path;
-        self.document += 1;
-        self.camera = Camera::default();
-        self.proof = Default::default();
-        self.hidden.clear();
-        self.collapsed.clear();
-        self.brush = None;
-        self.quad_brush.clear();
-        self.canvas = Default::default();
-        self.selected_image = None;
-        self.renderer.lock().unwrap().clear();
-        self.select_game_layer();
-    }
-
     /// Reads a map in the background, as big ones take a moment.
-    fn load(&mut self, path: &Path) {
+    fn load(&mut self, path: PathBuf) {
+        // Two tabs with the same file would overwrite each other's changes.
+        let file = path.canonicalize().ok();
+        let same = |d: &&Document| {
+            let other = d.path.as_ref().and_then(|p| p.canonicalize().ok());
+            other.is_some() && other == file
+        };
+        let open = self.documents().find(same).map(|d| d.id);
+        if let Some(id) = open {
+            self.select_document(id);
+            return self.notify(format!("'{}' is already open", path.display()));
+        }
         let (sender, receiver) = channel();
-        self.loading = Some((path.into(), receiver));
-        let (path, ctx) = (path.to_owned(), self.ctx.clone());
+        self.loading = Some((path.clone(), receiver));
+        let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let result = std::fs::read(path)
                 .map_err(|e| e.to_string())
@@ -291,6 +257,9 @@ impl Editor {
 
     fn update_loading(&mut self) {
         let Some((path, receiver)) = &self.loading else {
+            if let Some(path) = self.load_next.pop_front() {
+                self.load(path);
+            }
             return;
         };
         let result = match receiver.try_recv() {
@@ -302,8 +271,7 @@ impl Editor {
         self.loading = None;
         match result {
             Ok((map, warnings)) => {
-                self.leave_coop();
-                self.open_session(Session::new(map), Some(path));
+                self.open(Document::new(Session::new(map), Some(path)));
                 if !warnings.is_empty() {
                     let text = format!(
                         "Opened with {} warnings, see the log. {}",
@@ -322,20 +290,9 @@ impl Editor {
         self.loading.is_some()
     }
 
-    fn file_name(&self) -> String {
-        let name = self.path.as_ref().and_then(|p| p.file_stem());
-        name.map_or("unnamed".into(), |n| n.to_string_lossy().into_owned())
-    }
-
-    pub fn tab_name(&self) -> String {
-        match &self.path {
-            Some(_) => self.file_name(),
-            None => "Unnamed".into(),
-        }
-    }
-
     fn file_dialog(&self) -> rfd::FileDialog {
         let current = self
+            .doc
             .path
             .as_ref()
             .and_then(|p| p.parent())
@@ -352,22 +309,23 @@ impl Editor {
         }
     }
 
-    pub fn save(&mut self, choose_path: bool) {
-        let path = match (&self.path, choose_path) {
+    /// Saves the map that is shown. Returns whether this was started.
+    pub fn save(&mut self, choose_path: bool) -> bool {
+        let path = match (&self.doc.path, choose_path) {
             (Some(path), false) => path.clone(),
             _ => {
-                let name = format!("{}.map", self.file_name());
+                let name = format!("{}.map", self.doc.file_name());
                 match self.file_dialog().set_file_name(name).save_file() {
                     Some(path) => path,
-                    None => return,
+                    None => return false,
                 }
             }
         };
         // Compressing takes a while, so it happens in the background on a copy.
-        let map = self.session.map().clone();
-        let (revision, document) = (self.session.revision(), self.document);
+        let map = self.doc.session.map().clone();
+        let (revision, document) = (self.doc.session.revision(), self.doc.id);
         let (sender, ctx) = (self.saves.0.clone(), self.ctx.clone());
-        self.saving += 1;
+        self.doc.saving += 1;
         std::thread::spawn(move || {
             let result = write_map(&map, &path);
             let _ = sender.send(Saved {
@@ -378,117 +336,180 @@ impl Editor {
             });
             ctx.request_repaint();
         });
+        true
     }
 
     fn update_saves(&mut self) {
         while let Ok(saved) = self.saves.1.try_recv() {
-            self.saving -= 1;
             let path = saved.path.display();
-            match saved.result {
-                Ok(()) => {
-                    self.notify(format!("Saved '{path}'"));
-                    if saved.document == self.document {
-                        self.saved_revision = saved.revision;
-                        self.path = Some(saved.path);
-                    }
+            let text = match &saved.result {
+                Ok(()) => format!("Saved '{path}'"),
+                Err(e) => format!("Could not save '{path}': {e}"),
+            };
+            self.notify(text);
+            let Some(document) = self.document_mut(saved.document) else {
+                continue;
+            };
+            document.saving -= 1;
+            let close = std::mem::take(&mut document.close_after_save);
+            if saved.result.is_ok() {
+                document.saved_revision = saved.revision;
+                document.path = Some(saved.path);
+                if close && !document.is_modified() {
+                    self.close_document(saved.document);
                 }
-                Err(e) => self.notify(format!("Could not save '{path}': {e}")),
             }
         }
-        let revision = self.session.revision();
-        if self.autosaved.0.elapsed() > AUTOSAVE_INTERVAL && self.canvas.is_idle() {
-            if self.is_modified() && revision != self.autosaved.1 {
-                let (map, name) = (self.session.map().clone(), self.file_name());
-                std::thread::spawn(move || {
-                    let folder = assets::data_folder().ok_or("no data folder".to_owned());
-                    let saved = folder.and_then(|f| write_autosave(&map, &f.join("auto"), &name));
-                    if let Err(e) = saved {
-                        eprintln!("Autosave failed: {e}");
-                    }
-                });
-            }
-            self.autosaved = (Instant::now(), revision);
+        if self.autosaved.elapsed() > AUTOSAVE_INTERVAL && self.canvas.is_idle() {
+            self.autosaved = Instant::now();
+            self.autosave();
         }
     }
 
-    /// Runs an action, after asking if it would lose changes.
-    pub fn unless_unsaved(&mut self, action: Action) {
-        if self.is_modified() || self.coop.is_some() {
-            self.confirm = Some(action);
+    fn autosave(&mut self) {
+        let mut maps = vec![];
+        for document in std::iter::once(&mut self.doc).chain(&mut self.other_docs) {
+            let revision = document.session.revision();
+            if document.is_modified() && revision != document.autosaved_revision {
+                maps.push((document.session.map().clone(), document.file_name()));
+            }
+            document.autosaved_revision = revision;
+        }
+        if maps.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for (map, name) in maps {
+                let folder = assets::data_folder().ok_or("no data folder".to_owned());
+                let saved = folder.and_then(|f| write_autosave(&map, &f.join("auto"), &name));
+                if let Err(e) = saved {
+                    eprintln!("Autosave failed: {e}");
+                }
+            }
+        });
+    }
+
+    pub fn new_map(&mut self) {
+        self.open(Document::blank());
+    }
+
+    pub fn choose_maps(&mut self) {
+        if let Some(paths) = self.file_dialog().pick_files() {
+            self.load_next.extend(paths);
+        }
+    }
+
+    /// Closes a map, after asking if that would lose changes.
+    pub fn close_map(&mut self, id: u64) {
+        let Some(document) = self.documents().find(|d| d.id == id) else {
+            return;
+        };
+        if document.saving > 0 {
+            self.notify("This map is still being saved.".into());
+        } else if document.is_modified() || self.is_shared(id) {
+            self.select_document(id);
+            self.confirm = Some(Action::Close(id));
         } else {
-            self.run(action);
+            self.close_document(id);
         }
     }
 
-    fn run(&mut self, action: Action) {
-        match action {
-            Action::New => {
-                self.leave_coop();
-                self.open_session(Session::new(Map::default_map()), None);
-            }
-            Action::Open => {
-                if let Some(path) = self.file_dialog().pick_file() {
-                    self.load(&path);
-                }
-            }
-            Action::OpenPath(path) => self.load(&path),
-            Action::Join => self.join(),
-            Action::Quit => {
-                self.may_quit = true;
-                self.ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
+    pub fn quit(&mut self) {
+        let unsaved = |d: &Document| d.is_modified() || d.saving > 0;
+        if self.documents().any(unsaved) || self.coop.is_some() {
+            self.confirm = Some(Action::Quit);
+        } else {
+            self.quit_now();
         }
+    }
+
+    fn quit_now(&mut self) {
+        self.may_quit = true;
+        self.ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     fn confirm_window(&mut self) {
-        let Some(action) = self.confirm.clone() else {
+        let Some(action) = self.confirm else {
             return;
         };
-        let (mut proceed, mut cancel) = (false, false);
+        let names = self.tab_names();
+        let affected = |d: &Document| action == Action::Quit || action == Action::Close(d.id);
+        let unsaved: Vec<_> = self
+            .documents()
+            .zip(&names)
+            .filter(|(d, _)| affected(d) && d.is_modified())
+            .map(|(_, name)| format!("'{name}'"))
+            .collect();
+        let saving = self.is_saving();
+        let ends_coop = match action {
+            Action::Close(id) => self.is_shared(id),
+            Action::Quit => self.coop.is_some(),
+        };
+        let (mut save, mut proceed, mut cancel) = (false, false, false);
         Modal::new("confirm".into()).show(&self.ctx.clone(), |ui| {
-            if self.is_modified() {
-                ui.label("The map has unsaved changes, which will be lost.");
+            match &unsaved[..] {
+                [] => {}
+                [name] => drop(ui.label(format!("{name} has unsaved changes."))),
+                names => drop(ui.label(format!(
+                    "These maps have unsaved changes: {}.",
+                    names.join(", ")
+                ))),
             }
-            if self.coop.is_some() {
+            if saving {
+                ui.label("A map is still being saved.");
+            }
+            if ends_coop {
                 ui.label("This also ends the coop session on your side.");
             }
+            let discard = match (action, unsaved.is_empty()) {
+                (Action::Close(_), false) => "Discard changes",
+                (Action::Close(_), true) => "Close",
+                (Action::Quit, false) => "Exit without saving",
+                (Action::Quit, true) => "Exit",
+            };
             ui.horizontal(|ui| {
-                proceed = ui.button("Continue without saving").clicked();
+                if action != Action::Quit && !unsaved.is_empty() {
+                    save = ui.button("Save changes").clicked();
+                }
+                proceed = ui.button(discard).clicked();
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
-        if proceed || cancel {
-            self.confirm = None;
+        if !(save || proceed || cancel) {
+            return;
         }
-        if proceed {
-            self.run(action);
+        self.confirm = None;
+        match action {
+            // Asking has selected the tab of this map.
+            Action::Close(_) if save => self.doc.close_after_save = self.save(false),
+            Action::Close(id) if proceed => self.close_document(id),
+            Action::Quit if proceed => self.quit_now(),
+            _ => {}
         }
     }
 
     pub fn undo(&mut self) {
         if self.canvas.is_idle() {
-            self.session.undo();
+            self.doc.session.undo();
         }
     }
 
     pub fn redo(&mut self) {
         if self.canvas.is_idle() {
-            self.session.redo();
+            self.doc.session.redo();
         }
     }
 
     pub fn selected_layer(&self) -> Option<&Layer> {
-        self.session.map().layer(self.selected?)
+        self.doc.session.map().layer(self.doc.selected?)
     }
 
     fn shortcuts(&mut self) {
         let typing = self.ctx.wants_keyboard_input() || self.confirm.is_some() || self.is_loading();
-        let dropped = self
-            .ctx
-            .input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
-        if let Some(path) = dropped {
-            self.unless_unsaved(Action::OpenPath(path));
-        }
+        let dropped = self.ctx.input(|i| i.raw.dropped_files.clone());
+        self.load_next
+            .extend(dropped.into_iter().filter_map(|f| f.path));
+        let tab_key = self.tab_key.take();
         if typing {
             return;
         }
@@ -509,9 +530,12 @@ impl Editor {
             pressed(ctrl, Key::G),
             pressed(ctrl, Key::I),
             pressed(ctrl, Key::D),
-            pressed(none, Key::Tab),
+            tab_key == Some(none),
             pressed(none, Key::Home),
             pressed(shift, Key::G),
+            pressed(ctrl, Key::F4),
+            tab_key.is_some_and(|m| m.matches_exact(ctrl)),
+            tab_key.is_some_and(|m| m.matches_exact(ctrl | shift)),
         ];
         let step = |down, up| pressed(none, down) as i32 - pressed(none, up) as i32;
         let (layer_step, mode_step) = (
@@ -536,29 +560,35 @@ impl Editor {
 
         for (key, _) in keys.iter().enumerate().filter(|(_, pressed)| **pressed) {
             match key {
-                0 => self.unless_unsaved(Action::New),
-                1 => self.unless_unsaved(Action::Open),
-                2 => self.save(false),
-                3 => self.save(true),
+                0 => self.new_map(),
+                1 => self.choose_maps(),
+                2 => drop(self.save(false)),
+                3 => drop(self.save(true)),
                 4 => self.undo(),
                 5 => self.redo(),
-                6 => self.show_detail ^= true,
-                7 => self.animate ^= true,
+                6 => self.doc.show_detail ^= true,
+                7 => self.doc.animate ^= true,
                 8 => self.show_grid ^= true,
                 9 => self.show_info ^= true,
                 10 => self.destructive ^= true,
                 11 => self.show_interface ^= true,
-                12 => self.camera.refocus(self.proof.focus()),
-                _ => self.toggle_physics_layers(),
+                12 => self.doc.camera.refocus(self.doc.proof.focus()),
+                13 => self.toggle_physics_layers(),
+                14 => self.close_map(self.doc.id),
+                _ => {
+                    let count = self.other_docs.len() + 1;
+                    let step = if key == 15 { 1 } else { count - 1 };
+                    self.select_tab((self.tab + step) % count);
+                }
             }
         }
         if layer_step != 0 {
-            let layers: Vec<Id> = self.session.map().layers().map(|l| l.id).collect();
+            let layers: Vec<Id> = self.doc.session.map().layers().map(|l| l.id).collect();
             let current = layers
                 .iter()
-                .position(|l| Some(*l) == self.selected)
+                .position(|l| Some(*l) == self.doc.selected)
                 .unwrap_or(0) as i32;
-            self.selected = layers
+            self.doc.selected = layers
                 .get((current + layer_step).clamp(0, layers.len() as i32 - 1) as usize)
                 .copied();
         }
@@ -597,15 +627,16 @@ impl Editor {
 
     fn toggle_physics_layers(&mut self) {
         let physics = self
+            .doc
             .session
             .map()
             .layers()
             .filter(|l| l.tiles().is_some_and(|t| t.kind.is_physics()));
         let ids: Vec<Id> = physics.map(|l| l.id).collect();
-        if ids.iter().any(|id| self.hidden.contains(id)) {
-            self.hidden.retain(|id| !ids.contains(id));
+        if ids.iter().any(|id| self.doc.hidden.contains(id)) {
+            self.doc.hidden.retain(|id| !ids.contains(id));
         } else {
-            self.hidden.extend(ids);
+            self.doc.hidden.extend(ids);
         }
     }
 
@@ -637,8 +668,8 @@ impl Editor {
     }
 
     fn update_title(&self) {
-        let modified = if self.is_modified() { "*" } else { "" };
-        let title = format!("{modified}{} - DDNet Map Editor", self.file_name());
+        let modified = if self.doc.is_modified() { "*" } else { "" };
+        let title = format!("{modified}{} - DDNet Map Editor", self.doc.file_name());
         let id = eframe::egui::Id::new("title");
         if self.ctx.data(|d| d.get_temp::<String>(id)).as_ref() != Some(&title) {
             self.ctx
@@ -648,16 +679,34 @@ impl Editor {
     }
 
     pub fn is_saving(&self) -> bool {
-        self.saving > 0
+        self.documents().any(|d| d.saving > 0)
     }
 }
 
 impl eframe::App for Editor {
-    #[cfg(feature = "script")]
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        #[cfg(feature = "script")]
         if let Some(script) = &mut self.script {
             script.step(ctx, input);
         }
+        // Tab would also select a button for the keyboard, which then gets the next keys.
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        input.events.retain(|event| match event {
+            Event::Key {
+                key: Key::Tab,
+                pressed,
+                modifiers,
+                ..
+            } => {
+                if *pressed {
+                    self.tab_key = Some(*modifiers);
+                }
+                false
+            }
+            _ => true,
+        });
     }
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -667,18 +716,18 @@ impl eframe::App for Editor {
         self.update_loading();
         self.update_coop();
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.may_quit;
-        if closing && (self.is_modified() || self.is_saving() || self.coop.is_some()) {
+        if closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.confirm = Some(Action::Quit);
+            self.quit();
         }
         self.shortcuts();
         // Others may have removed what was selected.
         if self.selected_layer().is_none() {
-            self.select_game_layer();
+            self.doc.select_game_layer();
         }
-        if self.animate {
-            self.millis +=
-                ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.animation_speed;
+        if self.doc.animate {
+            self.doc.millis +=
+                ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.doc.animation_speed;
             ctx.request_repaint();
         }
 
