@@ -587,10 +587,7 @@ impl Editor {
     }
 
     pub fn panel_background(&self, ui: &Ui, rect: Rect) {
-        let uv = Rect::from_min_max(
-            (rect.min / 80.0).to_vec2().to_pos2(),
-            (rect.max / 80.0).to_vec2().to_pos2(),
-        );
+        let uv = Rect::from_min_max(rect.min / 80.0, rect.max / 80.0);
         ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
         ui.painter()
             .image(self.background.id(), rect, uv, Color32::from_gray(66));

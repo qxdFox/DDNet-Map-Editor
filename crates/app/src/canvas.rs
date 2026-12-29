@@ -12,6 +12,8 @@ use eframe::egui_wgpu::Callback;
 use session::brush::{Brush, paint};
 
 const TILE: f32 = 32.0;
+/// Shades of the squares behind the map, the same as in DDNet's `checker.png`
+const CHECKER: [Color32; 2] = [Color32::from_gray(153), Color32::from_gray(186)];
 /// Size of a tile in points below which numbers would not be readable
 const MIN_TEXT_TILE: f32 = 11.0;
 
@@ -132,6 +134,14 @@ impl Editor {
 
         let on_tiles = self.selected_layer().is_some_and(|l| l.tiles().is_some());
         let picking = (space || self.picker_pinned) && on_tiles;
+        let sizes = self.session.map().layers().filter_map(Layer::tiles);
+        let map_size = sizes.fold([0.0f32; 2], |size, t| {
+            [
+                size[0].max(t.width as f32 * TILE),
+                size[1].max(t.height as f32 * TILE),
+            ]
+        });
+        self.camera.set_map_size(map_size, aspect);
         if !picking {
             self.navigate(&response, window, typing);
         }
@@ -194,6 +204,7 @@ impl Editor {
                 },
             ))
         };
+        show(renderer.draw_checker(window.size().into(), CHECKER));
         if picking {
             self.draw_picker(&mut renderer, &picker, &mut show);
         } else {

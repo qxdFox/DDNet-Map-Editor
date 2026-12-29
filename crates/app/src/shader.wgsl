@@ -7,6 +7,8 @@ struct Draw {
     size: vec2f,
     // Tiles only: 1 draws the arrows of speedups instead of the tiles
     arrows: u32,
+    // Checkerboard only: the other squares
+    second_color: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> draw: Draw;
@@ -22,6 +24,30 @@ fn to_clip(world: vec2f) -> vec4f {
 fn tint(texel: vec4f, color: vec4f) -> vec4f {
     // Textures are premultiplied, colors are not.
     return texel * vec4f(color.rgb * color.a, color.a);
+}
+
+// ---- Checkerboard behind the map: fills the window, `size` is the window in points.
+
+const CHECKER_SQUARE = 16.0;
+
+struct CheckerVertex {
+    @builtin(position) position: vec4f,
+    @location(0) point: vec2f,
+}
+
+@vertex
+fn vs_checker(@builtin(vertex_index) i: u32) -> CheckerVertex {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    var out: CheckerVertex;
+    out.point = corner * draw.size;
+    out.position = vec4f(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_checker(in: CheckerVertex) -> @location(0) vec4f {
+    let square = vec2u(floor(in.point / CHECKER_SQUARE));
+    return select(draw.color, draw.second_color, ((square.x + square.y) & 1u) == 1u);
 }
 
 // ---- Tile layers: one rectangle, the fragment shader looks up which tile it is in.

@@ -5,6 +5,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use ddmap::*;
+use eframe::egui::Color32;
 use eframe::egui_wgpu::{CallbackTrait, RenderState, wgpu};
 use rayon::prelude::*;
 use session::Change;
@@ -26,6 +27,7 @@ struct DrawUniform {
     size: [f32; 2],
     arrows: u32,
     padding: [u32; 3],
+    second_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -75,6 +77,7 @@ enum Builtin {
 }
 
 enum Item {
+    Checker,
     Tiles {
         texture: wgpu::BindGroup,
         chunk: wgpu::BindGroup,
@@ -95,6 +98,7 @@ struct DrawCall {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    checker_pipeline: wgpu::RenderPipeline,
     tile_pipeline: wgpu::RenderPipeline,
     quad_pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
@@ -266,6 +270,12 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &attributes,
         };
+        let checker_pipeline = pipeline(
+            "checker",
+            &[&frame_layout],
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[],
+        );
         let tile_pipeline = pipeline(
             "tiles",
             &[&frame_layout, &cells_layout, &tileset_layout],
@@ -313,6 +323,7 @@ impl Renderer {
             blank: upload(16, 16, &[255; 16 * 16 * 4]),
             builtin: builtin.into(),
             queue: state.queue.clone(),
+            checker_pipeline,
             tile_pipeline,
             quad_pipeline,
             frame_layout,
@@ -544,6 +555,20 @@ impl Renderer {
         self.calls.clear();
     }
 
+    /// Queues the squares behind the map. They cover the window, whose size is given in points.
+    pub fn draw_checker(&mut self, window: [f32; 2], colors: [Color32; 2]) -> Range<usize> {
+        let start = self.calls.len();
+        let [color, second_color] = colors.map(|c| c.to_array().map(|v| v as f32 / 255.0));
+        let uniform = DrawUniform {
+            size: window,
+            color,
+            second_color,
+            ..Zeroable::zeroed()
+        };
+        self.push(Item::Checker, uniform, None);
+        start..self.calls.len()
+    }
+
     /// Queues all layers of a map. The physics layers come last, as in DDNet's editor.
     pub fn draw_map(&mut self, scene: &Scene) -> Range<usize> {
         let start = self.calls.len();
@@ -680,7 +705,7 @@ impl Renderer {
                         origin,
                         size,
                         arrows,
-                        padding: [0; 3],
+                        ..Zeroable::zeroed()
                     };
                     draws.push((
                         Item::Tiles {
@@ -936,6 +961,11 @@ impl CallbackTrait for Paint {
             pass.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
             let offset = [index as u32 * UNIFORM_STRIDE as u32];
             match &call.item {
+                Item::Checker => {
+                    pass.set_pipeline(&renderer.checker_pipeline);
+                    pass.set_bind_group(0, frame, &offset);
+                    pass.draw(0..4, 0..1);
+                }
                 Item::Tiles { texture, chunk } => {
                     pass.set_pipeline(&renderer.tile_pipeline);
                     pass.set_bind_group(0, frame, &offset);

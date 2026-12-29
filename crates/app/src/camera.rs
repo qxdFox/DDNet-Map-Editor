@@ -8,9 +8,14 @@ pub struct Camera {
     pub shift: [f32; 2],
     pub zoom: f32,
     target_zoom: f32,
+    max_zoom: f32,
     /// Point of the window to zoom into, from 0 to 1
     anchor: [f32; 2],
 }
+
+/// DDNet's limits. Bigger maps can be zoomed out further, see [`Camera::set_map_size`].
+const MIN_ZOOM: f32 = 0.1;
+const MAX_ZOOM: f32 = 20.0;
 
 impl Default for Camera {
     fn default() -> Self {
@@ -19,6 +24,7 @@ impl Default for Camera {
             shift: [0.0; 2],
             zoom: 2.0,
             target_zoom: 2.0,
+            max_zoom: MAX_ZOOM,
             anchor: [0.5; 2],
         }
     }
@@ -44,8 +50,16 @@ impl Camera {
         [x, y, size[0], size[1]]
     }
 
+    /// Allows zooming out until the map, whose size is given in world units, fills less than half
+    /// of the window. So it can be seen completely, also when it is not in the center.
+    pub fn set_map_size(&mut self, size: [f32; 2], aspect: f32) {
+        let screen = screen_size(aspect);
+        let fitting = (size[0] / screen[0]).max(size[1] / screen[1]);
+        self.max_zoom = MAX_ZOOM.max(fitting * 2.5);
+    }
+
     pub fn zoom_by(&mut self, factor: f32, anchor: [f32; 2]) {
-        self.target_zoom = (self.target_zoom * factor).clamp(0.1, 20.0);
+        self.target_zoom = (self.target_zoom * factor).clamp(MIN_ZOOM, self.max_zoom);
         self.anchor = anchor;
     }
 
@@ -77,6 +91,25 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_of_any_size_can_be_seen_completely() {
+        let (group, aspect) = (GroupProps::default(), 16.0 / 9.0);
+        for size in [
+            [1600.0, 1600.0],
+            [320_000.0, 64_000.0],
+            [32_000.0, 320_000.0],
+        ] {
+            let mut camera = Camera::default();
+            camera.set_map_size(size, aspect);
+            camera.zoom_by(1e9, [0.5; 2]);
+            while camera.animate(0.016, aspect) {}
+            let [x, y, w, h] = camera.view(&group, aspect);
+            // The camera is still at the corner of the map, where it starts.
+            assert!(x <= 0.0 && y <= 0.0 && x + w >= size[0] && y + h >= size[1]);
+            assert!(camera.zoom >= MAX_ZOOM);
+        }
+    }
 
     #[test]
     fn zooming_keeps_the_point_under_the_mouse() {
