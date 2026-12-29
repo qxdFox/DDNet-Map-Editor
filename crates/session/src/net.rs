@@ -397,7 +397,7 @@ impl Accept {
             None
         };
         if let Some(problem) = problem {
-            return stream.write_all(&encode(&ToClient::Rejected(problem.into()))?);
+            return reject(stream, problem);
         }
         stream.set_read_timeout(Some(TIMEOUT))?;
         let _ = self.events.send(Event::Joined {
@@ -417,6 +417,23 @@ impl Accept {
         let _ = self.events.send(Event::Left { client });
         Ok(())
     }
+}
+
+/// Tells somebody why they cannot join.
+fn reject(mut stream: TcpStream, problem: &str) -> io::Result<()> {
+    stream.write_all(&encode(&ToClient::Rejected(problem.into()))?)?;
+    stream.shutdown(Shutdown::Write)?;
+    // Closing the connection while something is unread would discard the message on its way, so
+    // this waits a moment for the other side to close it.
+    let end = Instant::now() + Duration::from_secs(3);
+    let mut unread = [0; 1024];
+    while Instant::now() < end {
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        if stream.read(&mut unread)? == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 struct Member {
