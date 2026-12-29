@@ -289,6 +289,8 @@ impl Editor {
     pub fn send_coop(&mut self, cursor: Option<Cursor>) {
         let shown = self.shown_coop().is_some();
         let ops = self.shared_session().map(Session::take_outbox);
+        let brush = self.selected_brush().filter(|_| shown);
+        let held = brush.map(|b| Held::new(&b.tiles));
         let Some(coop) = &mut self.coop else { return };
         for (seq, op) in ops.unwrap_or_default() {
             coop.client.send(ToServer::Op { seq, op });
@@ -307,8 +309,6 @@ impl Editor {
                 ..c
             }),
         };
-        let brush = self.brush.as_ref().filter(|_| shown);
-        let held = brush.map(|b| Held::new(&b.tiles));
         if held != coop.last_held {
             coop.last_held.clone_from(&held);
             coop.client.send(ToServer::Held(held));

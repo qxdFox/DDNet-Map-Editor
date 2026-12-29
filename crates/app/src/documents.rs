@@ -26,6 +26,8 @@ pub struct Document {
 
     pub camera: Camera,
     pub selected: Option<Id>,
+    /// All selected layers, if several are and the first one is `selected`. They are in one group.
+    selection: Vec<Id>,
     pub selected_image: Option<Id>,
     pub selected_sound: Option<Id>,
     /// Hidden groups and layers, only on this computer
@@ -58,6 +60,7 @@ impl Document {
             blank: false,
             camera: Camera::default(),
             selected: None,
+            selection: vec![],
             selected_image: None,
             selected_sound: None,
             hidden: HashSet::new(),
@@ -86,6 +89,64 @@ impl Document {
     pub fn select_game_layer(&mut self) {
         let game = self.session.map().physics_layer(TilesKind::Game);
         self.selected = game.map(|l| l.id);
+    }
+
+    /// The selected layers in the order of their selection
+    fn selection(&self) -> Vec<Id> {
+        match self.selection.first() == self.selected.as_ref() {
+            true => self.selection.clone(),
+            false => self.selected.into_iter().collect(),
+        }
+    }
+
+    /// The selected layers in the order of the group
+    pub fn selected_layers(&self) -> Vec<Id> {
+        let map = self.session.map();
+        let Some((group, _)) = self.selected.and_then(|id| map.locate(id)) else {
+            return vec![];
+        };
+        let selection = self.selection();
+        let ids = map.groups[group].layers.iter().map(|l| l.id);
+        ids.filter(|id| selection.contains(id)).collect()
+    }
+
+    pub fn select_layers(&mut self, layers: Vec<Id>) {
+        self.selected = layers.first().copied().or(self.selected);
+        self.selection = layers;
+    }
+
+    /// Adds a layer of the same group to the selection, or removes it.
+    pub fn toggle_layer(&mut self, id: Id) {
+        let map = self.session.map();
+        let group = |id| map.locate(id).map(|l| l.0);
+        if self.selected.and_then(group) != group(id) {
+            return;
+        }
+        let mut selection = self.selection();
+        match selection.iter().position(|s| *s == id) {
+            Some(_) if selection.len() == 1 => {}
+            Some(index) => drop(selection.remove(index)),
+            None => selection.push(id),
+        }
+        self.select_layers(selection);
+    }
+
+    /// Adds the layer next to the one that was selected last.
+    pub fn extend_selection(&mut self, step: i32) {
+        let mut selection = self.selection();
+        let map = self.session.map();
+        let last = selection.last().and_then(|id| map.locate(*id));
+        let next = last.and_then(|(group, index)| {
+            let index = index.checked_add_signed(step as isize)?;
+            Some(map.groups[group].layers.get(index)?.id)
+        });
+        if let Some(next) = next {
+            selection.retain(|id| *id != next || Some(next) == self.selected);
+            if !selection.contains(&next) {
+                selection.push(next);
+            }
+            self.select_layers(selection);
+        }
     }
 
     pub fn is_modified(&self) -> bool {

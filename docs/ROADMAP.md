@@ -6,9 +6,8 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 
 In the suggested order:
 
-1. Moving layers to other groups by dragging, selecting several layers
-2. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-3. Appending maps, tile explanations, other entity tilesets
+1. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
+2. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

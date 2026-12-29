@@ -72,13 +72,17 @@ pub struct Editor {
 
     pub renderer: Arc<Mutex<Renderer>>,
 
-    pub brush: Option<Brush>,
+    /// What is painted: one for each of the layers it was taken from
+    pub brush: Vec<Brush>,
     /// Quads to be placed, relative to the mouse
     pub quad_brush: Vec<Quad>,
     pub source_brush: Vec<SoundSource>,
     pub player: crate::audio::Player,
     pub sound_symbol: TextureHandle,
-    pub brush_slots: [Option<Brush>; 10],
+    pub brush_slots: [Vec<Brush>; 10],
+    pub layer_drag: Option<crate::layer_list::Drag>,
+    /// How far the button for it moves the tiles of a layer
+    pub shift_by: i32,
     pub numbers: Numbers,
     pub destructive: bool,
     pub canvas: canvas::State,
@@ -189,12 +193,14 @@ impl Editor {
             load_next: paths.into(),
             autosaved: Instant::now(),
             renderer: Arc::new(Mutex::new(Renderer::new(state))),
-            brush: None,
+            brush: vec![],
             quad_brush: vec![],
             source_brush: vec![],
             player: Default::default(),
             sound_symbol: load_texture(&cc.egui_ctx, "audio_source"),
             brush_slots: Default::default(),
+            layer_drag: None,
+            shift_by: 1,
             numbers: Numbers::default(),
             destructive: true,
             canvas: Default::default(),
@@ -562,6 +568,8 @@ impl Editor {
             step(Key::ArrowDown, Key::ArrowUp),
             step(Key::ArrowRight, Key::ArrowLeft),
         );
+        let more_layers =
+            pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
         let brush_keys = [Key::N, Key::M, Key::R, Key::T].map(|k| pressed(none, k));
         let digits = [
             Key::Num1,
@@ -612,9 +620,11 @@ impl Editor {
                 .iter()
                 .position(|l| Some(*l) == self.doc.selected)
                 .unwrap_or(0) as i32;
-            self.doc.selected = layers
-                .get((current + layer_step).clamp(0, layers.len() as i32 - 1) as usize)
-                .copied();
+            let next = (current + layer_step).clamp(0, layers.len() as i32 - 1) as usize;
+            self.doc
+                .select_layers(layers.get(next).copied().into_iter().collect());
+        } else if more_layers != 0 && self.mode == Mode::Layers {
+            self.doc.extend_selection(more_layers);
         }
         if mode_step != 0 {
             let modes = [Mode::Layers, Mode::Images, Mode::Sounds];
@@ -627,11 +637,11 @@ impl Editor {
         {
             self.transform_brush(key);
         }
-        if let (Some(slot), Some(brush)) = (stored, &self.brush) {
-            self.brush_slots[slot] = Some(brush.clone());
+        if let Some(slot) = stored.filter(|_| !self.brush.is_empty()) {
+            self.brush_slots[slot].clone_from(&self.brush);
         }
-        if let Some(brush) = recalled.and_then(|slot| self.brush_slots[slot].clone()) {
-            self.brush = Some(brush);
+        if let Some(slot) = recalled.filter(|slot| !self.brush_slots[*slot].is_empty()) {
+            self.brush.clone_from(&self.brush_slots[slot]);
         }
     }
 
@@ -643,12 +653,13 @@ impl Editor {
         if self.sources().is_some() {
             return;
         }
-        let Some(brush) = &mut self.brush else { return };
-        match how {
-            0 => brush.flip_x(),
-            1 => brush.flip_y(),
-            2 => (0..self.quarter_turns).for_each(|_| brush.rotate_ccw()),
-            _ => (0..self.quarter_turns).for_each(|_| brush.rotate_cw()),
+        for brush in &mut self.brush {
+            match how {
+                0 => brush.flip_x(),
+                1 => brush.flip_y(),
+                2 => (0..self.quarter_turns).for_each(|_| brush.rotate_ccw()),
+                _ => (0..self.quarter_turns).for_each(|_| brush.rotate_cw()),
+            }
         }
     }
 

@@ -5,6 +5,7 @@
 
 pub mod automap;
 pub mod brush;
+pub mod layers;
 pub mod net;
 mod op;
 mod session;

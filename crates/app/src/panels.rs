@@ -3,7 +3,6 @@
 use crate::app::{Editor, Mode, Panel};
 use crate::assets;
 use crate::automap::Action as Automap;
-use crate::coop::peer_color;
 use crate::images::fits_tiles;
 use crate::proof::Mode as Proof;
 use crate::quads::choose_envelope;
@@ -17,8 +16,6 @@ use eframe::egui::{
 use session::Op;
 use session::brush::add_physics_layer;
 use std::time::Duration;
-
-const ROW: f32 = 12.0;
 
 /// A popup that stays open while its values are being edited.
 pub fn popup(response: &Response, context: bool, width: f32, content: impl FnOnce(&mut Ui)) {
@@ -453,7 +450,7 @@ impl Editor {
         let has_brush = match self.quads() {
             _ if self.sources().is_some() => false,
             Some(_) => !self.quad_brush.is_empty(),
-            None => self.brush.is_some(),
+            None => !self.brush.is_empty(),
         };
         let look = Look::enabled(has_brush);
         let tooltip = "[N] Flip the brush horizontally.";
@@ -574,9 +571,7 @@ impl Editor {
         });
         if n != self.numbers {
             self.numbers = n;
-            if let Some(brush) = &mut self.brush {
-                brush.apply_numbers(&n);
-            }
+            self.brush.iter_mut().for_each(|b| b.apply_numbers(&n));
         }
     }
 
@@ -631,7 +626,7 @@ impl Editor {
     }
 
     /// The eye in front of a group or layer. `siblings` are what a right click hides.
-    fn show_eye(&mut self, ui: &Ui, rect: Rect, id: Id, siblings: &[Id], look: Look) {
+    pub fn show_eye(&mut self, ui: &Ui, rect: Rect, id: Id, siblings: &[Id], look: Look) {
         let icon = if self.doc.hidden.contains(&id) {
             icon::EYE_SLASH
         } else {
@@ -661,141 +656,7 @@ impl Editor {
         }
     }
 
-    fn show_layers(&mut self, ui: &mut Ui) {
-        // Everything the list needs, so that the map can be edited while showing it.
-        struct Row {
-            id: Id,
-            label: String,
-            physics: bool,
-        }
-        let map = self.doc.session.map();
-        let groups: Vec<(Id, String, Vec<Row>)> = map
-            .groups
-            .iter()
-            .enumerate()
-            .map(|(i, group)| {
-                let rows = group.layers.iter().map(|layer| Row {
-                    id: layer.id,
-                    label: self.layer_label(layer),
-                    physics: layer.tiles().is_some_and(|t| t.kind.is_physics()),
-                });
-                (
-                    group.id,
-                    format!("#{i} {}", group.props.name).trim_end().to_owned(),
-                    rows.collect(),
-                )
-            })
-            .collect();
-        let group_ids: Vec<Id> = groups.iter().map(|g| g.0).collect();
-        let peers: Vec<(Id, Color32, String)> = self
-            .other_peers()
-            .filter_map(|(id, p)| Some((p.cursor?.layer?, peer_color(id), p.name.clone())))
-            .collect();
-        // Marks the layers others are working on.
-        let mark = |ui: &Ui, rect: Rect, response: &Response, layers: &[Id]| {
-            let here = || peers.iter().filter(|p| layers.contains(&p.0));
-            for (i, (_, color, _)) in here().enumerate() {
-                let at = rect.right_center() - vec2(5.0 + 6.0 * i as f32, 0.0);
-                let scale = ui.ctx().pixels_per_point();
-                let stroke = (line_width(scale), Color32::BLACK);
-                ui.painter().circle(snap(scale, at), 2.5, *color, stroke);
-            }
-            if response.hovered() && here().next().is_some() {
-                let names: Vec<&str> = here().map(|p| p.2.as_str()).collect();
-                set_tooltip(ui.ctx(), &format!("Working here: {}", names.join(", ")));
-            }
-        };
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let width = ui.available_width();
-        let row = |ui: &mut Ui| ui.allocate_space(vec2(width, ROW)).1;
-
-        for (id, label, layers) in groups {
-            let mut rect = row(ui);
-            let collapsed = self.doc.collapsed.contains(&id);
-            self.show_eye(
-                ui,
-                rect.cut_left(15.0),
-                id,
-                &group_ids,
-                Look::selected(collapsed),
-            );
-            let active = layers.iter().any(|l| Some(l.id) == self.doc.selected);
-            let tooltip = "Click to select, double click to collapse, right click for options.";
-            let button = Button::new(&label, Look::selected(active), tooltip)
-                .margin(5.0)
-                .corners(Corners::Right);
-            let response = button.show(ui, rect, ("group", id));
-            if collapsed {
-                let ids: Vec<Id> = layers.iter().map(|l| l.id).collect();
-                mark(ui, rect, &response, &ids);
-            }
-            if response.double_clicked() && !self.doc.collapsed.remove(&id) {
-                self.doc.collapsed.insert(id);
-            } else if response.clicked() && !active {
-                self.doc.selected = layers.first().map(|l| l.id).or(self.doc.selected);
-            }
-            popup(&response, true, 145.0, |ui| self.edit_group(ui, id));
-            if !collapsed {
-                let layer_ids: Vec<Id> = layers.iter().map(|l| l.id).collect();
-                for layer in layers {
-                    let mut rect = row(ui);
-                    rect.cut_left(12.0);
-                    self.show_eye(ui, rect.cut_left(15.0), layer.id, &layer_ids, Look::Normal);
-                    let look = match (Some(layer.id) == self.doc.selected, layer.physics) {
-                        (true, true) => Look::DimSelected,
-                        (true, false) => Look::Selected,
-                        (false, true) => Look::Dim,
-                        (false, false) => Look::Normal,
-                    };
-                    let tooltip = "Select layer. Right click for options.";
-                    let button = Button::new(&layer.label, look, tooltip)
-                        .margin(5.0)
-                        .corners(Corners::Right);
-                    let response = button.show(ui, rect, ("layer", layer.id));
-                    mark(ui, rect, &response, &[layer.id]);
-                    if response.clicked() || response.secondary_clicked() {
-                        self.doc.selected = Some(layer.id);
-                    }
-                    popup(&response, true, 150.0, |ui| self.edit_layer(ui, layer.id));
-                }
-            }
-            ui.add_space(5.0);
-        }
-        let rect = row(ui);
-        if Button::new("Add group", Look::Normal, "Add a new group.")
-            .show(ui, rect, "add group")
-            .clicked()
-        {
-            let group = Group {
-                id: self.doc.session.new_id(),
-                props: GroupProps::default(),
-                layers: vec![],
-            };
-            let index = self.doc.session.map().groups.len() as u32;
-            self.doc.session.edit(
-                "Add group",
-                Op::InsertGroup {
-                    index,
-                    group: Box::new(group),
-                },
-            );
-        }
-        ui.add_space(4.0);
-        let rect = row(ui);
-        let all = group_ids.iter().all(|id| self.doc.collapsed.contains(id));
-        let text = if all { "Expand all" } else { "Collapse all" };
-        if Button::new(text, Look::Normal, "Expand or collapse all groups.")
-            .show(ui, rect, "collapse all")
-            .clicked()
-        {
-            self.doc.collapsed.clear();
-            if !all {
-                self.doc.collapsed.extend(group_ids);
-            }
-        }
-    }
-
-    fn edit_group(&mut self, ui: &mut Ui, id: Id) {
+    pub fn edit_group(&mut self, ui: &mut Ui, id: Id) {
         let map = self.doc.session.map();
         let Some(index) = map.groups.iter().position(|g| g.id == id) else {
             return;
@@ -913,7 +774,114 @@ impl Editor {
         });
     }
 
-    fn edit_layer(&mut self, ui: &mut Ui, id: Id) {
+    /// What can be done with several layers at once
+    fn edit_layers(&mut self, ui: &mut Ui, layers: &[Id]) {
+        ui.colored_label(Color32::from_rgb(255, 80, 80), "Editing multiple layers");
+        let map = self.doc.session.map();
+        let all: Vec<&Layer> = layers.iter().filter_map(|id| map.layer(*id)).collect();
+        let tiles: Vec<&Tiles> = all.iter().filter_map(|l| l.tiles()).collect();
+        if tiles.len() == all.len() {
+            let size = tiles.iter().fold([0; 2], |size: [u32; 2], t| {
+                [size[0].max(t.width), size[1].max(t.height)]
+            });
+            let mut designs = all.iter().zip(&tiles).filter(|(_, t)| !t.kind.is_physics());
+            let color = designs.next().map(|(l, _)| l.props.color);
+            // Nothing is changed before the button is clicked.
+            let key = ui.id().with(("several", layers, size, color));
+            let old = (size, color);
+            let mut new = ui.data(|d| d.get_temp(key)).unwrap_or(old);
+            Grid::new("layers").num_columns(2).show(ui, |ui| {
+                for (name, value) in ["Width", "Height"].iter().zip(&mut new.0) {
+                    ui.label(*name);
+                    ui.add(DragValue::new(value).range(2..=MAX_LAYER_DIMENSION));
+                    ui.end_row();
+                }
+                if let Some(color) = &mut new.1 {
+                    pair(ui, "Red/Green", &mut color[..2]);
+                    pair(ui, "Blue/Alpha", &mut color[2..]);
+                    *color = color.map(|c| c.clamp(0, 255));
+                }
+            });
+            let fits = new.0[0] as u64 * new.0[1] as u64 <= MAX_LAYER_TILES;
+            let apply = eframe::egui::Button::new("Apply");
+            if ui.add_enabled(new != old && fits, apply).clicked() {
+                self.change_layers(layers, new.0, new.1.filter(|_| new.1 != old.1));
+            }
+            ui.data_mut(|d| d.insert_temp(key, new));
+            self.shift_buttons(ui, layers);
+        }
+        ui.separator();
+        if ui.button("Delete layers").clicked() {
+            self.doc.session.begin_group("Delete layers");
+            for id in layers {
+                self.doc.session.edit("Delete layers", Op::RemoveLayer(*id));
+            }
+            self.doc.session.end_group();
+            ui.close();
+        }
+    }
+
+    /// Gives tile layers the same size and, except for physics, the same color.
+    fn change_layers(&mut self, layers: &[Id], [width, height]: [u32; 2], color: Option<[i32; 4]>) {
+        const LABEL: &str = "Edit layers";
+        self.doc.session.begin_group(LABEL);
+        for id in layers {
+            let layer = *id;
+            let old = self.doc.session.map().layer(layer);
+            let Some((tiles, props)) = old.and_then(|l| Some((l.tiles()?, l.props.clone()))) else {
+                continue;
+            };
+            let design = !tiles.kind.is_physics();
+            if [tiles.width, tiles.height] != [width, height] {
+                let op = Op::Resize {
+                    layer,
+                    width,
+                    height,
+                };
+                self.doc.session.edit(LABEL, op);
+                self.automap_changed(layer, None);
+            }
+            if let Some(color) = color.filter(|c| design && *c != props.color) {
+                let props = LayerProps { color, ..props };
+                self.doc
+                    .session
+                    .edit(LABEL, Op::SetLayerProps { layer, props });
+            }
+        }
+        self.doc.session.end_group();
+    }
+
+    /// Moves all tiles of layers in one direction.
+    fn shift_buttons(&mut self, ui: &mut Ui, layers: &[Id]) {
+        ui.horizontal(|ui| {
+            ui.label("Shift");
+            for (text, by) in [
+                ("\u{2190}", [-1, 0]),
+                ("\u{2192}", [1, 0]),
+                ("\u{2191}", [0, -1]),
+                ("\u{2193}", [0, 1]),
+            ] {
+                if ui.button(text).clicked() {
+                    let by = by.map(|v| v * self.shift_by);
+                    self.doc.session.begin_group("Shift");
+                    for id in layers {
+                        session::layers::shift(&mut self.doc.session, *id, by);
+                        self.automap_changed(*id, None);
+                    }
+                    self.doc.session.end_group();
+                }
+            }
+            ui.label("by");
+            let range = 1..=MAX_LAYER_DIMENSION as i32;
+            ui.add(DragValue::new(&mut self.shift_by).range(range));
+        });
+    }
+
+    pub fn edit_layer(&mut self, ui: &mut Ui, id: Id) {
+        let selected = self.doc.selected_layers();
+        if selected.len() > 1 && selected.contains(&id) {
+            return self.edit_layers(ui, &selected);
+        }
         let map = self.doc.session.map();
         let Some((g, index)) = map.locate(id) else {
             return;
@@ -1044,8 +1012,15 @@ impl Editor {
                 }
             });
             ui.data_mut(|d| d.insert_temp(key, new));
+            self.shift_buttons(ui, &[id]);
         }
         ui.separator();
+        if !physics && ui.button("Duplicate layer").clicked() {
+            if let Some(copy) = session::layers::duplicate(&mut self.doc.session, id) {
+                self.doc.select_layers(vec![copy]);
+            }
+            ui.close();
+        }
         ui.horizontal(|ui| {
             let mut to = None;
             if ui
@@ -1136,7 +1111,7 @@ impl Editor {
                 }
                 false => "Left mouse button places the sources. Right click clears the brush.",
             }
-        } else if self.brush.is_some() {
+        } else if !self.brush.is_empty() {
             "Left mouse button paints, with Shift it fills an area. Right click clears the brush."
         } else {
             "Drag with the left mouse button to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer."

@@ -122,7 +122,7 @@ impl Buffers {
     /// Removes the brushes, which are uploaded again when they are needed.
     pub fn forget_tools(&mut self) {
         self.tiles
-            .retain(|id, _| *id != BRUSH && id.0 <= PEER_BRUSHES);
+            .retain(|id, _| *id != BRUSH && id.0 <= MORE_BRUSHES);
     }
 }
 
@@ -429,7 +429,7 @@ impl Renderer {
         }
         self.map
             .tiles
-            .retain(|id, _| *id == BRUSH || id.0 > PEER_BRUSHES || map.layer(*id).is_some());
+            .retain(|id, _| *id == BRUSH || id.0 > MORE_BRUSHES || map.layer(*id).is_some());
         self.map
             .quads
             .retain(|id, _| *id == BRUSH || map.layer(*id).is_some());
@@ -874,6 +874,18 @@ impl Renderer {
 
 /// Id under which the brush is uploaded. Ids of maps start at 1.
 pub const BRUSH: Id = Id(0);
+/// The most layers that are painted at once
+pub const MAX_BRUSHES: usize = 128;
+const MORE_BRUSHES: u64 = PEER_BRUSHES - MAX_BRUSHES as u64;
+
+/// Id for one of several brushes
+pub fn brush(index: usize) -> Id {
+    match index {
+        0 => BRUSH,
+        _ => Id(MORE_BRUSHES + index.min(MAX_BRUSHES) as u64),
+    }
+}
+
 /// The brushes of others are uploaded with ids above this one, plus their client number.
 const PEER_BRUSHES: u64 = u64::MAX - u32::MAX as u64 - 1;
 

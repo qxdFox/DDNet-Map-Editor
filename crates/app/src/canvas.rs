@@ -2,7 +2,7 @@
 
 use crate::app::Editor;
 use crate::coop::peer_color;
-use crate::render::{BRUSH, Paint, Renderer, Scene, peer_brush};
+use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, Renderer, Scene, peer_brush};
 use crate::widgets::{is_free, line_width, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
@@ -39,7 +39,7 @@ pub struct State {
     drag: Drag,
     pub sources: crate::sources::State,
     pub quads: crate::quads::State,
-    uploaded_brush: Option<Brush>,
+    uploaded_brush: Vec<Brush>,
     /// The brushes of others, by client number
     uploaded_peers: HashMap<u32, Tiles>,
     /// What the others are told about the mouse
@@ -339,9 +339,12 @@ impl Editor {
         let anchor = ((mouse - window.min) / window.size()).into();
         let wheel = wheel(&ctx);
         if wheel != 0.0 {
-            match &mut self.brush {
-                Some(brush) if modifiers.shift => brush.adjust(wheel.signum() as i16),
-                _ => self.doc.camera.zoom_by(1.1f32.powf(-wheel), anchor),
+            match modifiers.shift && !self.brush.is_empty() {
+                true => {
+                    let by = wheel.signum() as i16;
+                    self.brush.iter_mut().for_each(|b| b.adjust(by));
+                }
+                false => self.doc.camera.zoom_by(1.1f32.powf(-wheel), anchor),
             }
         }
         if typing || modifiers.command {
@@ -402,23 +405,22 @@ impl Editor {
                 p.secondary_pressed(),
             )
         });
-        let Some(layer) = self.doc.selected else {
-            return;
-        };
         if response.hovered() && secondary && !modifiers.command {
-            self.brush = None;
+            self.brush.clear();
         }
         if self.canvas.drag == Drag::None && is_free(response) && pressed {
-            let fits = |b: &Brush| {
-                let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
-                kind.is_some_and(|k| b.fits(k))
+            let painted = self.painted_layers();
+            let fits = |(id, brush): &(Id, Option<&Brush>)| {
+                let tiles = self.doc.session.map().layer(*id).and_then(Layer::tiles);
+                brush.zip(tiles).is_some_and(|(b, t)| b.fits(t.kind))
             };
+            let fits = painted.iter().any(fits);
             self.canvas.drag = if modifiers.shift && !picking {
                 Drag::Fill(mouse)
-            } else if self.brush.as_ref().is_some_and(fits) && !picking {
+            } else if fits && !picking {
                 self.doc.session.begin_group("Brush");
                 let at = tile_at(mouse);
-                self.paint_at(layer, at);
+                self.paint_at(at);
                 Drag::Draw(at)
             } else {
                 Drag::Grab(mouse)
@@ -429,7 +431,7 @@ impl Editor {
             Drag::Draw(last) => {
                 // The mouse can move by several tiles between two frames.
                 let at = tile_at(mouse);
-                line(last, at).for_each(|p| self.paint_at(layer, p));
+                line(last, at).for_each(|p| self.paint_at(p));
                 self.canvas.drag = Drag::Draw(at);
                 if !down {
                     self.doc.session.end_group();
@@ -437,26 +439,25 @@ impl Editor {
             }
             Drag::Grab(start) if !down => {
                 let [x, y, w, h] = tiles_between(start, mouse);
-                let Some(tiles) = self.selected_layer().and_then(Layer::tiles) else {
-                    return;
-                };
                 self.brush = match picking {
-                    true => Brush::pick(tiles.kind, &self.numbers, x, y, w, h),
-                    false => Brush::grab(tiles, x, y, w, h),
+                    true => {
+                        let (kind, _) = self.tile_look();
+                        let picked = Brush::pick(kind, &self.numbers, x, y, w, h);
+                        picked.into_iter().collect()
+                    }
+                    false => {
+                        let map = self.doc.session.map();
+                        let layers = self.painted_layers().into_iter();
+                        let tiles = layers.filter_map(|(id, _)| map.layer(id)?.tiles());
+                        tiles.filter_map(|t| Brush::grab(t, x, y, w, h)).collect()
+                    }
                 };
                 self.picker_pinned = false;
             }
             Drag::Fill(start) if !down => {
                 self.doc.session.begin_group("Fill");
                 let area = tiles_between(start, mouse);
-                paint(
-                    &mut self.doc.session,
-                    layer,
-                    self.brush.as_ref(),
-                    area,
-                    self.destructive,
-                );
-                self.automap_changed(layer, Some(area));
+                self.paint_area(area);
                 self.doc.session.end_group();
             }
             _ => {}
@@ -466,17 +467,48 @@ impl Editor {
         }
     }
 
-    fn paint_at(&mut self, layer: Id, [x, y]: [i32; 2]) {
-        let Some(brush) = &self.brush else { return };
-        let area = [x, y, brush.tiles.width as i32, brush.tiles.height as i32];
-        paint(
-            &mut self.doc.session,
-            layer,
-            Some(brush),
-            area,
-            self.destructive,
-        );
-        self.automap_changed(layer, Some(area));
+    /// The tile layers that are edited together, with the brush for each
+    fn painted_layers(&self) -> Vec<(Id, Option<&Brush>)> {
+        let map = self.doc.session.map();
+        if self.selected_layer().and_then(Layer::tiles).is_none() {
+            return vec![];
+        }
+        let mut layers = self.doc.selected_layers();
+        layers.retain(|id| map.layer(*id).is_some_and(|l| l.tiles().is_some()));
+        layers.truncate(MAX_BRUSHES);
+        let same = self.brush.len() == layers.len();
+        let brush = |i| self.brush.get(if same { i } else { 0 });
+        let layers = layers.into_iter().enumerate();
+        layers.map(|(i, id)| (id, brush(i))).collect()
+    }
+
+    /// The brush for the layer that others see as selected
+    pub fn selected_brush(&self) -> Option<&Brush> {
+        let layers = self.painted_layers().into_iter();
+        let mut selected = layers.filter(|l| Some(l.0) == self.doc.selected);
+        selected.next().map_or(self.brush.first(), |l| l.1)
+    }
+
+    fn paint_at(&mut self, [x, y]: [i32; 2]) {
+        if let Some([w, h]) = self.brush_size() {
+            self.paint_area([x, y, w, h]);
+        }
+    }
+
+    fn brush_size(&self) -> Option<[i32; 2]> {
+        let tiles = &self.brush.first()?.tiles;
+        Some([tiles.width as i32, tiles.height as i32])
+    }
+
+    /// Fills an area of all selected layers.
+    fn paint_area(&mut self, area: [i32; 4]) {
+        let layers = self.painted_layers().into_iter();
+        let layers: Vec<_> = layers.map(|(id, b)| (id, b.cloned())).collect();
+        for (layer, brush) in layers {
+            let session = &mut self.doc.session;
+            paint(session, layer, brush.as_ref(), area, self.destructive);
+            self.automap_changed(layer, Some(area));
+        }
     }
 
     /// Selects the topmost layer that has a tile under the mouse.
@@ -531,7 +563,7 @@ impl Editor {
         let (kind, image) = self.tile_look();
         if let Some(palette) = Brush::pick(kind, &self.numbers, 0, 0, 16, 16) {
             renderer.upload_tiles(BRUSH, &palette.tiles);
-            self.canvas.uploaded_brush = Some(palette);
+            self.canvas.uploaded_brush = vec![palette];
         }
         show(renderer.draw_tiles(BRUSH, kind, image, [1.0; 4], t.view, [0.0; 2], None));
     }
@@ -565,38 +597,35 @@ impl Editor {
             }
             return;
         }
-        let Some(brush) = &self.brush else { return };
-        let (kind, image) = self.tile_look();
-        if !brush.fits(kind) {
-            return;
+        if self.canvas.uploaded_brush != self.brush {
+            for (i, brush) in self.brush.iter().enumerate() {
+                renderer.upload_tiles(render::brush(i), &brush.tiles);
+            }
+            self.canvas.uploaded_brush.clone_from(&self.brush);
         }
-        if self.canvas.uploaded_brush.as_ref() != Some(brush) {
-            renderer.upload_tiles(BRUSH, &brush.tiles);
-            self.canvas.uploaded_brush = Some(brush.clone());
-        }
-        show(renderer.draw_tiles(
-            BRUSH,
-            kind,
-            image,
-            [1.0; 4],
-            t.view,
-            [x as f32, y as f32],
-            None,
-        ));
-        outline(
-            painter,
-            t.tiles([x, y, brush.tiles.width as i32, brush.tiles.height as i32]),
-            Color32::WHITE,
-        );
-        draw_numbers(
-            painter,
-            t,
-            &Tiles {
+        let layers = self.painted_layers();
+        let several = layers.len() == self.brush.len();
+        let mut shown = false;
+        for (i, (id, brush)) in layers.into_iter().enumerate() {
+            let layer = self.doc.session.map().layer(id);
+            let tiles = layer.and_then(Layer::tiles).zip(brush);
+            let Some((tiles, brush)) = tiles.filter(|(t, b)| b.fits(t.kind)) else {
+                continue;
+            };
+            let (kind, image) = (tiles.kind, layer.and_then(|l| l.props.image));
+            let id = render::brush(if several { i } else { 0 });
+            let at = [x as f32, y as f32];
+            show(renderer.draw_tiles(id, kind, image, [1.0; 4], t.view, at, None));
+            let tiles = Tiles {
                 kind,
                 ..brush.tiles.clone()
-            },
-            [x, y],
-        );
+            };
+            draw_numbers(painter, t, &tiles, [x, y]);
+            shown = true;
+        }
+        if let (true, Some([w, h])) = (shown, self.brush_size()) {
+            outline(painter, t.tiles([x, y, w, h]), Color32::WHITE);
+        }
     }
 
     fn draw_overlays(
