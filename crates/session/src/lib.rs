@@ -5,8 +5,10 @@
 
 pub mod automap;
 pub mod brush;
+pub mod game_tiles;
 pub mod layers;
 pub mod net;
+pub mod numbers;
 mod op;
 mod session;
 pub mod settings;

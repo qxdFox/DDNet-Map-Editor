@@ -194,6 +194,19 @@ impl Brush {
         }
     }
 
+    /// Changes only the numbers of teleporters, switches and tune zones.
+    pub fn renumber(&mut self, numbers: &Numbers) {
+        let kind = self.tiles.kind;
+        for cell in self.tiles.cells_mut().iter_mut().filter(|c| c.index != 0) {
+            match kind {
+                TilesKind::Tele | TilesKind::Switch | TilesKind::Tune => {
+                    cell.number = numbers.picked(kind, cell.index).number;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Gives all tiles the current values, after those were edited.
     pub fn apply_numbers(&mut self, numbers: &Numbers) {
         let kind = self.tiles.kind;
@@ -218,15 +231,35 @@ pub fn paint(
     [x, y, w, h]: [i32; 4],
     destructive: bool,
 ) {
+    let tiles = session.map().layer(layer).and_then(Layer::tiles);
+    if !tiles.is_some_and(|t| brush.is_none_or(|b| b.fits(t.kind))) {
+        return;
+    }
+    let destructive = destructive || brush.is_none_or(Brush::is_blank);
+    place(session, layer, [x, y, w, h], destructive, |tx, ty| {
+        let Some(tiles) = brush.map(|b| &b.tiles) else {
+            return Some(Cell::default());
+        };
+        let bx = (tx - x) as u32 % tiles.width;
+        let by = (ty - y) as u32 % tiles.height;
+        Some(tiles.cells[(by * tiles.width + bx) as usize])
+    });
+}
+
+/// Sets the cells of an area, with the rules for tiles that belong together. Those for which `new`
+/// returns nothing stay as they are.
+pub(crate) fn place(
+    session: &mut Session,
+    layer: Id,
+    [x, y, w, h]: [i32; 4],
+    destructive: bool,
+    new: impl Fn(i32, i32) -> Option<Cell>,
+) {
     let map = session.map();
     let Some(tiles) = map.layer(layer).and_then(Layer::tiles) else {
         return;
     };
     let kind = tiles.kind;
-    if brush.is_some_and(|b| !b.fits(kind)) {
-        return;
-    }
-    let destructive = destructive || brush.is_none_or(Brush::is_blank);
     let front = map
         .physics_layer(TilesKind::Front)
         .map(|l| (l.id, l.tiles().unwrap()));
@@ -234,15 +267,11 @@ pub fn paint(
 
     let mut cells = vec![];
     let mut front_cells = vec![];
-    for ty in y.max(0)..(y + h).min(tiles.height as i32) {
-        for tx in x.max(0)..(x + w).min(tiles.width as i32) {
-            let mut new = brush.map_or(Cell::default(), |b| {
-                let (bx, by) = (
-                    (tx - x) as u32 % b.tiles.width,
-                    (ty - y) as u32 % b.tiles.height,
-                );
-                b.tiles.cells[(by * b.tiles.width + bx) as usize]
-            });
+    for ty in y.max(0)..y.saturating_add(h).min(tiles.height as i32) {
+        for tx in x.max(0)..x.saturating_add(w).min(tiles.width as i32) {
+            let Some(mut new) = new(tx, ty) else {
+                continue;
+            };
             if !is_valid(kind, new.index) {
                 new = Cell::default();
             }

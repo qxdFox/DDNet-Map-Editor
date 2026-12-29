@@ -508,6 +508,9 @@ impl Editor {
             let session = &mut self.doc.session;
             paint(session, layer, brush.as_ref(), area, self.destructive);
             self.automap_changed(layer, Some(area));
+            if let Some((index, true)) = self.doc.game_tiles.get(&layer) {
+                session::game_tiles::follow(&mut self.doc.session, layer, *index, area);
+            }
         }
     }
 

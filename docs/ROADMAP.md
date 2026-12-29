@@ -4,10 +4,7 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 
 ## Missing compared to DDNet's editor
 
-In the suggested order:
-
-1. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-2. Appending maps, tile explanations, other entity tilesets
+- Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

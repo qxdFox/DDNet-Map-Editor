@@ -5,7 +5,7 @@ use crate::assets;
 use crate::widgets::set_tooltip;
 use ddmap::{Automapper, Id, Image, Layer, LayerContent, Tiles, TilesKind};
 use eframe::egui::containers::menu::{MenuState, SubMenuButton};
-use eframe::egui::{Button, DragValue, Grid, ScrollArea, Ui};
+use eframe::egui::{Button, DragValue, Grid, Response, ScrollArea, Ui};
 use session::automap::{AUTOMATIC, REFERENCES, Rules, automap};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -79,7 +79,7 @@ fn whole(tiles: &Tiles) -> [i32; 4] {
 }
 
 /// A button that opens a list, which is closed when `content` returns true.
-fn choice(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> bool) {
+pub fn choice(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> bool) -> Response {
     // Without the arrow of egui, which our font does not have.
     let (button, list) = SubMenuButton::from_button(Button::new(text)).ui(ui, content);
     // `Ui::close` would also close the options. So would the click, if the list was already
@@ -91,6 +91,7 @@ fn choice(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> bool) {
     if list.is_some_and(|l| l.inner) {
         ui.data_mut(|d| d.insert_temp(key, ()));
     }
+    button
 }
 
 /// Shows the options and changes `settings` accordingly.

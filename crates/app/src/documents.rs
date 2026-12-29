@@ -35,6 +35,8 @@ pub struct Document {
     pub collapsed: HashSet<Id>,
     /// What the automapper of a layer looks at. DDNet does not save this either.
     pub automap_references: HashMap<Id, usize>,
+    /// Which game tiles were made of a layer, and whether they follow its changes
+    pub game_tiles: HashMap<Id, (u8, bool)>,
     pub show_detail: bool,
     pub animate: bool,
     pub millis: f64,
@@ -66,6 +68,7 @@ impl Document {
             hidden: HashSet::new(),
             collapsed: HashSet::new(),
             automap_references: HashMap::new(),
+            game_tiles: HashMap::new(),
             show_detail: true,
             animate: false,
             millis: 0.0,

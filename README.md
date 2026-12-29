@@ -30,6 +30,7 @@ Only Windows has been tested so far.
 | N, M, R, T | Flip and rotate the brush |
 | Ctrl + 1–0, 1–0 | Store and recall a brush |
 | Shift + wheel | Change the number of tele, switch and tune tiles, or the angle of speedups |
+| Ctrl + F | Give the tele, switch and tune tiles of the brush numbers that are not used yet |
 | Ctrl + Z, Ctrl + Y | Undo, redo |
 | Ctrl + S, Shift + Ctrl + S, Ctrl + O, Ctrl + N | Save, save as, open, new |
 | Ctrl + H, M, G, I, D | High detail, animation, grid, tile numbers, destructive brush |
@@ -82,6 +83,9 @@ replacing, removing and exporting it. Unused images are blue, and red ones shoul
 
 Layers and groups are moved by dragging them in the list. Shift selects several layers of a group, which
 are then painted, moved and edited together.
+
+**Game tiles** in the options of a tile layer makes game tiles out of its tiles, and can keep both the same
+while painting. This needs a group that moves together with the game.
 
 Sounds work the same way as images in their own list, where the selected one can be played (Space). In a sound
 layer, Ctrl+Q adds a source. Sources are dragged with the left mouse button, and a right click opens

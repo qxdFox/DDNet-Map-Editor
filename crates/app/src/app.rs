@@ -80,6 +80,8 @@ pub struct Editor {
     pub player: crate::audio::Player,
     pub sound_symbol: TextureHandle,
     pub brush_slots: [Vec<Brush>; 10],
+    /// The number to look for in teleporters, switches and tune zones, and where it was found last
+    pub search: crate::numbers::Search,
     pub layer_drag: Option<crate::layer_list::Drag>,
     /// How far the button for it moves the tiles of a layer
     pub shift_by: i32,
@@ -199,6 +201,7 @@ impl Editor {
             player: Default::default(),
             sound_symbol: load_texture(&cc.egui_ctx, "audio_source"),
             brush_slots: Default::default(),
+            search: Default::default(),
             layer_drag: None,
             shift_by: 1,
             numbers: Numbers::default(),
@@ -568,6 +571,7 @@ impl Editor {
             step(Key::ArrowDown, Key::ArrowUp),
             step(Key::ArrowRight, Key::ArrowLeft),
         );
+        let free_numbers = pressed(ctrl, Key::F);
         let more_layers =
             pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
         let brush_keys = [Key::N, Key::M, Key::R, Key::T].map(|k| pressed(none, k));
@@ -609,6 +613,9 @@ impl Editor {
                     self.select_tab((self.tab + step) % count);
                 }
             }
+        }
+        if free_numbers {
+            self.use_free_numbers();
         }
         if layer_step != 0 && self.mode == Mode::Images {
             self.step_image(layer_step);

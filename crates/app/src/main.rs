@@ -15,6 +15,7 @@ mod envelope_panel;
 mod envelopes;
 mod images;
 mod layer_list;
+mod numbers;
 mod pace;
 mod panels;
 mod proof;

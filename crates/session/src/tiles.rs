@@ -5,6 +5,7 @@ use ddmap::TilesKind;
 pub const NOHOOK: u8 = 3;
 /// "Special hookthrough": lives on the front layer, on top of unhookable game tiles.
 pub const THROUGH_CUT: u8 = 5;
+pub const JUMP: u8 = 7;
 pub const TELE_CHECK: u8 = 29;
 pub const TELE_CHECK_OUT: u8 = 30;
 

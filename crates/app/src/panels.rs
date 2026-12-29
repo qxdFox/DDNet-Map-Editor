@@ -542,39 +542,6 @@ impl Editor {
         }
     }
 
-    fn edit_numbers(&mut self, ui: &mut Ui, kind: TilesKind) {
-        let mut n = self.numbers;
-        Grid::new("numbers").num_columns(2).show(ui, |ui| {
-            let mut row = |label: &str, value: &mut u8, min| {
-                ui.label(label);
-                ui.add(DragValue::new(value).range(min..=255));
-                ui.end_row();
-            };
-            match kind {
-                TilesKind::Tele => {
-                    row("Number", &mut n.tele, 1);
-                    row("Checkpoint", &mut n.tele_checkpoint, 1);
-                }
-                TilesKind::Switch => {
-                    row("Number", &mut n.switch, 0);
-                    row("Delay", &mut n.switch_delay, 0);
-                }
-                TilesKind::Speedup => {
-                    row("Force", &mut n.force, 1);
-                    row("Max speed", &mut n.max_speed, 0);
-                    ui.label("Angle");
-                    ui.add(DragValue::new(&mut n.angle).range(0..=359).suffix("°"));
-                    ui.end_row();
-                }
-                _ => row("Zone", &mut n.tune, 1),
-            }
-        });
-        if n != self.numbers {
-            self.numbers = n;
-            self.brush.iter_mut().for_each(|b| b.apply_numbers(&n));
-        }
-    }
-
     pub fn show_toolbox(&mut self, ui: &mut Ui, rect: Rect) {
         self.panel_background(ui, rect);
         let edge = Rect::from_x_y_ranges(rect.right() - 2.0..=rect.right() + 2.0, rect.y_range());
@@ -851,6 +818,47 @@ impl Editor {
         self.doc.session.end_group();
     }
 
+    /// Makes game tiles out of those of a layer.
+    fn game_tile_options(&mut self, ui: &mut Ui, id: Id) {
+        use session::game_tiles::{CHOICES, construct};
+        ui.separator();
+        let current = self.doc.game_tiles.get(&id).copied();
+        let made = CHOICES.iter().find(|c| Some(c.1) == current.map(|c| c.0));
+        let name = made.map_or("Game tiles".into(), |c| format!("Game tiles: {}", c.0));
+        let mut chosen = None;
+        let response = crate::automap::choice(ui, &name, |ui| {
+            for (name, index) in CHOICES {
+                if ui
+                    .selectable_label(made.is_some_and(|m| m.1 == index), name)
+                    .clicked()
+                {
+                    chosen = Some(index);
+                }
+            }
+            chosen.is_some()
+        });
+        if response.hovered() {
+            set_tooltip(ui.ctx(), "Construct game tiles from this layer.");
+        }
+        let mut live = current.is_some_and(|c| c.1);
+        if let Some(index) = chosen {
+            construct(&mut self.doc.session, id, index);
+            self.doc.game_tiles.insert(id, (index, live));
+        }
+        if let Some((index, _)) = current {
+            let response = checkbox(ui, &mut live, "Live game tiles");
+            if response.hovered() {
+                set_tooltip(
+                    ui.ctx(),
+                    "Change the game tiles as well when painting in this layer.",
+                );
+            }
+            if response.changed() {
+                self.doc.game_tiles.insert(id, (index, live));
+            }
+        }
+    }
+
     /// Moves all tiles of layers in one direction.
     fn shift_buttons(&mut self, ui: &mut Ui, layers: &[Id]) {
         ui.horizontal(|ui| {
@@ -1013,6 +1021,9 @@ impl Editor {
             });
             ui.data_mut(|d| d.insert_temp(key, new));
             self.shift_buttons(ui, &[id]);
+        }
+        if session::game_tiles::offset(self.doc.session.map(), id).is_some() {
+            self.game_tile_options(ui, id);
         }
         ui.separator();
         if !physics && ui.button("Duplicate layer").clicked() {
