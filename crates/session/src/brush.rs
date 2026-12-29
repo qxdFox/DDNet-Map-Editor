@@ -194,6 +194,11 @@ impl Brush {
         }
     }
 
+    /// Whether it has tiles that a layer should not have
+    pub fn has_unused(&self, kind: TilesKind) -> bool {
+        self.tiles.cells.iter().any(|c| !is_valid(kind, c.index))
+    }
+
     /// Changes only the numbers of teleporters, switches and tune zones.
     pub fn renumber(&mut self, numbers: &Numbers) {
         let kind = self.tiles.kind;
@@ -222,6 +227,27 @@ impl Brush {
     }
 }
 
+/// What painting does to the map
+#[derive(Debug, Clone, Copy)]
+pub struct Rules {
+    /// Whether existing tiles are replaced
+    pub destructive: bool,
+    /// Whether physics layers can have tiles that DDNet does not know
+    pub any_tile: bool,
+    /// Whether a hookthrough tile of the game layer consists of two tiles, like in DDNet
+    pub hookthrough: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            destructive: true,
+            any_tile: false,
+            hookthrough: true,
+        }
+    }
+}
+
 /// Paints a `w` x `h` area at the given tile position, repeating the brush, or clears the area
 /// if there is none. Without `destructive`, existing tiles are kept.
 pub fn paint(
@@ -229,14 +255,18 @@ pub fn paint(
     layer: Id,
     brush: Option<&Brush>,
     [x, y, w, h]: [i32; 4],
-    destructive: bool,
+    rules: Rules,
 ) {
     let tiles = session.map().layer(layer).and_then(Layer::tiles);
     if !tiles.is_some_and(|t| brush.is_none_or(|b| b.fits(t.kind))) {
         return;
     }
-    let destructive = destructive || brush.is_none_or(Brush::is_blank);
-    place(session, layer, [x, y, w, h], destructive, |tx, ty| {
+    let destructive = rules.destructive || brush.is_none_or(Brush::is_blank);
+    let rules = Rules {
+        destructive,
+        ..rules
+    };
+    place(session, layer, [x, y, w, h], rules, |tx, ty| {
         let Some(tiles) = brush.map(|b| &b.tiles) else {
             return Some(Cell::default());
         };
@@ -252,7 +282,7 @@ pub(crate) fn place(
     session: &mut Session,
     layer: Id,
     [x, y, w, h]: [i32; 4],
-    destructive: bool,
+    rules: Rules,
     new: impl Fn(i32, i32) -> Option<Cell>,
 ) {
     let map = session.map();
@@ -272,13 +302,13 @@ pub(crate) fn place(
             let Some(mut new) = new(tx, ty) else {
                 continue;
             };
-            if !is_valid(kind, new.index) {
+            if !rules.any_tile && !is_valid(kind, new.index) {
                 new = Cell::default();
             }
             let old = tiles.get(tx, ty).unwrap_or_default();
             let on_front = front.and_then(|(_, t)| t.get(tx, ty)).unwrap_or_default();
             let mut occupied = old.index != 0;
-            if new.index == THROUGH_CUT {
+            if rules.hookthrough && new.index == THROUGH_CUT {
                 occupied |= match kind {
                     TilesKind::Game => on_front.index != 0,
                     TilesKind::Front => game
@@ -287,11 +317,11 @@ pub(crate) fn place(
                     _ => false,
                 };
             }
-            if occupied && !destructive {
+            if occupied && !rules.destructive {
                 continue;
             }
             let at = (tx as u16, ty as u16);
-            if kind == TilesKind::Game {
+            if rules.hookthrough && kind == TilesKind::Game {
                 // Special hookthrough consists of two tiles that are placed and removed together.
                 if new.index == THROUGH_CUT {
                     front_cells.push((at.0, at.1, new));

@@ -2,8 +2,9 @@
 
 use crate::app::Editor;
 use crate::coop::peer_color;
+use crate::explanations::explain;
 use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, Renderer, Scene, peer_brush};
-use crate::widgets::{is_free, line_width, snap, wheel};
+use crate::widgets::{is_free, line_width, set_tooltip, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
     Align2, Color32, FontId, Key, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
@@ -504,9 +505,11 @@ impl Editor {
     fn paint_area(&mut self, area: [i32; 4]) {
         let layers = self.painted_layers().into_iter();
         let layers: Vec<_> = layers.map(|(id, b)| (id, b.cloned())).collect();
+        self.warn_about_unused(&layers);
         for (layer, brush) in layers {
+            let rules = self.painting_rules();
             let session = &mut self.doc.session;
-            paint(session, layer, brush.as_ref(), area, self.destructive);
+            paint(session, layer, brush.as_ref(), area, rules);
             self.automap_changed(layer, Some(area));
             if let Some((index, true)) = self.doc.game_tiles.get(&layer) {
                 session::game_tiles::follow(&mut self.doc.session, layer, *index, area);
@@ -587,6 +590,11 @@ impl Editor {
         }
         if picking {
             if (0..16).contains(&x) && (0..16).contains(&y) {
+                let kind = self.tile_look().0;
+                let index = (y * 16 + x) as u8;
+                if let Some(text) = explain(&self.entities.name, kind, index) {
+                    set_tooltip(painter.ctx(), text);
+                }
                 let rect = t.tiles([x, y, 1, 1]);
                 outline(painter, rect, Color32::WHITE);
                 let text = format!("{}", y * 16 + x);

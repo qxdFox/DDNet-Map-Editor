@@ -374,6 +374,17 @@ impl Renderer {
         }
     }
 
+    /// Changes the tiles of the game layer.
+    pub fn set_entities(&mut self, image: &crate::assets::Pixels) {
+        let texture = create_texture(
+            &self.device,
+            &self.queue,
+            [&self.tileset_layout, &self.image_layout],
+            &prepare_image(image.width, image.height, &image.data),
+        );
+        self.builtin.insert(Builtin::Entities, texture);
+    }
+
     /// Uploads what has changed since the last call.
     pub fn update(&mut self, map: &Map, changes: &[Change]) {
         if changes.contains(&Change::Map) {

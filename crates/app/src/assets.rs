@@ -66,6 +66,15 @@ pub fn editor_image(name: &str) -> Pixels {
     decode_png(file.contents()).expect("included images are valid")
 }
 
+/// The names of the entities for different games
+pub fn entities() -> Vec<String> {
+    let files = EDITOR.get_dir("entities").expect("they are included");
+    let names = files.files().filter_map(|f| f.path().file_stem());
+    let mut names: Vec<String> = names.map(|n| n.to_string_lossy().into_owned()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
 /// DDNet's user folder, where people keep their maps and images.
 pub fn ddnet_folder() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);

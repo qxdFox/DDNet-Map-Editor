@@ -72,6 +72,9 @@ impl Editor {
             if item(ui, "Open", "Ctrl+O") {
                 self.choose_maps();
             }
+            if item(ui, "Append", "Ctrl+A") {
+                self.choose_map_to_append();
+            }
             for (text, keys, choose) in
                 [("Save", "Ctrl+S", false), ("Save as", "Ctrl+Shift+S", true)]
             {
@@ -98,6 +101,7 @@ impl Editor {
         });
         let menu = item(&mut bar, ui, "Settings");
         popup(&menu, false, 130.0, |ui| {
+            self.entities_options(ui);
             let mut settings = self.settings;
             checkbox(ui, &mut settings.dark_mode, "Dark mode");
             checkbox(ui, &mut settings.align_quads, "Align quads");
@@ -1128,13 +1132,16 @@ impl Editor {
             "Drag with the left mouse button to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer."
         };
         let painter = ui.painter().with_clip_rect(bar);
-        painter.text(
-            bar.left_center() + vec2(1.5, 0.0),
-            Align2::LEFT_CENTER,
-            text,
-            FontId::proportional(10.0),
-            Color32::WHITE,
-        );
+        let lay_out = |size| {
+            let font = FontId::proportional(size);
+            painter.layout(text.to_owned(), font, Color32::WHITE, bar.width() - 3.0)
+        };
+        let mut line = lay_out(10.0);
+        if line.rows.len() > 1 {
+            line = lay_out(7.0);
+        }
+        let at = bar.left_center() + vec2(1.5, -line.size().y / 2.0);
+        painter.galley(at, line, Color32::WHITE);
     }
 
     pub fn show_panel(&mut self, ui: &mut Ui, rect: Rect) {

@@ -4,7 +4,7 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 
 ## Missing compared to DDNet's editor
 
-- Appending maps, tile explanations, other entity tilesets
+- Smaller things, such as typing text with tiles (being compared one by one)
 
 ## Coop
 

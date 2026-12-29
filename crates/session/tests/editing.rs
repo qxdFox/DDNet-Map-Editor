@@ -1,10 +1,17 @@
 use ddmap::*;
-use session::brush::{Brush, Numbers, add_physics_layer, paint};
+use session::brush::{Brush, Numbers, Rules, add_physics_layer, paint};
 use session::{Op, Session};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 const GAME: Id = Id(4);
+
+/// Does not replace tiles.
+const KEEP: Rules = Rules {
+    destructive: false,
+    any_tile: false,
+    hookthrough: true,
+};
 
 fn tile(session: &Session, layer: Id, x: i32, y: i32) -> u8 {
     session
@@ -332,7 +339,7 @@ fn random_edit(session: &mut Session, random: &mut Random, with_undo: bool) {
         _ => {
             let area = [random.below(8) as i32, random.below(8) as i32, 3, 3];
             let index = random.below(6) as u8;
-            paint(session, GAME, Some(&brush(index)), area, true);
+            paint(session, GAME, Some(&brush(index)), area, Rules::default());
         }
     }
 }
@@ -430,7 +437,13 @@ fn concurrent_editing_converges() {
 fn undo_keeps_what_others_painted_over_it() {
     let mut session = Session::new(Map::default_map());
     session.go_online();
-    paint(&mut session, GAME, Some(&brush(1)), [0, 0, 3, 1], true);
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(1)),
+        [0, 0, 3, 1],
+        Rules::default(),
+    );
     let (seq, _) = session.take_outbox().pop().unwrap();
     session.acknowledge(seq);
     let theirs = Cell {
@@ -449,14 +462,26 @@ fn undo_keeps_what_others_painted_over_it() {
 fn special_hookthrough_uses_the_front_layer() {
     let mut session = Session::new(Map::default_map());
     session.begin_group("Brush");
-    paint(&mut session, GAME, Some(&brush(5)), [2, 2, 1, 1], true);
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(5)),
+        [2, 2, 1, 1],
+        Rules::default(),
+    );
     session.end_group();
     let front = session.map().physics_layer(TilesKind::Front).unwrap().id;
     assert_eq!(
         (tile(&session, GAME, 2, 2), tile(&session, front, 2, 2)),
         (3, 5)
     );
-    paint(&mut session, GAME, Some(&brush(1)), [2, 2, 1, 1], true);
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(1)),
+        [2, 2, 1, 1],
+        Rules::default(),
+    );
     assert_eq!(
         (tile(&session, GAME, 2, 2), tile(&session, front, 2, 2)),
         (1, 0)
@@ -466,11 +491,29 @@ fn special_hookthrough_uses_the_front_layer() {
 #[test]
 fn painting_respects_existing_and_invalid_tiles() {
     let mut session = Session::new(Map::default_map());
-    paint(&mut session, GAME, Some(&brush(1)), [-1, 0, 2, 1], true);
-    paint(&mut session, GAME, Some(&brush(9)), [0, 0, 2, 1], false);
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(1)),
+        [-1, 0, 2, 1],
+        Rules::default(),
+    );
+    paint(&mut session, GAME, Some(&brush(9)), [0, 0, 2, 1], KEEP);
     assert_eq!([0, 1].map(|x| tile(&session, GAME, x, 0)), [1, 9]);
-    paint(&mut session, GAME, Some(&brush(200)), [5, 0, 1, 1], true);
-    paint(&mut session, GAME, Some(&brush(7)), [6, 0, 1, 1], true);
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(200)),
+        [5, 0, 1, 1],
+        Rules::default(),
+    );
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(7)),
+        [6, 0, 1, 1],
+        Rules::default(),
+    );
     assert_eq!([5, 6].map(|x| tile(&session, GAME, x, 0)), [200, 0]);
 }
 
@@ -707,4 +750,34 @@ fn broken_envelopes_are_rejected() {
     for broken in [unsorted, color] {
         assert!(!session.edit("", Op::SetEnvelope(Box::new(broken))));
     }
+}
+
+#[test]
+fn unused_tiles_need_permission() {
+    let mut session = Session::new(Map::default_map());
+    let unused = brush(200);
+    assert!(unused.has_unused(TilesKind::Tele) && !unused.has_unused(TilesKind::Tiles));
+    let any = Rules {
+        any_tile: true,
+        hookthrough: false,
+        ..Rules::default()
+    };
+    let tile = |session: &Session| {
+        let tiles = session.map().layer(GAME).unwrap().tiles().unwrap();
+        tiles.get(0, 0).unwrap().index
+    };
+    paint(
+        &mut session,
+        GAME,
+        Some(&brush(8)),
+        [0, 0, 1, 1],
+        Rules::default(),
+    );
+    assert_eq!(tile(&session), 0);
+    paint(&mut session, GAME, Some(&brush(8)), [0, 0, 1, 1], any);
+    assert_eq!(tile(&session), 8);
+    // For other games, this is a tile like all others.
+    paint(&mut session, GAME, Some(&brush(5)), [0, 0, 1, 1], any);
+    assert_eq!(tile(&session), 5);
+    assert!(session.map().physics_layer(TilesKind::Front).is_none());
 }

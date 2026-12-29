@@ -1,6 +1,6 @@
 //! Making game tiles out of the tiles of a normal layer.
 
-use crate::brush::{add_physics_layer, place};
+use crate::brush::{Rules, add_physics_layer, place};
 use crate::{Op, Session};
 use ddmap::*;
 
@@ -101,7 +101,7 @@ fn set(
         w,
         h,
     ];
-    place(session, target, target_area, true, |x, y| {
+    place(session, target, target_area, Rules::default(), |x, y| {
         let [x, y] = [x.saturating_sub(offset[0]), y.saturating_sub(offset[1])];
         let tile = tiles.get(x, y)?;
         let index = if tile.index != 0 { index } else { 0 };

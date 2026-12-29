@@ -65,9 +65,10 @@ pub struct Editor {
     /// Scrolls to the selected tab.
     pub reveal_tab: bool,
     saves: (Sender<Saved>, Receiver<Saved>),
-    loading: Option<(PathBuf, Receiver<Loaded>)>,
+    /// The file, and the map that it is added to instead of opening it
+    loading: Option<(PathBuf, Option<u64>, Receiver<Loaded>)>,
     /// Maps to open after that one
-    load_next: VecDeque<PathBuf>,
+    load_next: VecDeque<(PathBuf, Option<u64>)>,
     autosaved: Instant,
 
     pub renderer: Arc<Mutex<Renderer>>,
@@ -80,6 +81,7 @@ pub struct Editor {
     pub player: crate::audio::Player,
     pub sound_symbol: TextureHandle,
     pub brush_slots: [Vec<Brush>; 10],
+    pub entities: crate::entities::Entities,
     /// The number to look for in teleporters, switches and tune zones, and where it was found last
     pub search: crate::numbers::Search,
     pub layer_drag: Option<crate::layer_list::Drag>,
@@ -192,7 +194,7 @@ impl Editor {
             reveal_tab: false,
             saves: channel(),
             loading: None,
-            load_next: paths.into(),
+            load_next: paths.into_iter().map(|p| (p, None)).collect(),
             autosaved: Instant::now(),
             renderer: Arc::new(Mutex::new(Renderer::new(state))),
             brush: vec![],
@@ -201,6 +203,7 @@ impl Editor {
             player: Default::default(),
             sound_symbol: load_texture(&cc.egui_ctx, "audio_source"),
             brush_slots: Default::default(),
+            entities: Default::default(),
             search: Default::default(),
             layer_drag: None,
             shift_by: 1,
@@ -250,7 +253,7 @@ impl Editor {
     }
 
     /// Reads a map in the background, as big ones take a moment.
-    fn load(&mut self, path: PathBuf) {
+    fn load(&mut self, path: PathBuf, append_to: Option<u64>) {
         // Two tabs with the same file would overwrite each other's changes.
         let file = path.canonicalize().ok();
         let same = |d: &&Document| {
@@ -258,12 +261,12 @@ impl Editor {
             other.is_some() && other == file
         };
         let open = self.documents().find(same).map(|d| d.id);
-        if let Some(id) = open {
+        if let (Some(id), None) = (open, append_to) {
             self.select_document(id);
             return self.notify(format!("'{}' is already open", path.display()));
         }
         let (sender, receiver) = channel();
-        self.loading = Some((path.clone(), receiver));
+        self.loading = Some((path.clone(), append_to, receiver));
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let result = std::fs::read(path)
@@ -279,9 +282,9 @@ impl Editor {
     }
 
     fn update_loading(&mut self) {
-        let Some((path, receiver)) = &self.loading else {
-            if let Some(path) = self.load_next.pop_front() {
-                self.load(path);
+        let Some((path, append_to, receiver)) = &self.loading else {
+            if let Some((path, append_to)) = self.load_next.pop_front() {
+                self.load(path, append_to);
             }
             return;
         };
@@ -290,11 +293,14 @@ impl Editor {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err("the map could not be read".into()),
         };
-        let path = path.clone();
+        let (path, append_to) = (path.clone(), *append_to);
         self.loading = None;
         match result {
             Ok((map, warnings)) => {
-                self.open(Document::new(Session::new(map), Some(path)));
+                match append_to {
+                    Some(document) => self.append(document, map, &path),
+                    None => self.open(Document::new(Session::new(map), Some(path))),
+                }
                 if !warnings.is_empty() {
                     let text = format!(
                         "Opened with {} warnings, see the log. {}",
@@ -418,8 +424,28 @@ impl Editor {
 
     pub fn choose_maps(&mut self) {
         if let Some(paths) = self.file_dialog().pick_files() {
-            self.load_next.extend(paths);
+            self.load_next.extend(paths.into_iter().map(|p| (p, None)));
         }
+    }
+
+    pub fn choose_map_to_append(&mut self) {
+        let path = match cfg!(feature = "script") {
+            true => assets::choose_file("Maps", &["map"], "maps"),
+            false => self.file_dialog().pick_file(),
+        };
+        self.load_next.extend(path.map(|p| (p, Some(self.doc.id))));
+    }
+
+    fn append(&mut self, document: u64, map: Map, path: &Path) {
+        let Some(document) = self.document_mut(document) else {
+            return;
+        };
+        let name = path.display();
+        let text = match session::append::append(&mut document.session, map) {
+            Ok(()) => format!("Added '{name}'"),
+            Err(e) => format!("Could not add '{name}'. {e}"),
+        };
+        self.notify(text);
     }
 
     /// Closes a map, after asking if that would lose changes.
@@ -537,7 +563,7 @@ impl Editor {
         let typing = self.ctx.wants_keyboard_input() || asking || self.is_loading();
         let dropped = self.ctx.input(|i| i.raw.dropped_files.clone());
         self.load_next
-            .extend(dropped.into_iter().filter_map(|f| f.path));
+            .extend(dropped.into_iter().filter_map(|f| Some((f.path?, None))));
         let tab_key = self.tab_key.take();
         if typing {
             return;
@@ -572,6 +598,8 @@ impl Editor {
             step(Key::ArrowRight, Key::ArrowLeft),
         );
         let free_numbers = pressed(ctrl, Key::F);
+        let append = pressed(ctrl, Key::A);
+        let unused = pressed(ctrl, Key::U);
         let more_layers =
             pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
         let brush_keys = [Key::N, Key::M, Key::R, Key::T].map(|k| pressed(none, k));
@@ -613,6 +641,12 @@ impl Editor {
                     self.select_tab((self.tab + step) % count);
                 }
             }
+        }
+        if append {
+            self.choose_map_to_append();
+        }
+        if unused {
+            self.toggle_unused();
         }
         if free_numbers {
             self.use_free_numbers();
