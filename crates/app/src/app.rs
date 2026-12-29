@@ -2,6 +2,7 @@
 
 use crate::camera::Camera;
 use crate::render::Renderer;
+use crate::settings::Settings;
 use crate::widgets::*;
 use crate::{assets, canvas, coop};
 use ddmap::{Id, Layer, Map, TilesKind};
@@ -87,6 +88,7 @@ pub struct Editor {
     pub show_grid: bool,
     pub show_info: bool,
     pub show_interface: bool,
+    pub settings: Settings,
     pub animate: bool,
     pub millis: f64,
     pub animation_speed: f64,
@@ -196,6 +198,7 @@ impl Editor {
             show_grid: false,
             show_info: false,
             show_interface: true,
+            settings: Settings::load(assets::data_folder().as_deref()),
             animate: false,
             millis: 0.0,
             animation_speed: 1.0,
@@ -211,11 +214,21 @@ impl Editor {
             #[cfg(feature = "script")]
             script: crate::script::Script::from_env(),
         };
+        set_dark_mode(&editor.ctx, editor.settings.dark_mode);
         editor.select_game_layer();
         if let Some(path) = path {
             editor.load(&path);
         }
         editor
+    }
+
+    /// Applies and remembers settings that were changed.
+    pub fn change_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+        set_dark_mode(&self.ctx, settings.dark_mode);
+        if let Err(e) = settings.save(assets::data_folder().as_deref()) {
+            self.notify(format!("Could not save the settings: {e}"));
+        }
     }
 
     pub fn notify(&mut self, text: String) {
@@ -609,7 +622,7 @@ impl Editor {
         let uv = Rect::from_min_max(rect.min / 80.0, rect.max / 80.0);
         ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
         ui.painter()
-            .image(self.background.id(), rect, uv, Color32::from_gray(66));
+            .image(self.background.id(), rect, uv, panel_tint(ui));
     }
 
     fn update_title(&self) {

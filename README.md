@@ -41,6 +41,8 @@ Right click groups and layers for their options. Right click an eye to show only
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 
+Dark mode can be switched on under **Settings**. It is remembered in `settings.cfg` in the same folder.
+
 ## Mapping together
 
 One person opens the map, clicks **Coop** and hosts it. The others enter that person's address and

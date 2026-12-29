@@ -103,6 +103,10 @@ pub fn load_image(path: &Path, id: ddmap::Id) -> Result<Image, String> {
 
 /// Where the editor keeps its own files, such as autosaves.
 pub fn data_folder() -> Option<PathBuf> {
+    // Scripted test runs must not change the user's files.
+    if cfg!(feature = "script") {
+        return Some(std::env::temp_dir().join("ddnet-map-editor-script"));
+    }
     let variable = |name| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())

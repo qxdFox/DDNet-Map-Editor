@@ -58,8 +58,12 @@ impl Look {
         }
     }
 
-    fn color(self, hovered: bool) -> Color32 {
+    fn color(self, hovered: bool, dark: bool) -> Color32 {
         let ((r, g, b), alpha, hover) = match self {
+            Self::Normal if dark => ((1, 1, 1), 0.13, 0.25),
+            Self::Dim if dark => ((1, 1, 1), 0.06, 0.15),
+            Self::Selected if dark => ((1, 0, 0), 0.42, 0.6),
+            Self::Good if dark => ((0, 1, 0), 0.3, 0.45),
             Self::Normal => ((1, 1, 1), 0.5, 0.75),
             Self::Selected => ((1, 0, 0), 0.5, 0.75),
             Self::Dim => ((1, 1, 1), 0.2, 0.4),
@@ -148,7 +152,11 @@ impl<'a> Button<'a> {
     pub fn show(self, ui: &Ui, rect: Rect, id: impl std::hash::Hash) -> Response {
         let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
         let painter = ui.painter();
-        painter.rect_filled(rect, self.corners, self.look.color(response.hovered()));
+        painter.rect_filled(
+            rect,
+            self.corners,
+            self.look.color(response.hovered(), ui.visuals().dark_mode),
+        );
         let inner = rect.shrink2(vec2(self.margin, 0.0));
         let font = font(self.text, self.size);
         let mut job = text::LayoutJob::simple_singleline(self.text.into(), font, Color32::WHITE);
@@ -165,6 +173,41 @@ impl<'a> Button<'a> {
         }
         response
     }
+}
+
+/// A rounded square with an X in it when it is checked, like in DDNet's menus.
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
+    const BOX: f32 = 12.0;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.into(), font(label, 10.0), Color32::WHITE);
+    let gap = if label.is_empty() { 0.0 } else { 5.0 };
+    let size = vec2(BOX + gap + galley.size().x, BOX.max(galley.size().y));
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *checked ^= true;
+        response.mark_changed();
+    }
+    let square = Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(BOX), rect);
+    let alpha = if response.hovered() { 96 } else { 64 };
+    let fill = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    let painter = ui.painter();
+    painter.rect_filled(square, 3.0, fill);
+    if *checked {
+        painter.text(
+            square.center(),
+            Align2::CENTER_CENTER,
+            icon::XMARK,
+            font(icon::XMARK, BOX * 0.8),
+            Color32::WHITE,
+        );
+    }
+    let position = pos2(
+        square.right() + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(position, galley, Color32::WHITE);
+    response
 }
 
 fn tooltip_id() -> Id {
@@ -263,6 +306,22 @@ impl Cut for Rect {
     }
 }
 
+/// The two styles are in egui's slots for light and dark, so `dark_mode` in the visuals tells
+/// which one is used. "Light" is how DDNet looks.
+pub fn set_dark_mode(ctx: &Context, dark: bool) {
+    let (theme, title_bar) = match dark {
+        true => (Theme::Dark, SystemTheme::Dark),
+        false => (Theme::Light, SystemTheme::SystemDefault),
+    };
+    ctx.set_theme(theme);
+    ctx.send_viewport_cmd(ViewportCommand::SetTheme(title_bar));
+}
+
+/// How bright the texture of the panels is drawn
+pub fn panel_tint(ui: &Ui) -> Color32 {
+    Color32::from_gray(if ui.visuals().dark_mode { 34 } else { 66 })
+}
+
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(
@@ -285,8 +344,12 @@ pub fn setup(ctx: &Context) {
     ctx.set_fonts(fonts);
 
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    ctx.set_theme(Theme::Dark);
     ctx.all_styles_mut(|style| {
+        let dark = style.visuals.dark_mode;
+        style.visuals = Visuals {
+            dark_mode: dark,
+            ..Visuals::dark()
+        };
         for font in style.text_styles.values_mut() {
             font.size = 10.0;
         }
@@ -299,11 +362,18 @@ pub fn setup(ctx: &Context) {
         style.spacing.menu_margin = Margin::same(5);
         style.spacing.window_margin = Margin::same(6);
         style.interaction.selectable_labels = false;
+        let border = if dark { 75 } else { 128 };
         let visuals = &mut style.visuals;
-        visuals.window_fill = Color32::from_black_alpha(191);
+        visuals.window_fill = Color32::from_black_alpha(if dark { 225 } else { 191 });
         visuals.panel_fill = Color32::BLACK;
-        visuals.window_stroke =
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(128, 128, 128, 191));
+        if dark {
+            // Text fields would not stand out from the windows.
+            visuals.extreme_bg_color = Color32::from_gray(38);
+        }
+        visuals.window_stroke = Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(border, border, border, 191),
+        );
         visuals.window_shadow = Shadow::NONE;
         visuals.popup_shadow = Shadow::NONE;
         visuals.window_corner_radius = CornerRadius::same(3);
@@ -319,7 +389,7 @@ pub fn setup(ctx: &Context) {
             (&mut w.active, 130),
             (&mut w.open, 90),
         ] {
-            let fill = Color32::from_white_alpha(alpha);
+            let fill = Color32::from_white_alpha(if dark { alpha / 2 } else { alpha });
             (state.bg_fill, state.weak_bg_fill) = (fill, fill);
             state.bg_stroke = Stroke::NONE;
             state.corner_radius = CornerRadius::same(3);

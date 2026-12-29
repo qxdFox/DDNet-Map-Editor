@@ -86,6 +86,14 @@ impl Editor {
                 self.unless_unsaved(Action::Quit);
             }
         });
+        let menu = item(&mut bar, ui, "Settings");
+        popup(&menu, false, 130.0, |ui| {
+            let mut settings = self.settings;
+            checkbox(ui, &mut settings.dark_mode, "Dark mode");
+            if settings != self.settings {
+                self.change_settings(settings);
+            }
+        });
         let look = if self.coop.is_some() {
             Look::Good
         } else {
@@ -657,7 +665,7 @@ impl Editor {
                 pair(ui, "Offset", &mut p.offset);
                 pair(ui, "Parallax", &mut p.parallax);
                 ui.label("Clipping");
-                ui.checkbox(&mut p.clipping, "");
+                checkbox(ui, &mut p.clipping, "");
                 ui.end_row();
                 pair(ui, "Clip X/Y", &mut p.clip[..2]);
                 pair(ui, "Clip W/H", &mut p.clip[2..]);
@@ -755,7 +763,7 @@ impl Editor {
                 ui.end_row();
                 ui.label("Detail");
                 let mut detail = p.flags & 1 != 0;
-                ui.checkbox(&mut detail, "");
+                checkbox(ui, &mut detail, "");
                 p.flags = p.flags & !1 | detail as i32;
                 ui.end_row();
             }

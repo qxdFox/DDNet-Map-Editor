@@ -13,6 +13,7 @@ mod panels;
 mod render;
 #[cfg(feature = "script")]
 mod script;
+mod settings;
 mod smooth;
 mod widgets;
 

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 const TILE: f32 = 32.0;
 /// Shades of the squares behind the map, the same as in DDNet's `checker.png`
 const CHECKER: [Color32; 2] = [Color32::from_gray(153), Color32::from_gray(186)];
+const DARK_CHECKER: [Color32; 2] = [Color32::from_gray(28), Color32::from_gray(38)];
 /// Size of a tile in points below which numbers would not be readable
 const MIN_TEXT_TILE: f32 = 11.0;
 
@@ -214,7 +215,11 @@ impl Editor {
                 },
             ))
         };
-        show(renderer.draw_checker(window.size().into(), CHECKER));
+        let checker = match self.settings.dark_mode {
+            true => DARK_CHECKER,
+            false => CHECKER,
+        };
+        show(renderer.draw_checker(window.size().into(), checker));
         if picking {
             self.draw_picker(&mut renderer, &picker, &mut show);
         } else {
