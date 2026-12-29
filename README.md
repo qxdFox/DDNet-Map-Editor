@@ -48,6 +48,8 @@ join. For connections over the internet, the host has to forward the port (TCP, 
 changed). The others receive the map from the host. Everyone has their own undo history, which never reverts what
 somebody else has painted since.
 
+- You see the cursors of the others, their brush, what they select, and the tiles they have just
+  changed. Dots in the layer list show who works on which layer.
 - Set a password when hosting: whoever can connect can edit everything.
 - Connections are **not encrypted**. Do not reuse an important password.
 - Everybody needs the same version of the editor.

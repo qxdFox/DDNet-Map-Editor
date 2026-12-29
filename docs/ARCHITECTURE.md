@@ -31,8 +31,16 @@ somebody else arrives first, they revert their unconfirmed edits, apply the othe
 theirs. So everybody ends up with the same map, which
 [editing.rs](../crates/session/tests/editing.rs) checks with random edits.
 
+The others also get the position of the mouse about 33 times per second, what it is doing, and the
+brush. [smooth.rs](../crates/app/src/smooth.rs) plays the positions back with the timing of the
+sender, a little in the past, depending on how uneven the connection is. Edits are never held back.
+
+To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
+ping. It delays both directions, unevenly, and only affects the own connection.
+
 Messages are compressed `postcard` structures over TCP
-([net.rs](../crates/session/src/net.rs)). There is no compatibility between versions yet.
+([net.rs](../crates/session/src/net.rs)). Equal tiles in a row are sent
+once with their number ([runs.rs](../crates/ddmap/src/runs.rs)), as big maps have over 250 million. There is no compatibility between versions yet.
 
 ## Performance
 

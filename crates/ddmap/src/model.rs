@@ -175,6 +175,7 @@ pub struct Tiles {
     pub height: u32,
     /// Shared, as big maps have over 100 million tiles: copies of a map, for example to save it in
     /// the background, only cost something for the layers that are edited afterwards.
+    #[serde(with = "crate::runs")]
     pub cells: Arc<Vec<Cell>>,
 }
 

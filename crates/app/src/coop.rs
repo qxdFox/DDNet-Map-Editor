@@ -1,18 +1,79 @@
 //! The coop side of the editor: hosting, joining and showing the others.
 
 use crate::app::Editor;
+use crate::smooth::{INTERVAL, Track};
+use ddmap::Id;
 use eframe::egui::*;
-use session::Session;
 use session::net::*;
+use session::{Op, Session};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-const CURSOR_INTERVAL: Duration = Duration::from_millis(40);
+/// How long tiles light up after somebody else has changed them
+const HIGHLIGHT: Duration = Duration::from_millis(900);
+const MAX_HIGHLIGHTS: usize = 1000;
 
 pub struct Peer {
     pub name: String,
+    /// What they are doing right now, moved smoothly
     pub cursor: Option<Cursor>,
+    pub held: Option<Held>,
+    latency: Option<u32>,
+    track: Track,
+}
+
+impl Peer {
+    fn new(name: String, cursor: Option<Cursor>, held: Option<Held>) -> Self {
+        Self {
+            name,
+            cursor,
+            held,
+            latency: None,
+            track: Track::new(cursor),
+        }
+    }
+}
+
+/// Tiles that somebody else has just changed
+pub struct Highlight {
+    pub layer: Id,
+    /// x, y, width, height
+    pub area: [i32; 4],
+    pub color: Color32,
+    since: Instant,
+}
+
+impl Highlight {
+    /// From 1 to 0
+    pub fn strength(&self) -> f32 {
+        1.0 - self.since.elapsed().div_duration_f32(HIGHLIGHT).min(1.0)
+    }
+}
+
+/// Combines tiles into rectangles as far as possible without searching for the best way.
+fn areas<T>(cells: &[(u16, u16, T)]) -> Vec<[i32; 4]> {
+    let mut rows: Vec<[i32; 4]> = vec![];
+    for (x, y, _) in cells {
+        let (x, y) = (*x as i32, *y as i32);
+        match rows.last_mut() {
+            Some(row) if row[1] == y && x == row[0] + row[2] => row[2] += 1,
+            // Undoing goes through the tiles backwards.
+            Some(row) if row[1] == y && x == row[0] - 1 => (row[0], row[2]) = (x, row[2] + 1),
+            _ => rows.push([x, y, 1, 1]),
+        }
+    }
+    let mut areas: Vec<[i32; 4]> = vec![];
+    for row in rows {
+        match areas.last_mut() {
+            Some(a) if [a[0], a[2]] == [row[0], row[2]] && row[1] == a[1] + a[3] => a[3] += 1,
+            Some(a) if [a[0], a[2]] == [row[0], row[2]] && row[1] == a[1] - 1 => {
+                (a[1], a[3]) = (row[1], a[3] + 1);
+            }
+            _ => areas.push(row),
+        }
+    }
+    areas
 }
 
 pub struct Coop {
@@ -21,8 +82,13 @@ pub struct Coop {
     /// Own client number, once connected
     id: Option<u32>,
     pub peers: BTreeMap<u32, Peer>,
+    pub highlights: Vec<Highlight>,
     last_cursor: Option<Cursor>,
+    last_held: Option<Held>,
     last_sent: Instant,
+    start: Instant,
+    /// Additional ping for testing, in milliseconds
+    fake_ping: u32,
 }
 
 pub struct Form {
@@ -41,7 +107,8 @@ impl Default for Form {
             open: false,
             name,
             address: String::new(),
-            port: DEFAULT_PORT,
+            // Scripted test runs must not get in the way of a real session.
+            port: DEFAULT_PORT + if cfg!(feature = "script") { 95 } else { 0 },
             password: String::new(),
         }
     }
@@ -64,8 +131,12 @@ impl Editor {
             server: host,
             id: None,
             peers: BTreeMap::new(),
+            highlights: vec![],
             last_cursor: None,
+            last_held: None,
             last_sent: Instant::now(),
+            start: Instant::now(),
+            fake_ping: 0,
         });
     }
 
@@ -109,7 +180,7 @@ impl Editor {
                 }
                 Ok(ToClient::Welcome { client, map, peers }) => {
                     coop.id = Some(client);
-                    let peer = |(id, name)| (id, Peer { name, cursor: None });
+                    let peer = |p: PeerInfo| (p.client, Peer::new(p.name, p.cursor, p.held));
                     coop.peers = peers.into_iter().map(peer).collect();
                     if let Some(map) = map {
                         let mut session = Session::new(*map);
@@ -124,49 +195,82 @@ impl Editor {
                         self.session.acknowledge(seq);
                     } else {
                         self.session.receive(&op);
+                        if let Op::SetCells { layer, cells } = &op {
+                            let highlight = |area| Highlight {
+                                layer: *layer,
+                                area,
+                                color: peer_color(client),
+                                since: Instant::now(),
+                            };
+                            coop.highlights
+                                .extend(areas(cells).into_iter().map(highlight));
+                            let excess = coop.highlights.len().saturating_sub(MAX_HIGHLIGHTS);
+                            coop.highlights.drain(..excess);
+                        }
                     }
                 }
-                Ok(ToClient::Cursor { client, cursor }) => {
+                Ok(ToClient::Cursor {
+                    client,
+                    time,
+                    cursor,
+                }) => {
                     if let Some(peer) = coop.peers.get_mut(&client) {
-                        peer.cursor = Some(cursor);
+                        let now = coop.start.elapsed().as_secs_f64();
+                        peer.track.push(now, time as f64 / 1000.0, cursor);
+                    }
+                }
+                Ok(ToClient::Held { client, held }) => {
+                    if let Some(peer) = coop.peers.get_mut(&client) {
+                        peer.held = held;
+                    }
+                }
+                Ok(ToClient::Latency { client, millis }) => {
+                    if let Some(peer) = coop.peers.get_mut(&client) {
+                        peer.latency = Some(millis);
                     }
                 }
                 Ok(ToClient::Joined { client, name }) => {
                     self.log.push(format!("Coop: {name} joined"));
                     self.message = Some((format!("{name} joined"), Instant::now()));
-                    coop.peers.insert(client, Peer { name, cursor: None });
+                    coop.peers.insert(client, Peer::new(name, None, None));
                 }
                 Ok(ToClient::Left { client }) => {
                     if let Some(peer) = coop.peers.remove(&client) {
                         self.notify(format!("Coop: {} left", peer.name));
                     }
                 }
-                Ok(ToClient::Rejected(_) | ToClient::Ping) => {}
+                Ok(ToClient::Rejected(_) | ToClient::Ping | ToClient::Pong(_)) => {}
             }
+        }
+        if let Some(coop) = &mut self.coop {
+            let now = coop.start.elapsed().as_secs_f64();
+            for peer in coop.peers.values_mut() {
+                peer.cursor = peer.track.advance(now);
+            }
+            coop.highlights.retain(|h| h.strength() > 0.0);
         }
     }
 
-    /// Sends local edits and, not too often, the position of the mouse.
-    pub fn send_coop(&mut self, mouse: Option<[f32; 2]>) {
+    /// Sends local edits and, not too often, what the mouse is doing.
+    pub fn send_coop(&mut self, cursor: Option<Cursor>) {
         let Some(coop) = &mut self.coop else { return };
         for (seq, op) in self.session.take_outbox() {
             coop.client.send(ToServer::Op { seq, op });
         }
-        let Some(position) = mouse.filter(|_| coop.id.is_some()) else {
+        let wait = Duration::from_secs_f64(INTERVAL);
+        if coop.id.is_none() || coop.last_sent.elapsed() < wait {
             return;
-        };
-        let cursor = Cursor {
-            position,
-            layer: self.selected,
-        };
-        if Some(&cursor) != coop.last_cursor.as_ref() {
-            let elapsed = coop.last_sent.elapsed();
-            if elapsed < CURSOR_INTERVAL {
-                self.ctx.request_repaint_after(CURSOR_INTERVAL - elapsed);
-                return;
-            }
-            coop.client.send(ToServer::Cursor(cursor));
-            (coop.last_cursor, coop.last_sent) = (Some(cursor), Instant::now());
+        }
+        coop.last_sent = Instant::now();
+        let held = self.brush.as_ref().map(|b| Held::new(&b.tiles));
+        if held != coop.last_held {
+            coop.last_held.clone_from(&held);
+            coop.client.send(ToServer::Held(held));
+        }
+        if let Some(cursor) = cursor.filter(|c| Some(c) != coop.last_cursor.as_ref()) {
+            let time = coop.client.millis();
+            coop.client.send(ToServer::Cursor { time, cursor });
+            coop.last_cursor = Some(cursor);
         }
     }
 
@@ -237,17 +341,23 @@ impl Editor {
     }
 
     fn coop_status(&mut self, ui: &mut Ui) {
-        let Some(coop) = &self.coop else { return };
+        let Some(coop) = &mut self.coop else { return };
         match (&coop.server, coop.id) {
             (_, None) => ui.label("Connecting..."),
             (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
             (None, _) => ui.label("Connected"),
         };
+        if let Some(latency) = coop.client.latency() {
+            ui.weak(format!("Your ping: {latency} ms"));
+        }
         let mut jump = None;
         for (id, peer) in &coop.peers {
             ui.horizontal(|ui| {
                 ui.colored_label(peer_color(*id), &peer.name);
-                if let Some(cursor) = peer.cursor {
+                if let Some(latency) = peer.latency {
+                    ui.weak(format!("{latency} ms"));
+                }
+                if let Some(cursor) = peer.track.latest() {
                     jump = ui
                         .small_button("Go to")
                         .clicked()
@@ -259,6 +369,16 @@ impl Editor {
         if coop.peers.is_empty() {
             ui.weak("Nobody else is here yet.");
         }
+        ui.collapsing("Testing", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Fake ping");
+                let value = DragValue::new(&mut coop.fake_ping).range(0..=1000);
+                if ui.add(value.speed(2.0).suffix(" ms")).changed() {
+                    coop.client.set_fake_ping(coop.fake_ping);
+                }
+            });
+            ui.small("Added to your own connection only.");
+        });
         if let Some(position) = jump {
             self.camera.position = position;
         }
@@ -276,5 +396,22 @@ impl Editor {
         let coop = self.coop.as_ref();
         coop.into_iter()
             .flat_map(|c| c.peers.iter().map(|(id, p)| (*id, p)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_tiles_are_combined_into_rectangles() {
+        let mut cells: Vec<_> = (3..6)
+            .flat_map(|y| (1..5).map(move |x| (x, y, ())))
+            .collect();
+        assert_eq!(areas(&cells), [[1, 3, 4, 3]]);
+        cells.reverse();
+        assert_eq!(areas(&cells), [[1, 3, 4, 3]]);
+        cells.push((9, 9, ()));
+        assert_eq!(areas(&cells), [[1, 3, 4, 3], [9, 9, 1, 1]]);
     }
 }

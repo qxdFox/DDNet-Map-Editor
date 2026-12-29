@@ -13,6 +13,7 @@ mod panels;
 mod render;
 #[cfg(feature = "script")]
 mod script;
+mod smooth;
 mod widgets;
 
 use eframe::egui;

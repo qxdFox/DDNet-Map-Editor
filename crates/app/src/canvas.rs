@@ -2,7 +2,7 @@
 
 use crate::app::Editor;
 use crate::coop::peer_color;
-use crate::render::{BRUSH, Paint, Scene};
+use crate::render::{BRUSH, Paint, Renderer, Scene, peer_brush};
 use ddmap::*;
 use eframe::egui::{
     Align2, Color32, FontId, Key, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response,
@@ -10,6 +10,8 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::Callback;
 use session::brush::{Brush, paint};
+use session::net::{Cursor, Tool};
+use std::collections::HashMap;
 
 const TILE: f32 = 32.0;
 /// Shades of the squares behind the map, the same as in DDNet's `checker.png`
@@ -34,6 +36,10 @@ enum Drag {
 pub struct State {
     drag: Drag,
     uploaded_brush: Option<Brush>,
+    /// The brushes of others, by client number
+    uploaded_peers: HashMap<u32, Tiles>,
+    /// What the others are told about the mouse
+    pub cursor: Option<Cursor>,
 }
 
 impl State {
@@ -223,8 +229,30 @@ impl Editor {
             }));
             self.draw_overlays(&painter, &world, &game, &selected_group);
         }
+        let hovered = response.hovered() || !self.canvas.is_idle();
+        self.canvas.cursor = mouse.map(|mouse| {
+            let tool = match self.canvas.drag {
+                _ if picking => Tool::Pick,
+                Drag::Grab(from) => Tool::Grab(from),
+                Drag::Fill(from) => Tool::Fill(from),
+                _ if hovered => Tool::Brush,
+                _ => Tool::Away,
+            };
+            match self.canvas.cursor {
+                // The mouse is on the tileset, not on the map.
+                Some(last) if picking => Cursor { tool, ..last },
+                _ => Cursor {
+                    position: game.world(mouse),
+                    target: world.world(mouse),
+                    layer: self.selected,
+                    tool,
+                },
+            }
+        });
+        if !picking {
+            self.draw_peer_tools(&mut renderer, &painter, window, &mut show);
+        }
         if let Some(mouse) = mouse {
-            let hovered = response.hovered() || !self.canvas.is_idle();
             if hovered {
                 self.draw_tool(
                     &mut renderer,
@@ -239,7 +267,7 @@ impl Editor {
         renderer.end_frame();
         drop(renderer);
         if !picking {
-            self.draw_peers(&painter, &game);
+            self.draw_peers(&painter, &game, window);
         }
         mouse.map(|m| game.world(m))
     }
@@ -582,11 +610,95 @@ impl Editor {
         }
     }
 
-    fn draw_peers(&self, painter: &Painter, game: &Transform) {
+    /// Converts positions in the group of a layer, if the layer exists.
+    fn layer_transform(&self, layer: Id, window: Rect) -> Option<Transform> {
+        let map = self.session.map();
+        let group = &map.groups[map.locate(layer)?.0];
+        let aspect = window.width() / window.height();
+        let view = self.camera.view(&group.props, aspect);
+        Some(Transform { view, window })
+    }
+
+    /// Brushes and selections of the others, and the tiles they have just changed.
+    fn draw_peer_tools(
+        &mut self,
+        renderer: &mut Renderer,
+        painter: &Painter,
+        window: Rect,
+        show: &mut impl FnMut(std::ops::Range<usize>) -> eframe::egui::layers::ShapeIdx,
+    ) {
+        let mut uploaded = std::mem::take(&mut self.canvas.uploaded_peers);
+        let peers = self.coop.as_ref().map(|c| &c.peers);
+        uploaded.retain(|client, _| {
+            let keep = peers.is_some_and(|p| p.contains_key(client));
+            if !keep {
+                renderer.remove_tiles(peer_brush(*client));
+            }
+            keep
+        });
+        for highlight in self.coop.iter().flat_map(|c| &c.highlights) {
+            if let Some(t) = self.layer_transform(highlight.layer, window) {
+                let color = highlight.color.gamma_multiply(highlight.strength() * 0.3);
+                painter.rect_filled(t.tiles(highlight.area), 0.0, color);
+            }
+        }
+        for (client, peer) in self.other_peers() {
+            let Some((cursor, layer)) = peer.cursor.and_then(|c| Some((c, c.layer?))) else {
+                continue;
+            };
+            let Some(t) = self.layer_transform(layer, window) else {
+                continue;
+            };
+            let color = peer_color(client);
+            if let Tool::Grab(from) | Tool::Fill(from) = cursor.tool {
+                let area = tiles_between(from, cursor.target);
+                painter.rect_filled(t.tiles(area), 0.0, color.gamma_multiply(0.3));
+                outline(painter, t.tiles(area), color);
+                continue;
+            }
+            let layer = self.session.map().layer(layer);
+            let (Tool::Brush, Some(held), Some((kind, image))) = (
+                cursor.tool,
+                &peer.held,
+                layer.and_then(|l| Some((l.tiles()?.kind, l.props.image))),
+            ) else {
+                continue;
+            };
+            let [x, y] = tile_at(cursor.target);
+            let brush = held.tiles.clone().map(|tiles| Brush { tiles });
+            if brush.as_ref().is_some_and(|b| !b.fits(kind)) {
+                continue;
+            }
+            if let Some(Brush { tiles }) = brush {
+                let id = peer_brush(client);
+                if uploaded.get(&client) != Some(&tiles) {
+                    renderer.upload_tiles(id, &tiles);
+                    uploaded.insert(client, tiles.clone());
+                }
+                let (at, tint) = ([x as f32, y as f32], [1.0, 1.0, 1.0, 0.6]);
+                show(renderer.draw_tiles(id, kind, image, tint, t.view, at, None));
+                draw_numbers(painter, &t, &Tiles { kind, ..tiles }, [x, y]);
+            }
+            let area = t.tiles([x, y, held.size[0] as i32, held.size[1] as i32]);
+            painter.rect_filled(area, 0.0, color.gamma_multiply(0.15));
+            outline(painter, area, color);
+        }
+        self.canvas.uploaded_peers = uploaded;
+    }
+
+    fn draw_peers(&self, painter: &Painter, game: &Transform, window: Rect) {
         for (id, peer) in self.other_peers() {
             let Some(cursor) = peer.cursor else { continue };
-            let at = game.screen(cursor.position);
-            let color = peer_color(id);
+            // Points at the tiles that it changes, even if their group moves differently.
+            let on_layer = cursor.layer.and_then(|l| self.layer_transform(l, window));
+            let at = match on_layer {
+                Some(t) => t.screen(cursor.target),
+                None => game.screen(cursor.position),
+            };
+            let color = match cursor.tool {
+                Tool::Away | Tool::Pick => peer_color(id).gamma_multiply(0.5),
+                _ => peer_color(id),
+            };
             let shape = vec![
                 at,
                 at + vec2(0.0, 11.0),
@@ -599,6 +711,10 @@ impl Editor {
             let text = match layer {
                 Some(layer) => format!("{} ({})", peer.name, self.layer_label(layer)),
                 None => peer.name.clone(),
+            };
+            let text = match cursor.tool {
+                Tool::Pick => format!("{text}: picking tiles"),
+                _ => text,
             };
             let galley = painter.layout_no_wrap(text, FontId::proportional(8.0), color);
             let position = at + vec2(9.0, 8.0);

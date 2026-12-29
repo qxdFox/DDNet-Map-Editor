@@ -5,29 +5,46 @@
 
 use crate::Op;
 use crate::session::{CLIENT_SHIFT, highest_id};
-use ddmap::{Id, Map};
+use ddmap::{Id, Map, Tiles};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 3;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
-const MAX_HELLO: usize = 4 * 1024;
-const MAX_MESSAGE: usize = 1 << 30;
+/// Limits of what the server accepts, before and after logging in
+const HELLO: Limit = Limit {
+    bytes: 4 * 1024,
+    tiles: 0,
+};
+const FROM_CLIENT: Limit = Limit {
+    bytes: 1 << 30,
+    tiles: 1 << 28,
+};
+/// The same for clients, which receive the whole map
+const FROM_SERVER: Limit = Limit {
+    bytes: 1 << 30,
+    tiles: 1 << 30,
+};
 const COMPRESS_FROM: usize = 512;
 const QUEUE: usize = 4096;
-const PING_INTERVAL: Duration = Duration::from_secs(5);
+/// Bigger brushes are only shown as a rectangle to the others.
+const MAX_SHOWN_BRUSH: u32 = 4096;
+/// How often clients measure their ping
+const PING_INTERVAL: Duration = Duration::from_secs(1);
+/// After how much silence the server shows that it is still there
+const KEEPALIVE: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -39,19 +56,102 @@ pub struct Login {
     pub host_token: Option<u64>,
 }
 
+/// What somebody is doing with the mouse. Positions are in the coordinates of the layer's group.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Tool {
+    /// The mouse is not on the map.
+    Away,
+    /// Choosing tiles from the tileset
+    Pick,
+    /// The brush follows the mouse.
+    Brush,
+    /// Selecting tiles for the brush, from this position to the mouse
+    Grab([f32; 2]),
+    /// Filling an area, from this position to the mouse
+    Fill([f32; 2]),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cursor {
     /// World position in the coordinates of the game group
     pub position: [f32; 2],
+    /// The same in the coordinates of the group of the selected layer, which can move differently
+    pub target: [f32; 2],
     pub layer: Option<Id>,
+    pub tool: Tool,
+}
+
+impl Cursor {
+    fn is_valid(&self) -> bool {
+        let from = match self.tool {
+            Tool::Grab(from) | Tool::Fill(from) => from,
+            _ => [0.0; 2],
+        };
+        let mut numbers = self.position.iter().chain(&self.target).chain(&from);
+        numbers.all(|v| v.is_finite() && v.abs() < 1e8)
+    }
+}
+
+/// The brush somebody holds
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    /// In tiles
+    pub size: [u32; 2],
+    /// Missing if there are too many
+    pub tiles: Option<Tiles>,
+}
+
+impl Held {
+    pub fn new(tiles: &Tiles) -> Self {
+        let small = tiles.cells.len() <= MAX_SHOWN_BRUSH as usize;
+        Self {
+            size: [tiles.width, tiles.height],
+            tiles: small.then(|| tiles.clone()),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        let [width, height] = self.size;
+        let limit = 1..=ddmap::MAX_LAYER_DIMENSION;
+        let tiles_fit = self.tiles.as_ref().is_none_or(|t| {
+            [t.width, t.height] == self.size
+                && width
+                    .checked_mul(height)
+                    .is_some_and(|n| n <= MAX_SHOWN_BRUSH && n as usize == t.cells.len())
+        });
+        limit.contains(&width) && limit.contains(&height) && tiles_fit
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerInfo {
+    pub client: u32,
+    pub name: String,
+    pub cursor: Option<Cursor>,
+    pub held: Option<Held>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ToServer {
-    Hello { protocol: u32, login: Login },
-    Op { seq: u64, op: Op },
-    Cursor(Cursor),
-    Ping,
+    Hello {
+        protocol: u32,
+        login: Login,
+    },
+    Op {
+        seq: u64,
+        op: Op,
+    },
+    /// With the time on the sender's clock in milliseconds
+    Cursor {
+        time: u32,
+        cursor: Cursor,
+    },
+    Held(Option<Held>),
+    /// `latency` is the result of the previous ping in milliseconds.
+    Ping {
+        time: u32,
+        latency: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,7 +159,7 @@ pub enum ToClient {
     Welcome {
         client: u32,
         map: Option<Box<Map>>,
-        peers: Vec<(u32, String)>,
+        peers: Vec<PeerInfo>,
     },
     Rejected(String),
     Op {
@@ -69,7 +169,17 @@ pub enum ToClient {
     },
     Cursor {
         client: u32,
+        time: u32,
         cursor: Cursor,
+    },
+    Held {
+        client: u32,
+        held: Option<Held>,
+    },
+    /// Time in milliseconds a message of this client needs to the server and back
+    Latency {
+        client: u32,
+        millis: u32,
     },
     Joined {
         client: u32,
@@ -78,7 +188,35 @@ pub enum ToClient {
     Left {
         client: u32,
     },
+    /// Only shows that the server is still there
     Ping,
+    /// The answer to a ping, with the time it was sent
+    Pong(u32),
+}
+
+impl ToClient {
+    /// Whether this is replaced by a newer message soon anyway
+    fn is_optional(&self) -> bool {
+        matches!(self, Self::Cursor { .. } | Self::Latency { .. })
+    }
+
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Cursor { cursor, .. } => cursor.is_valid(),
+            Self::Held { held, .. } => held.as_ref().is_none_or(Held::is_valid),
+            Self::Welcome { peers, .. } => peers.iter().all(|p| {
+                p.cursor.as_ref().is_none_or(Cursor::is_valid)
+                    && p.held.as_ref().is_none_or(Held::is_valid)
+            }),
+            _ => true,
+        }
+    }
+}
+
+struct Limit {
+    bytes: usize,
+    /// They are stored in a compact way, so few bytes can be many tiles.
+    tiles: usize,
 }
 
 /// Frame: length (u32), whether the content is compressed (u8), content.
@@ -96,12 +234,12 @@ fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: usize) -> io::Result<T> {
+fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: Limit) -> io::Result<T> {
     let invalid = |text: &str| io::Error::new(io::ErrorKind::InvalidData, text);
     let mut header = [0; 5];
     stream.read_exact(&mut header)?;
     let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-    if len > limit {
+    if len > limit.bytes {
         return Err(invalid("message is too large"));
     }
     // Grows with the data that really arrives instead of trusting the announced length.
@@ -113,14 +251,15 @@ fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: usize) -> io
     if header[4] != 0 {
         let mut plain = vec![];
         flate2::read::ZlibDecoder::new(&content[..])
-            .take(limit as u64 + 1)
+            .take(limit.bytes as u64 + 1)
             .read_to_end(&mut plain)?;
-        if plain.len() > limit {
+        if plain.len() > limit.bytes {
             return Err(invalid("message is too large"));
         }
         content = plain;
     }
-    postcard::from_bytes(&content).map_err(|_| invalid("message is malformed"))
+    ddmap::runs::with_limit(limit.tiles, || postcard::from_bytes(&content))
+        .map_err(|_| invalid("message is malformed"))
 }
 
 fn configure(stream: &TcpStream) -> io::Result<()> {
@@ -242,7 +381,7 @@ impl Accept {
     fn serve(&self, client: u32, mut stream: TcpStream) -> io::Result<()> {
         configure(&stream)?;
         stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
-        let ToServer::Hello { protocol, login } = read_message(&mut stream, MAX_HELLO)? else {
+        let ToServer::Hello { protocol, login } = read_message(&mut stream, HELLO)? else {
             return Ok(());
         };
         let is_host = login.host_token == Some(self.host_token);
@@ -264,7 +403,7 @@ impl Accept {
             login,
             stream: stream.try_clone()?,
         });
-        while let Ok(message) = read_message(&mut stream, MAX_MESSAGE) {
+        while let Ok(message) = read_message(&mut stream, FROM_CLIENT) {
             if self
                 .events
                 .send(Event::Message { client, message })
@@ -280,6 +419,10 @@ impl Accept {
 
 struct Member {
     name: String,
+    cursor: Option<Cursor>,
+    held: Option<Held>,
+    /// Has received the map. Before that, optional messages would only pile up.
+    ready: Arc<AtomicBool>,
     queue: SyncSender<Arc<Vec<u8>>>,
     stream: TcpStream,
 }
@@ -308,10 +451,30 @@ impl Room {
                             op.apply(&mut self.map);
                             self.broadcast(None, &ToClient::Op { client, seq, op });
                         }
-                        ToServer::Cursor(cursor) => {
-                            self.broadcast(Some(client), &ToClient::Cursor { client, cursor });
+                        ToServer::Cursor { time, cursor } if cursor.is_valid() => {
+                            if let Some(member) = self.clients.get_mut(&client) {
+                                member.cursor = Some(cursor);
+                            }
+                            let message = ToClient::Cursor {
+                                client,
+                                time,
+                                cursor,
+                            };
+                            self.broadcast(Some(client), &message);
                         }
-                        ToServer::Hello { .. } | ToServer::Ping => {}
+                        ToServer::Held(held) if held.as_ref().is_none_or(Held::is_valid) => {
+                            if let Some(member) = self.clients.get_mut(&client) {
+                                member.held.clone_from(&held);
+                            }
+                            self.broadcast(Some(client), &ToClient::Held { client, held });
+                        }
+                        ToServer::Ping { time, latency } => {
+                            self.answer_ping(client, time);
+                            if let Some(millis) = latency {
+                                self.broadcast(Some(client), &ToClient::Latency { client, millis });
+                            }
+                        }
+                        ToServer::Hello { .. } | ToServer::Cursor { .. } | ToServer::Held(_) => {}
                     }
                 }
                 Event::Message { .. } => {}
@@ -350,20 +513,28 @@ impl Room {
             peers: self
                 .clients
                 .iter()
-                .map(|(id, m)| (*id, m.name.clone()))
+                .map(|(id, m)| PeerInfo {
+                    client: *id,
+                    name: m.name.clone(),
+                    cursor: m.cursor,
+                    held: m.held.clone(),
+                })
                 .collect(),
         };
         let (queue, frames) = sync_channel::<Arc<Vec<u8>>>(QUEUE);
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
+        let ready = Arc::new(AtomicBool::new(false));
+        let is_ready = ready.clone();
         std::thread::spawn(move || {
             // Encoding the whole map takes a while, so it does not happen on the room's thread.
-            let Ok(welcome) = encode(&welcome) else {
-                return;
-            };
-            if writer.write_all(&welcome).is_ok() {
-                write_frames(&mut writer, &frames, &ToClient::Ping, Ok);
+            let frame = encode(&welcome);
+            // Otherwise it would share the layers, and the first edit of each had to copy it.
+            drop(welcome);
+            if frame.is_ok_and(|f| writer.write_all(&f).is_ok()) {
+                is_ready.store(true, Ordering::Relaxed);
+                write_frames(&mut writer, &frames);
             }
             let _ = writer.shutdown(Shutdown::Both);
         });
@@ -378,6 +549,9 @@ impl Room {
             client,
             Member {
                 name,
+                cursor: None,
+                held: None,
+                ready,
                 queue,
                 stream,
             },
@@ -391,19 +565,28 @@ impl Room {
         }
     }
 
+    fn answer_ping(&mut self, client: u32, time: u32) {
+        if let (Some(member), Ok(frame)) =
+            (self.clients.get(&client), encode(&ToClient::Pong(time)))
+        {
+            let _ = member.queue.try_send(Arc::new(frame));
+        }
+    }
+
     fn broadcast(&mut self, except: Option<u32>, message: &ToClient) {
         let Ok(frame) = encode(message).map(Arc::new) else {
             return;
         };
         let mut lost = vec![];
         for (client, member) in &self.clients {
-            if Some(*client) == except {
+            let waits = message.is_optional() && !member.ready.load(Ordering::Relaxed);
+            if Some(*client) == except || waits {
                 continue;
             }
             match member.queue.try_send(frame.clone()) {
                 Ok(()) => {}
-                // Cursors are outdated soon anyway, but nobody may miss an edit.
-                Err(TrySendError::Full(_)) if matches!(message, ToClient::Cursor { .. }) => {}
+                // Nobody may miss an edit, but the rest is outdated soon.
+                Err(TrySendError::Full(_)) if message.is_optional() => {}
                 Err(_) => lost.push(*client),
             }
         }
@@ -411,21 +594,89 @@ impl Room {
     }
 }
 
-/// Sends everything from the channel until it closes, and a ping whenever there is nothing to do.
-fn write_frames<T, F: AsRef<Vec<u8>>, P: Serialize>(
-    stream: &mut TcpStream,
-    messages: &Receiver<T>,
-    ping: &P,
-    frame: impl Fn(T) -> io::Result<F>,
-) {
+/// Sends everything from the channel until it closes, and a sign of life when there is nothing.
+fn write_frames(stream: &mut TcpStream, frames: &Receiver<Arc<Vec<u8>>>) {
     loop {
-        let result = match messages.recv_timeout(PING_INTERVAL) {
-            Ok(message) => frame(message).and_then(|f| stream.write_all(f.as_ref())),
-            Err(RecvTimeoutError::Timeout) => encode(ping).and_then(|f| stream.write_all(&f)),
+        let result = match frames.recv_timeout(KEEPALIVE) {
+            Ok(frame) => stream.write_all(&frame),
+            Err(RecvTimeoutError::Timeout) => {
+                encode(&ToClient::Ping).and_then(|f| stream.write_all(&f))
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if result.is_err() {
             return;
+        }
+    }
+}
+
+/// What the client's threads share with the editor
+struct Link {
+    start: Instant,
+    /// `u32::MAX` until it is known
+    latency: AtomicU32,
+    fake_ping: AtomicU32,
+}
+
+impl Link {
+    fn millis(&self) -> u32 {
+        self.start.elapsed().as_millis() as u32
+    }
+
+    fn latency(&self) -> Option<u32> {
+        Some(self.latency.load(Ordering::Relaxed)).filter(|l| *l != u32::MAX)
+    }
+
+    /// How long to hold back a message: half of the fake ping, as this happens in both
+    /// directions. Like on a bad connection, it varies by up to 40%, and one of a hundred
+    /// messages takes a whole ping longer, as if it had been lost and sent again.
+    fn delay(&self) -> Duration {
+        let ping = self.fake_ping.load(Ordering::Relaxed) as f32;
+        if ping == 0.0 {
+            return Duration::ZERO;
+        }
+        let random = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0);
+        let uneven = (random >> 32) as f32 / u32::MAX as f32;
+        let lost = if random % 100 == 0 { ping } else { 0.0 };
+        Duration::from_secs_f32((ping * (0.5 + 0.2 * uneven) + lost) / 1000.0)
+    }
+}
+
+/// Sends the messages of the editor and pings until the channel closes.
+fn write_messages(stream: &mut TcpStream, messages: &Receiver<ToServer>, link: &Link) {
+    let mut queue = VecDeque::<(Instant, ToServer)>::new();
+    let mut next_ping = Instant::now();
+    // Like TCP, the fake delay never changes the order.
+    let push = |queue: &mut VecDeque<(Instant, ToServer)>, message| {
+        let due = Instant::now() + link.delay();
+        let due = queue.back().map_or(due, |(last, _)| due.max(*last));
+        queue.push_back((due, message));
+    };
+    let mut send = |message: &ToServer| encode(message).and_then(|f| stream.write_all(&f)).is_ok();
+    loop {
+        if Instant::now() >= next_ping {
+            let ping = ToServer::Ping {
+                time: link.millis(),
+                latency: link.latency(),
+            };
+            push(&mut queue, ping);
+            next_ping = Instant::now() + PING_INTERVAL;
+        }
+        while queue.front().is_some_and(|(due, _)| *due <= Instant::now()) {
+            if !queue.pop_front().is_some_and(|(_, message)| send(&message)) {
+                return;
+            }
+        }
+        let until = queue
+            .front()
+            .map_or(next_ping, |(due, _)| next_ping.min(*due));
+        match messages.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(message) => push(&mut queue, message),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                queue.iter().all(|(_, message)| send(message));
+                return;
+            }
         }
     }
 }
@@ -435,6 +686,7 @@ pub struct Client {
     sender: Option<Sender<ToServer>>,
     receiver: Receiver<Result<ToClient, String>>,
     stream: Arc<Mutex<Option<TcpStream>>>,
+    link: Arc<Link>,
 }
 
 impl Client {
@@ -444,14 +696,34 @@ impl Client {
         let (events, receiver) = channel();
         let shared = Arc::new(Mutex::new(None));
         let stream = shared.clone();
+        let link = Arc::new(Link {
+            start: Instant::now(),
+            latency: AtomicU32::new(u32::MAX),
+            fake_ping: AtomicU32::new(0),
+        });
+        let (arrivals, arrived) = channel::<(Instant, Result<ToClient, String>)>();
+        let reader_link = link.clone();
         std::thread::spawn(move || {
-            let result = run_client(&address, login, outgoing, &shared, |message| {
-                let sent = events.send(Ok(message)).is_ok();
-                wake();
-                sent
+            let result = run_client(&address, login, outgoing, &shared, reader_link, |message| {
+                arrivals.send((Instant::now(), Ok(message))).is_ok()
             });
             if let Err(e) = result {
-                let _ = events.send(Err(e));
+                let _ = arrivals.send((Instant::now(), Err(e)));
+            }
+        });
+        let shared_link = link.clone();
+        std::thread::spawn(move || {
+            for (time, message) in arrived {
+                let due = time + shared_link.delay();
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                if let Ok(ToClient::Pong(sent)) = message {
+                    let latency = shared_link.millis().saturating_sub(sent);
+                    shared_link.latency.store(latency, Ordering::Relaxed);
+                    continue;
+                }
+                if events.send(message).is_err() {
+                    return;
+                }
                 wake();
             }
         });
@@ -459,7 +731,23 @@ impl Client {
             sender: Some(sender),
             receiver,
             stream,
+            link,
         }
+    }
+
+    /// Milliseconds a message needs to the server and back, once it is known
+    pub fn latency(&self) -> Option<u32> {
+        self.link.latency()
+    }
+
+    /// The time for [`ToServer::Cursor`]
+    pub fn millis(&self) -> u32 {
+        self.link.millis()
+    }
+
+    /// Delays everything as if the ping was higher by this many milliseconds, for testing.
+    pub fn set_fake_ping(&self, millis: u32) {
+        self.link.fake_ping.store(millis, Ordering::Relaxed);
     }
 
     pub fn send(&self, message: ToServer) {
@@ -502,6 +790,7 @@ fn run_client(
     login: Login,
     outgoing: Receiver<ToServer>,
     shared: &Mutex<Option<TcpStream>>,
+    link: Arc<Link>,
     deliver: impl Fn(ToClient) -> bool,
 ) -> Result<(), String> {
     let mut last_error = "unknown address".to_string();
@@ -528,15 +817,14 @@ fn run_client(
 
     let mut writer = stream.try_clone().map_err(lost)?;
     std::thread::spawn(move || {
-        write_frames(&mut writer, &outgoing, &ToServer::Ping, |m| {
-            encode(&m).map(Arc::new)
-        });
+        write_messages(&mut writer, &outgoing, &link);
         let _ = writer.shutdown(Shutdown::Both);
     });
     loop {
-        match read_message(&mut stream, MAX_MESSAGE) {
+        match read_message(&mut stream, FROM_SERVER) {
             Ok(ToClient::Rejected(reason)) => return Err(reason),
             Ok(ToClient::Ping) => {}
+            Ok(message) if !message.is_valid() => {}
             Ok(message) => {
                 if !deliver(message) {
                     return Ok(());

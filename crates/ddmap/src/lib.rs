@@ -5,6 +5,7 @@
 pub mod datafile;
 mod load;
 mod model;
+pub mod runs;
 mod save;
 
 pub use model::*;

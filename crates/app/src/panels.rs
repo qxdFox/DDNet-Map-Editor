@@ -2,6 +2,7 @@
 
 use crate::app::{Action, Editor, Mode, Panel};
 use crate::assets;
+use crate::coop::peer_color;
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::{
@@ -523,6 +524,22 @@ impl Editor {
             })
             .collect();
         let group_ids: Vec<Id> = groups.iter().map(|g| g.0).collect();
+        let peers: Vec<(Id, Color32, String)> = self
+            .other_peers()
+            .filter_map(|(id, p)| Some((p.cursor?.layer?, peer_color(id), p.name.clone())))
+            .collect();
+        // Marks the layers others are working on.
+        let mark = |ui: &Ui, rect: Rect, response: &Response, layers: &[Id]| {
+            let here = || peers.iter().filter(|p| layers.contains(&p.0));
+            for (i, (_, color, _)) in here().enumerate() {
+                let at = rect.right_center() - vec2(5.0 + 6.0 * i as f32, 0.0);
+                ui.painter().circle(at, 2.5, *color, (0.5, Color32::BLACK));
+            }
+            if response.hovered() && here().next().is_some() {
+                let names: Vec<&str> = here().map(|p| p.2.as_str()).collect();
+                set_tooltip(ui.ctx(), &format!("Working here: {}", names.join(", ")));
+            }
+        };
         ui.spacing_mut().item_spacing.y = 2.0;
         let width = ui.available_width();
         let row = |ui: &mut Ui| ui.allocate_space(vec2(width, ROW)).1;
@@ -543,6 +560,10 @@ impl Editor {
                 .margin(5.0)
                 .corners(Corners::Right);
             let response = button.show(ui, rect, ("group", id));
+            if collapsed {
+                let ids: Vec<Id> = layers.iter().map(|l| l.id).collect();
+                mark(ui, rect, &response, &ids);
+            }
             if response.double_clicked() && !self.collapsed.remove(&id) {
                 self.collapsed.insert(id);
             } else if response.clicked() && !active {
@@ -566,6 +587,7 @@ impl Editor {
                         .margin(5.0)
                         .corners(Corners::Right);
                     let response = button.show(ui, rect, ("layer", layer.id));
+                    mark(ui, rect, &response, &[layer.id]);
                     if response.clicked() || response.secondary_clicked() {
                         self.selected = Some(layer.id);
                     }

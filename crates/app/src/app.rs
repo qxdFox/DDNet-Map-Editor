@@ -688,7 +688,7 @@ impl eframe::App for Editor {
                         self.show_panel(ui, panel);
                     }
                 }
-                self.send_coop(mouse);
+                self.send_coop(self.canvas.cursor);
             });
         self.coop_window();
         self.confirm_window();

@@ -397,7 +397,7 @@ impl Renderer {
             }
         }
         self.tiles
-            .retain(|id, _| *id == BRUSH || map.layer(*id).is_some());
+            .retain(|id, _| *id == BRUSH || id.0 > PEER_BRUSHES || map.layer(*id).is_some());
         self.quads.retain(|id, _| map.layer(*id).is_some());
         for layer in map.layers() {
             if self.tiles.contains_key(&layer.id) || self.quads.contains_key(&layer.id) {
@@ -409,6 +409,10 @@ impl Renderer {
                 LayerContent::Sounds { .. } => {}
             }
         }
+    }
+
+    pub fn remove_tiles(&mut self, id: Id) {
+        self.tiles.remove(&id);
     }
 
     /// Uploads a complete tile layer, reusing its textures if the size is the same.
@@ -775,6 +779,12 @@ impl Renderer {
 
 /// Id under which the brush is uploaded. Ids of maps start at 1.
 pub const BRUSH: Id = Id(0);
+/// The brushes of others are uploaded with ids above this one, plus their client number.
+const PEER_BRUSHES: u64 = u64::MAX - u32::MAX as u64 - 1;
+
+pub fn peer_brush(client: u32) -> Id {
+    Id(PEER_BRUSHES + 1 + client as u64)
+}
 
 fn bind_texture(
     device: &wgpu::Device,

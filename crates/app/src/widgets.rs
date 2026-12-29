@@ -172,7 +172,7 @@ fn tooltip_id() -> Id {
 }
 
 /// Like DDNet, tooltips are not shown at the mouse but in the status bar.
-fn set_tooltip(ctx: &Context, text: &str) {
+pub fn set_tooltip(ctx: &Context, text: &str) {
     ctx.data_mut(|d| d.insert_temp(tooltip_id(), text.to_owned()));
 }
 

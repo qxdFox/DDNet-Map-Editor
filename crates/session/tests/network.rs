@@ -204,3 +204,133 @@ fn stopping_ends_the_session_and_frees_the_port() {
     )
     .unwrap();
 }
+
+fn cursor(x: f32) -> Cursor {
+    Cursor {
+        position: [x, 0.0],
+        target: [x, 0.0],
+        layer: Some(GAME),
+        tool: Tool::Brush,
+    }
+}
+
+/// Like the biggest existing maps, which have about 260 million tiles
+#[test]
+fn huge_maps_can_be_joined() {
+    let mut map = Map::default_map();
+    let (width, height) = (5000, 5000);
+    let mut tiles = Tiles::new(TilesKind::Tiles, width, height);
+    for (i, cell) in tiles.cells_mut().iter_mut().enumerate().step_by(997) {
+        cell.index = i as u8;
+    }
+    for i in 0..12 {
+        map.groups[0].layers.push(Layer {
+            id: Id(1000 + i),
+            props: LayerProps::default(),
+            content: LayerContent::Tiles(tiles.clone()),
+        });
+    }
+    let server = Server::start(
+        map.clone(),
+        std::net::Ipv4Addr::LOCALHOST,
+        0,
+        "secret".into(),
+    )
+    .unwrap();
+    let (_a, _, session) = join(&server, "a");
+    assert!(session.map() == &map);
+}
+
+#[test]
+fn others_see_cursor_and_brush() {
+    let server = Server::start(
+        Map::default_map(),
+        std::net::Ipv4Addr::LOCALHOST,
+        0,
+        "secret".into(),
+    )
+    .unwrap();
+    let (a, a_id, _) = join(&server, "a");
+    let (b, ..) = join(&server, "b");
+    let held = Held::new(&Tiles::new(TilesKind::Game, 3, 2));
+    // Broken ones must not reach anybody.
+    let mut broken = held.clone();
+    broken.size = [70, 70];
+    a.send(ToServer::Held(Some(broken)));
+    a.send(ToServer::Cursor {
+        time: 1,
+        cursor: cursor(f32::NAN),
+    });
+    a.send(ToServer::Held(Some(held.clone())));
+    a.send(ToServer::Cursor {
+        time: 2,
+        cursor: cursor(5.0),
+    });
+    let mut seen = vec![];
+    while seen.len() < 2 {
+        match next(&b).unwrap() {
+            ToClient::Held { client, held: h } => {
+                assert_eq!((client, h.as_ref()), (a_id, Some(&held)));
+                seen.push("held");
+            }
+            ToClient::Cursor {
+                client,
+                time,
+                cursor: c,
+            } => {
+                assert_eq!((client, time, c), (a_id, 2, cursor(5.0)));
+                seen.push("cursor");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(seen, ["held", "cursor"]);
+    // Somebody who joins later sees them as well.
+    let c = Client::connect(
+        format!("127.0.0.1:{}", server.port()),
+        login("c", "secret"),
+        || {},
+    );
+    let Ok(ToClient::Welcome { peers, .. }) = next(&c) else {
+        panic!("not welcome")
+    };
+    let info = peers.iter().find(|p| p.client == a_id).unwrap();
+    assert_eq!(
+        (info.cursor, info.held.as_ref()),
+        (Some(cursor(5.0)), Some(&held))
+    );
+}
+
+#[test]
+fn edits_stay_in_order_with_fake_ping() {
+    let server = Server::start(
+        Map::default_map(),
+        std::net::Ipv4Addr::LOCALHOST,
+        0,
+        "secret".into(),
+    )
+    .unwrap();
+    let (a, a_id, mut a_session) = join(&server, "a");
+    let (b, b_id, mut b_session) = join(&server, "b");
+    a.set_fake_ping(200);
+    b.set_fake_ping(80);
+    for i in 0..100 {
+        paint(&mut a_session, &a, i % 20, 1);
+        paint(&mut b_session, &b, i * 7 % 20, 2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    sync(&a, a_id, &mut a_session, 200);
+    sync(&b, b_id, &mut b_session, 200);
+    let (_c, _, c_session) = join(&server, "c");
+    assert!(a_session.map() == b_session.map());
+    assert!(a_session.map() == c_session.map());
+    // Measured with the next ping, which can take a second.
+    let start = Instant::now();
+    while a.latency().is_none_or(|l| l < 200) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "ping not measured"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
