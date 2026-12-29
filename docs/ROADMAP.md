@@ -21,7 +21,29 @@ In the suggested order:
 - Encryption
 - Read-only guests, and removing somebody
 - Reconnecting after the connection was lost
-- Chat, and following somebody's view
+- Following somebody's view
+
+## Testing maps inside of the editor
+
+For later, after the editor itself is complete. Playing the map that is being edited, without
+starting DDNet: editor, local server and client in one, with DDNet's physics but without its
+network protocol.
+
+- DDNet's physics for all tiles, with fixed ticks and the same results as the game. Open question:
+  whether the fast physics by Teero can be used (license, language, how complete it is).
+- Input like in the client, with the binds from the player's own DDNet settings, which are only read
+- Client commands: `bind`, `exec`, `toggle`, `+toggle` and whatever else common binds need
+- All dummy features: switching, copying moves, hammerfly, deepfly and so on
+- A console like in DDNet, which also works while editing
+- Hookline, and switching between the entities and the default view
+- Playing together in coop
+- A simple chat in coop, at the bottom left of the map or opened
+
+Not needed: skins, scoreboard, kill messages and other things that only make the game look nicer.
+
+What this means for the code until then: the physics become a crate of their own next to `session`,
+which only needs `ddmap` and knows nothing about windows or the network. Map data and coop must
+stay independent of the interface.
 
 ## New tools
 
