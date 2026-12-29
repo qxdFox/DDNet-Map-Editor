@@ -12,12 +12,14 @@ mod documents;
 mod pace;
 mod panels;
 mod proof;
+mod quad_tools;
 mod quads;
 mod render;
 #[cfg(feature = "script")]
 mod script;
 mod settings;
 mod smooth;
+mod tools;
 mod widgets;
 
 use eframe::egui;

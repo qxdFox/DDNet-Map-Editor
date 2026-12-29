@@ -2,12 +2,15 @@
 
 use crate::app::Editor;
 use crate::canvas::{TILE, Transform, outline};
+use crate::quad_tools::{
+    Alignment, Knife, Point, align, is_inside, knife_position, rectangle_points, slice,
+};
 use crate::render::{BRUSH, Renderer};
 use crate::widgets::{line_width, set_tooltip, snap};
 use ddmap::*;
 use eframe::egui::{
-    Color32, DragValue, Grid, Id as WidgetId, Key, Mesh, Order, Painter, Popup, PopupCloseBehavior,
-    Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, style::StyleModifier,
+    Color32, Context, DragValue, Grid, Id as WidgetId, Key, Mesh, Order, Painter, Popup,
+    PopupCloseBehavior, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, style::StyleModifier,
 };
 use session::Op;
 use std::collections::{HashMap, HashSet};
@@ -18,11 +21,14 @@ const PIVOT: usize = 4;
 /// move before it drags.
 const REACH: f32 = 500.0;
 const DRAG_START: f32 = 20.0;
+/// How close quads have to be to snap to others, in points and at least in world units
+const SNAP: [f32; 2] = [10.0, 5.0];
+/// How close the knife has to be to snap to an edge, in points
+const KNIFE_REACH: f32 = 4.0;
 /// Size of the squares at the points of quads
 const HANDLE: f32 = 5.0;
 const MAX_VALUE: i32 = 1_000_000;
 
-type Point = [i32; 2];
 /// A quad and one of its points
 type Handle = (Id, usize);
 
@@ -39,6 +45,7 @@ enum Drag {
         now: Point,
         points: HashMap<Id, [Point; 5]>,
         moved: [bool; 5],
+        snapping: Snapping,
     },
     Texture {
         start: [f32; 2],
@@ -53,6 +60,17 @@ enum Drag {
     Area([f32; 2]),
 }
 
+/// What a drag can snap to, which does not change until it ends
+struct Snapping {
+    /// The points of what is moved, before it was moved
+    points: Vec<Point>,
+    targets: Vec<Point>,
+    /// Around the moved quads
+    bounds: Option<[i32; 4]>,
+    /// For drawing it
+    current: Alignment,
+}
+
 #[derive(Default)]
 pub struct State {
     /// The layer that everything here is about
@@ -65,8 +83,11 @@ pub struct State {
     menu: Option<(Handle, Pos2)>,
     mouse: Pos2,
     uploaded_brush: Vec<Quad>,
+    /// Where the knife would cut with a click
+    knife_at: Option<[f64; 2]>,
     /// The button for a new quad was clicked.
     pub add: bool,
+    knife: Option<Knife>,
 }
 
 impl State {
@@ -346,6 +367,11 @@ impl Editor {
             self.canvas.quads.hot = None;
             return;
         }
+        if self.canvas.quads.knife.is_some() {
+            self.canvas.quads.hot = None;
+            let clicked = inside && pressed && !modifiers.command;
+            return self.use_knife(ctx, t, at, clicked, secondary, modifiers.alt);
+        }
         let shortcut = key(true, Key::Q);
         if self.canvas.is_idle() && (std::mem::take(&mut self.canvas.quads.add) || shortcut) {
             let position = match shortcut && inside {
@@ -423,10 +449,12 @@ impl Editor {
                 origin,
                 points,
                 moved,
+                mut snapping,
                 ..
             } => {
                 let mut target = at;
-                if self.show_grid && !modifiers.alt {
+                let on_grid = self.show_grid && !modifiers.alt;
+                if on_grid {
                     let spacing = TILE * self.grid_factor as f32;
                     target = target.map(|v| (v / spacing).round() * spacing);
                 }
@@ -435,6 +463,17 @@ impl Editor {
                     let vertical = offset[0].unsigned_abs() < offset[1].unsigned_abs();
                     offset[!vertical as usize] = 0;
                 }
+                let reach = (SNAP[0] * t.scale()).max(SNAP[1]) * 1024.0;
+                let reach = if on_grid { 0 } else { reach as i32 };
+                let current: Vec<Point> = snapping.points.iter().map(|p| add(*p, offset)).collect();
+                // An axis that is locked with shift must not be moved by snapping.
+                let locked = offset.map(|v| modifiers.shift && v == 0);
+                snapping.current = align(
+                    &current,
+                    &snapping.targets,
+                    locked.map(|locked| if locked { 0 } else { reach }),
+                );
+                offset = add(offset, snapping.current.shift);
                 self.change_quads("Move quads", |quad| {
                     let Some(old) = points.get(&quad.id) else {
                         return;
@@ -450,6 +489,7 @@ impl Editor {
                     now: add(origin, offset),
                     points,
                     moved,
+                    snapping,
                 }
             }
             Drag::Texture { start, texcoords } => {
@@ -533,17 +573,130 @@ impl Editor {
         }
         let points = self.quad_points();
         self.doc.session.begin_group("Move quads");
+        let moved = std::array::from_fn(|i| match (handle.1, i) {
+            (PIVOT, PIVOT) => true,
+            (PIVOT, _) => !shift,
+            (_, PIVOT) => false,
+            _ => corners[i],
+        });
         Drag::Move {
             handle,
             origin,
             now: origin,
+            snapping: self.prepare_snapping(&points, moved),
             points,
-            moved: std::array::from_fn(|i| match (handle.1, i) {
-                (PIVOT, PIVOT) => true,
-                (PIVOT, _) => !shift,
-                (_, PIVOT) => false,
-                _ => corners[i],
-            }),
+            moved,
+        }
+    }
+
+    /// Whole quads snap with the rectangle around them to those of others, single points to points.
+    fn prepare_snapping(&self, moved: &HashMap<Id, [Point; 5]>, which: [bool; 5]) -> Snapping {
+        let whole = which == [true; 5];
+        let around = |points: &[Point; 5]| bounds(&points[..PIVOT]);
+        let bounds = whole.then(|| bounds(moved.values().flat_map(|p| &p[..PIVOT])));
+        let mut snapping = Snapping {
+            points: vec![],
+            targets: vec![],
+            bounds,
+            current: Alignment::default(),
+        };
+        if !self.settings.align_quads {
+            return snapping;
+        }
+        let chosen = |i: &usize| which[*i];
+        snapping.points = match bounds {
+            Some(bounds) => rectangle_points(bounds).into(),
+            None => {
+                let points = |p: &[Point; 5]| (0..5).filter(chosen).map(|i| p[i]).collect();
+                moved.values().flat_map::<Vec<Point>, _>(points).collect()
+            }
+        };
+        for quad in self.quads().unwrap_or_default() {
+            let selected = moved.contains_key(&quad.id);
+            let targets = &mut snapping.targets;
+            if whole {
+                if !selected {
+                    targets.extend(rectangle_points(around(&quad.points)));
+                }
+                continue;
+            }
+            let fixed = (0..5).filter(|i| !selected || !which[*i]);
+            targets.extend(fixed.map(|i| quad.points[i]));
+            if !selected {
+                targets.push(rectangle_points(around(&quad.points))[PIVOT]);
+            }
+        }
+        snapping
+    }
+
+    fn use_knife(
+        &mut self,
+        ctx: &Context,
+        t: &Transform,
+        mouse: [f32; 2],
+        clicked: bool,
+        secondary: bool,
+        ignore_grid: bool,
+    ) {
+        let text = "Left click inside the quad to select an area to slice. Hold alt to ignore grid. Right click to leave knife mode.";
+        set_tooltip(ctx, text);
+        let Some(mut knife) = self.canvas.quads.knife.take() else {
+            return;
+        };
+        let find = |q: &&Quad| q.id == knife.quad;
+        let quad = self.quads().unwrap_or_default().iter().find(find).copied();
+        let (Some(quad), false) = (quad, secondary) else {
+            return;
+        };
+        let grid = self.show_grid && !ignore_grid;
+        let grid = grid.then_some((TILE * self.grid_factor as f32) as f64);
+        let reach = (KNIFE_REACH * t.scale()) as f64;
+        self.canvas.quads.knife_at = knife_position(&quad, mouse.map(f64::from), grid, reach);
+        if let (true, Some(point)) = (clicked, self.canvas.quads.knife_at) {
+            // The same point twice would leave nothing to cut out.
+            if !knife.points.contains(&point) {
+                knife.points.push(point);
+            }
+        }
+        if let Ok(points) = knife.points[..].try_into() {
+            let id = self.doc.session.new_id();
+            if let Some(new) = slice(&quad, points, id) {
+                self.insert_quads("Slice quad", vec![new]);
+            }
+            knife.points.clear();
+        }
+        self.canvas.quads.knife = Some(knife);
+    }
+
+    fn draw_knife(&self, painter: &Painter, t: &Transform, knife: &Knife, quad: &Quad) {
+        let scale = painter.pixels_per_point();
+        let screen = |p: [f64; 2]| t.screen(p.map(|v| v as f32));
+        let line = |a, b, color| {
+            painter.line_segment(
+                [screen(a), screen(b)],
+                Stroke::new(line_width(scale), color),
+            );
+        };
+        let corners = [0, 1, 3, 2].map(|i| quad.points[i].map(|v| v as f64 / 1024.0));
+        for i in 0..4 {
+            line(
+                corners[i],
+                corners[(i + 1) % 4],
+                Color32::from_rgb(255, 128, 0),
+            );
+        }
+        let next = self.canvas.quads.knife_at.filter(|p| is_inside(quad, *p));
+        let points: Vec<[f64; 2]> = knife.points.iter().copied().chain(next).collect();
+        for pair in points.windows(2) {
+            line(pair[0], pair[1], Color32::WHITE);
+        }
+        if points.len() == 4 {
+            line(points[3], points[0], Color32::WHITE);
+        }
+        let size = Vec2::splat((HANDLE * scale).round() / scale);
+        for point in points {
+            let corner = snap(scale, screen(point) - size / 2.0);
+            painter.rect_filled(Rect::from_min_size(corner, size), 0.0, Color32::BLUE);
         }
     }
 
@@ -643,10 +796,26 @@ impl Editor {
                 mesh.add_colored_rect(rect, color);
             }
         };
-        if let Drag::Move { origin, now, .. } = &state.drag {
+        let red = Color32::from_rgb(255, 0, 25);
+        if let Drag::Move {
+            origin,
+            now,
+            snapping,
+            ..
+        } = &state.drag
+        {
+            for line in &snapping.current.lines {
+                let line = line.map(|p| snap(scale, t.screen(world(p))));
+                painter.line_segment(line, Stroke::new(border, red));
+            }
+            if let (Some(b), true) = (snapping.bounds, self.settings.show_quad_bounds) {
+                let offset = sub(*now, *origin);
+                let corners = [[b[0], b[1]], [b[2], b[3]]].map(|p| t.screen(world(add(p, offset))));
+                let color = Color32::from_rgb(255, 0, 255);
+                outline(painter, Rect::from_two_pos(corners[0], corners[1]), color);
+            }
             if now[0] == origin[0] || now[1] == origin[1] {
                 let line = [origin, now].map(|p| snap(scale, t.screen(world(*p))));
-                let red = Color32::from_rgb(255, 0, 25);
                 painter.line_segment(line, Stroke::new(border, red));
                 square(*origin, false, red);
             }
@@ -671,6 +840,11 @@ impl Editor {
             }
         }
         painter.add(Shape::mesh(mesh));
+        if let Some(knife) = &state.knife {
+            if let Some(quad) = quads.iter().find(|q| q.id == knife.quad) {
+                self.draw_knife(painter, t, knife, quad);
+            }
+        }
         if let Some((_, point)) = state.hot {
             let text = match point {
                 PIVOT => {
@@ -843,6 +1017,12 @@ impl Editor {
                     q.points[..PIVOT].copy_from_slice(&rectangle(b));
                 });
             }
+        }
+        if button(ui, "Slice", "Enable quad knife mode.") {
+            self.canvas.quads.knife = Some(Knife {
+                quad: quad.id,
+                points: vec![],
+            });
         }
         ui.separator();
         if button(ui, "Delete", "Delete the selected quads.") {

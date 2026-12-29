@@ -7,16 +7,14 @@ edited yet.
 
 In the suggested order:
 
-1. Quads: snapping to other quads while dragging (the red lines), slicing with the knife, quad art
-   from images
-2. Envelopes: the editor at the bottom and new points
-3. Automapper, with DDNet's rule files
-4. Server settings and map details (author, version, credits, license)
-5. Removing, replacing and embedding images
-6. Sounds: list, sources and playback
-7. Moving layers to other groups by dragging, selecting several layers
-8. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
-9. Appending maps, tile explanations, other entity tilesets
+1. Envelopes: the editor at the bottom and new points
+2. Automapper, with DDNet's rule files
+3. Server settings and map details (author, version, credits, license)
+4. Removing, replacing and embedding images
+5. Sounds: list, sources and playback
+6. Moving layers to other groups by dragging, selecting several layers
+7. Game tiles from the tiles of a layer ("Construct"), next free number (Ctrl+F)
+8. Appending maps, tile explanations, other entity tilesets
 
 ## Coop
 

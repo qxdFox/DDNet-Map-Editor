@@ -94,6 +94,7 @@ pub struct Editor {
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
     confirm: Option<Action>,
+    pub dialog: Option<crate::tools::Dialog>,
     /// The tab key was pressed, with these modifiers.
     tab_key: Option<Modifiers>,
     may_quit: bool,
@@ -200,6 +201,7 @@ impl Editor {
             coop: None,
             coop_form: Default::default(),
             confirm: None,
+            dialog: None,
             tab_key: None,
             may_quit: false,
             message: None,
@@ -216,7 +218,7 @@ impl Editor {
     pub fn change_settings(&mut self, settings: Settings) {
         self.settings = settings;
         set_dark_mode(&self.ctx, settings.dark_mode);
-        if let Err(e) = settings.save(assets::data_folder().as_deref()) {
+        if let Err(e) = self.settings.save(assets::data_folder().as_deref()) {
             self.notify(format!("Could not save the settings: {e}"));
         }
     }
@@ -505,7 +507,8 @@ impl Editor {
     }
 
     fn shortcuts(&mut self) {
-        let typing = self.ctx.wants_keyboard_input() || self.confirm.is_some() || self.is_loading();
+        let asking = self.confirm.is_some() || self.dialog.is_some();
+        let typing = self.ctx.wants_keyboard_input() || asking || self.is_loading();
         let dropped = self.ctx.input(|i| i.raw.dropped_files.clone());
         self.load_next
             .extend(dropped.into_iter().filter_map(|f| f.path));
@@ -765,6 +768,7 @@ impl eframe::App for Editor {
             });
         self.quad_menu();
         self.coop_window();
+        self.show_dialog();
         self.confirm_window();
         outline_text(ctx, background.0, background.1);
         self.update_title();

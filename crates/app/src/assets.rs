@@ -126,6 +126,20 @@ pub fn load_image(path: &Path, id: ddmap::Id) -> Result<Image, String> {
     })
 }
 
+/// Asks for a file, starting in a folder of DDNet.
+pub fn choose_file(kind: &str, extensions: &[&str], folder: &str) -> Option<PathBuf> {
+    // Scripted test runs cannot use the dialogs of the system.
+    if cfg!(feature = "script") {
+        return std::env::var_os("DDMAP_FILE").map(PathBuf::from);
+    }
+    let mut dialog = rfd::FileDialog::new().add_filter(kind, extensions);
+    let folder = ddnet_folder().map(|f| f.join(folder));
+    if let Some(folder) = folder.filter(|f| f.is_dir()) {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.pick_file()
+}
+
 /// Where the editor keeps its own files, such as autosaves.
 pub fn data_folder() -> Option<PathBuf> {
     // Scripted test runs must not change the user's files.

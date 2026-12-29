@@ -87,10 +87,17 @@ impl Editor {
                 self.quit();
             }
         });
+        let menu = item(&mut bar, ui, "Tools");
+        Popup::menu(&menu).gap(-1.0).show(|ui| {
+            ui.set_width(130.0);
+            self.tools_menu(ui);
+        });
         let menu = item(&mut bar, ui, "Settings");
         popup(&menu, false, 130.0, |ui| {
             let mut settings = self.settings;
             checkbox(ui, &mut settings.dark_mode, "Dark mode");
+            checkbox(ui, &mut settings.align_quads, "Align quads");
+            checkbox(ui, &mut settings.show_quad_bounds, "Show quads bounds");
             if settings != self.settings {
                 self.change_settings(settings);
             }
@@ -1071,14 +1078,7 @@ impl Editor {
     }
 
     fn add_image(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("PNG images", &["png"]);
-        if let Some(folder) = assets::ddnet_folder()
-            .map(|f| f.join("mapres"))
-            .filter(|f| f.is_dir())
-        {
-            dialog = dialog.set_directory(folder);
-        }
-        let Some(path) = dialog.pick_file() else {
+        let Some(path) = assets::choose_file("PNG images", &["png"], "mapres") else {
             return;
         };
         match assets::load_image(&path, self.doc.session.new_id()) {
