@@ -1,4 +1,4 @@
-use crate::math::{round, truncate};
+use crate::math::{cos, round, sin, truncate};
 use crate::tile::{self, ROTATION_0, ROTATION_90, ROTATION_180, ROTATION_270};
 use crate::{Vec2, vec2};
 use ddmap::{Cell, LayerContent, Map, TILEFLAG_ROTATE, TILEFLAG_YFLIP, TilesKind};
@@ -191,6 +191,7 @@ impl Collision {
         };
         new.find_switches();
         new.find_exits();
+        new.close_doors();
         Some(new)
     }
 
@@ -204,13 +205,14 @@ impl Collision {
             // Most tiles of the game layer do nothing in here.
             let known = (tile::JUMP..=tile::SUBTRACT_TIME).contains(&tile.kind)
                 || [tile::ALLOW_TELE_GUN, tile::ALLOW_BLUE_TELE_GUN].contains(&tile.kind);
-            if tile.kind <= tile::NPH_ENABLE && !known {
+            if tile.kind <= tile::HOOKING_ENABLE && !known {
                 tile.kind = 0;
             }
         }
     }
 
     fn find_exits(&mut self) {
+        let width = self.width as usize;
         for (i, tele) in self.tele.iter().flatten().enumerate() {
             let exits = match tele.kind {
                 tile::TELE_OUT => &mut self.tele_outs,
@@ -218,9 +220,96 @@ impl Collision {
                 _ => continue,
             };
             if tele.number != 0 {
-                let [x, y] = [i as i32 % self.width, i as i32 / self.width];
+                let (x, y) = (i % width, i / width);
                 let middle = vec2(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
                 exits.entry(tele.number).or_default().push(middle);
+            }
+        }
+    }
+
+    pub(crate) fn tile_count(&self) -> usize {
+        self.game.len()
+    }
+
+    /// The entities of all layers with the tile that they are on
+    pub(crate) fn entities(&self) -> impl Iterator<Item = (u8, usize)> {
+        (0..self.game.len()).flat_map(|i| {
+            let layers = [
+                self.game[i].index,
+                self.front_tile(i).index,
+                self.switch_tile(i).kind,
+            ];
+            let entities = layers.into_iter();
+            entities.filter_map(move |index| Some((index.checked_sub(tile::ENTITY_OFFSET)?, i)))
+        })
+    }
+
+    pub fn middle(&self, i: usize) -> Vec2 {
+        let (x, y) = (i % self.width as usize, i / self.width as usize);
+        vec2(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0)
+    }
+
+    fn close_doors(&mut self) {
+        let mut doors = Vec::new();
+        for (i, game) in self.game.iter().enumerate() {
+            let front = self.front_tile(i);
+            let switch = self.switch_tile(i);
+            // A door needs an empty tile to start from.
+            let blocked = (tile::SOLID..=tile::NOLASER).contains(&game.index)
+                || [tile::DEATH, tile::NOLASER].contains(&front.index);
+            let door = tile::ENTITY_OFFSET + tile::DOOR;
+            let layers = [
+                (game.index, 0),
+                (front.index, 0),
+                (switch.kind, switch.number),
+            ];
+            for (layer, (index, number)) in layers.into_iter().enumerate() {
+                if index != door || blocked {
+                    continue;
+                }
+                let [x, y] = [i as i32 % self.width, i as i32 / self.width];
+                let sides = [
+                    [0, 1],
+                    [1, 1],
+                    [1, 0],
+                    [1, -1],
+                    [0, -1],
+                    [-1, -1],
+                    [-1, 0],
+                    [-1, 1],
+                ];
+                for (side, [dx, dy]) in sides.into_iter().enumerate() {
+                    let [x, y] = [x + dx, y + dy];
+                    if !(0..self.width).contains(&x) || !(0..self.height).contains(&y) {
+                        continue;
+                    }
+                    let short = tile::ENTITY_OFFSET + tile::LASER_SHORT;
+                    let at = (y * self.width + x) as usize;
+                    let index = match layer {
+                        0 => self.game[at].index,
+                        1 => self.front_tile(at).index,
+                        _ => self.switch_tile(at).kind,
+                    };
+                    if (short..=short + 2).contains(&index) {
+                        let length = 96 + 96 * (index - short) as i32;
+                        doors.push((self.middle(i), side, length, number));
+                    }
+                }
+            }
+        }
+        for (from, side, length, number) in doors {
+            let angle = std::f32::consts::PI / 4.0 * side as f32;
+            let direction = vec2(sin(angle), cos(angle));
+            for step in 0..length - 1 {
+                let at = from + direction * step as f32;
+                if self.is_solid(at) {
+                    break;
+                }
+                let tile = Tile {
+                    index: tile::STOPA,
+                    flags: 0,
+                };
+                self.set_door(at, tile, number);
             }
         }
     }
@@ -264,6 +353,83 @@ impl Collision {
         let x = (x / 32).clamp(0, self.width - 1);
         let y = (y / 32).clamp(0, self.height - 1);
         y as usize * self.width as usize + x as usize
+    }
+
+    /// Like [`Self::tile_at`], but without rounding first. The original uses both.
+    fn tile_below(&self, at: Vec2) -> usize {
+        self.tile_at_pixel(at.x as i32, at.y as i32)
+    }
+
+    /// The tile at the position, if anything in it or next to it could affect a tee
+    pub fn active_tile_at(&self, at: Vec2) -> Option<usize> {
+        let i = self.tile_below(at);
+        self.is_active(i).then_some(i)
+    }
+
+    /// All active tiles on the way, so that none is skipped by moving fast
+    pub fn active_tiles_between(&self, from: Vec2, to: Vec2) -> Vec<usize> {
+        let distance = from.distance(to);
+        if distance == 0.0 {
+            return self.active_tile_at(to).into_iter().collect();
+        }
+        let mut found = Vec::new();
+        let mut last = 0;
+        for step in 0..(distance + 1.0) as i32 {
+            let i = self.tile_below(from.mix(to, step as f32 / distance));
+            if i != last && self.is_active(i) {
+                found.push(i);
+                last = i;
+            }
+        }
+        found
+    }
+
+    fn is_active(&self, i: usize) -> bool {
+        let known = |t: Tile| {
+            (tile::FREEZE..=tile::TELE_LASER_DISABLE).contains(&t.index)
+                || (tile::LIVE_FREEZE..=tile::LIVE_UNFREEZE).contains(&t.index)
+        };
+        known(self.game[i])
+            || known(self.front_tile(i))
+            || matches!(
+                self.tele_tile(i).kind,
+                tile::TELE_IN
+                    | tile::TELE_IN_EVIL
+                    | tile::TELE_CHECK_IN_EVIL
+                    | tile::TELE_CHECK
+                    | tile::TELE_CHECK_IN
+            )
+            || self.speedup_tile(i).force > 0
+            || self.doors.as_ref().is_some_and(|d| d[i].tile.index != 0)
+            || self.switch_tile(i).kind != 0
+            || self.tune_tile(i).kind != 0
+            || self.is_next_to_stopper(i)
+    }
+
+    fn is_next_to_stopper(&self, i: usize) -> bool {
+        let (width, count) = (self.width as usize, self.game.len());
+        let inside = |at: usize| if at < count { at } else { i };
+        // The first tile does not count as a neighbour, as in the original.
+        let before = |distance| match i.checked_sub(distance) {
+            Some(at) if at > 0 => at,
+            _ => i,
+        };
+        let neighbours = [
+            (inside(i + 1), ROTATION_270),
+            (before(1), ROTATION_90),
+            (inside(i + width), ROTATION_0),
+            (before(width), ROTATION_180),
+        ];
+        neighbours.iter().any(|(at, towards)| {
+            let stops = |t: Tile| {
+                t.index == tile::STOPA
+                    || t.index == tile::STOPS
+                    || t.index == tile::STOP && t.flags == *towards
+            };
+            stops(self.game[*at])
+                || stops(self.front_tile(*at))
+                || self.doors.as_ref().is_some_and(|d| stops(d[*at].tile))
+        })
     }
 
     pub fn game_tile(&self, i: usize) -> Tile {

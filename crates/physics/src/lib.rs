@@ -9,8 +9,10 @@
 
 mod collision;
 mod core;
+mod game;
 mod math;
 mod prng;
+mod settings;
 pub mod tile;
 mod tuning;
 
@@ -18,8 +20,10 @@ pub use collision::{
     Collision, DoorTile, Restrictions, Rules, SpeedupTile, SwitchTile, Tile, TypedTile,
 };
 pub use core::{Core, HookState, Input, SIZE, Switcher, TEAM_SUPER, TEAMS, Triggered, World};
+pub use game::{Game, Race, Tee};
 pub use math::{Vec2, vec2};
 pub use prng::Prng;
+pub use settings::Settings;
 pub use tuning::Tuning;
 
 pub const TICKS_PER_SECOND: i32 = 50;

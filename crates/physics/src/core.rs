@@ -542,10 +542,16 @@ impl World {
 
     /// The first part of a tick. It has to be done for all tees before [`Self::advance`].
     pub fn tick(&mut self, id: usize, collision: &Collision) {
-        self.with(id, |core, world| {
-            core.tick(world, collision, true);
-            core.tick_deferred(world);
-        });
+        self.tick_core(id, collision);
+        self.tick_deferred(id);
+    }
+
+    pub(crate) fn tick_core(&mut self, id: usize, collision: &Collision) {
+        self.with(id, |core, world| core.tick(world, collision, true));
+    }
+
+    pub(crate) fn tick_deferred(&mut self, id: usize) {
+        self.with(id, |core, world| core.tick_deferred(world));
     }
 
     /// The second part of a tick, in which the tee moves

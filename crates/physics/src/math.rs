@@ -108,6 +108,22 @@ pub fn pow(base: f32, exponent: f32) -> f32 {
     (base as f64).powf(exponent as f64) as f32
 }
 
+pub fn sin(angle: f32) -> f32 {
+    (angle as f64).sin() as f32
+}
+
+pub fn cos(angle: f32) -> f32 {
+    (angle as f64).cos() as f32
+}
+
+pub fn atan(v: f32) -> f32 {
+    (v as f64).atan() as f32
+}
+
+pub fn ln(v: f32) -> f32 {
+    (v as f64).ln() as f32
+}
+
 /// Adds to a value without getting further beyond the limits.
 pub fn saturated_add(min: f32, max: f32, current: f32, change: f32) -> f32 {
     if change < 0.0 {
