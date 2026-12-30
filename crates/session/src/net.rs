@@ -1290,6 +1290,10 @@ impl Room {
         let watches =
             |(id, m): (&u32, &Member)| !clients.contains(id) && m.ready.load(Ordering::Relaxed);
         let has_watchers = self.clients.iter().any(watches);
+        if !has_watchers {
+            // Who starts to watch later must not see all of it at once.
+            arena.forget_events();
+        }
         let seen = (has_watchers && steps.iter().any(is_shown)).then(|| arena.seen());
         if let Some(Ok(frame)) = seen.map(|seen| encode(&ToClient::Seen(seen))) {
             let frame = Arc::new(frame);

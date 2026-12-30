@@ -1056,6 +1056,24 @@ fn those_who_do_not_play_see_the_tees() {
 }
 
 #[test]
+fn those_who_start_to_watch_do_not_see_what_is_over() {
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, session) = join(&server, "a");
+    join_test(&a);
+    let mut game = physics::Game::new(session.map(), [0; 2]).unwrap();
+    // The tee has appeared, while nobody watched.
+    follow(&a, &mut game, 20);
+    let (b, ..) = join(&server, "b");
+    loop {
+        if let ToClient::Seen(seen) = next(&b).unwrap() {
+            assert_eq!(seen.events, []);
+            break;
+        }
+    }
+}
+
+#[test]
 fn a_test_ends_with_the_last_player_and_can_start_again() {
     let local = std::net::Ipv4Addr::LOCALHOST;
     let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();

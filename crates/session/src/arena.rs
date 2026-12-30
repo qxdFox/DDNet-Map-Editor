@@ -28,7 +28,7 @@ const MAX_LAG: Duration = Duration::from_millis(600);
 /// How often somebody can ask for the whole game
 const RESEND: Duration = Duration::from_millis(500);
 
-/// Nobody may look for a long time, and then the oldest events are enough.
+/// More at the same time could not be told apart.
 const MAX_EVENTS: usize = 64;
 
 struct Member {
@@ -202,6 +202,11 @@ impl Arena {
             events: std::mem::take(&mut self.events),
             ..self.game.seen()
         }
+    }
+
+    /// Nobody watches at the moment.
+    pub fn forget_events(&mut self) {
+        self.events.clear();
     }
 
     pub fn map_changed(&mut self) {
