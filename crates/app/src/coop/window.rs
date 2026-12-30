@@ -205,18 +205,12 @@ impl Editor {
         let Some(coop) = &mut self.coop else { return };
         coop.show_state(ui);
         let mut show = false;
-        let mut share = false;
-        let look = Look::enabled(!shown);
-        let go = ("Show the map", look, "Go to the tab that is shared.");
-        if shared.is_some() && coop.server.is_some() {
-            let tooltip = match shown {
-                true => "To share another map instead, go to its tab first.",
-                false => "Share the map of this tab instead. The others stay and get it as well.",
-            };
-            let clicked = button_row(ui, ROW, "show", &[go, ("Share this map", look, tooltip)]);
-            (show, share) = (clicked == Some(0) && !shown, clicked == Some(1) && !shown);
-            share &= coop.is_connected() && !coop.is_changing;
-        } else if shared.is_some() && !shown {
+        let go = (
+            "Show the map",
+            Look::Normal,
+            "Go to the tab that is shared.",
+        );
+        if shared.is_some() && !shown {
             show = button_row(ui, ROW, "show", &[go]).is_some();
         }
         ui.add_space(3.0);
@@ -267,9 +261,6 @@ impl Editor {
         }
         if leave {
             self.leave_coop();
-        }
-        if share {
-            self.share_this_map();
         }
         if let Some(document) = shared.filter(|_| show || jump.is_some()) {
             self.select_document(document);

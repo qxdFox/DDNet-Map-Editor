@@ -256,7 +256,8 @@ impl Editor {
         };
         let widths: Vec<f32> = names.iter().map(width).collect();
         let total = widths.iter().map(|w| w + CLOSE + GAP).sum::<f32>() - GAP;
-        let (mut select, mut close) = (None, None);
+        let (mut select, mut close, mut share) = (None, None, None);
+        let can_share = self.can_share();
         let reveal = std::mem::take(&mut self.reveal_tab);
 
         let mut child = ui.new_child(UiBuilder::new().max_rect(row));
@@ -324,6 +325,19 @@ impl Editor {
                         close = Some(document.id);
                         ui.close();
                     }
+                    if can_share.is_some() && !shared {
+                        let button = eframe::egui::Button::new("Share this map");
+                        let button = ui.add_enabled(can_share == Some(true), button);
+                        let tooltip =
+                            "Instead of the shared map. The others stay and get it as well.";
+                        if button.hovered() {
+                            crate::widgets::set_tooltip(ui.ctx(), tooltip);
+                        }
+                        if button.clicked() {
+                            share = Some(i);
+                            ui.close();
+                        }
+                    }
                     let Some(path) = &document.path else { return };
                     if ui.button("Copy name").clicked() {
                         ui.ctx().copy_text(document.file_name());
@@ -343,6 +357,11 @@ impl Editor {
         if let Some(tab) = select {
             self.select_tab(tab);
             self.reveal_tab = true;
+        }
+        if let Some(tab) = share {
+            self.select_tab(tab);
+            self.reveal_tab = true;
+            self.share_this_map();
         }
         if let Some(id) = close {
             self.close_map(id);

@@ -388,8 +388,15 @@ impl Editor {
         self.open(document);
     }
 
+    /// Whether this is the host, and whether another map can be shared right now
+    pub fn can_share(&self) -> Option<bool> {
+        let coop = self.coop.as_ref()?;
+        coop.server.as_ref()?;
+        Some(coop.document.is_some() && coop.is_connected() && !coop.is_changing)
+    }
+
     /// Shares the map of this tab instead of the one before.
-    fn share_this_map(&mut self) {
+    pub fn share_this_map(&mut self) {
         self.leave_map();
         self.doc.session.end_group();
         let map = self.doc.session.map().clone();
