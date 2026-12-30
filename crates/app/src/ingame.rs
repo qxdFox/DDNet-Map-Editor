@@ -7,7 +7,7 @@ use session::Change;
 use std::collections::BTreeMap;
 
 /// Tile of the first entity
-const ENTITIES: u8 = 191;
+pub const ENTITIES: u8 = 191;
 const DOOR: u8 = ENTITIES + 49;
 /// Lasers next to a door, which make it 3, 6 or 9 tiles long
 const LASERS: std::ops::RangeInclusive<u8> = ENTITIES + 19..=ENTITIES + 21;
@@ -33,7 +33,7 @@ pub struct State {
 }
 
 /// The part of game.png (x, y, width and height of 32 x 16 squares) and the size in the game
-fn sprite(tile: u8, freeze: bool) -> Option<([i32; 4], f32)> {
+pub fn sprite(tile: u8, freeze: bool) -> Option<([i32; 4], f32)> {
     Some(match tile.checked_sub(ENTITIES)? {
         4 => ([16, 8, 4, 8], 0.0),
         5 => ([12, 8, 4, 8], 0.0),

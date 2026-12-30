@@ -230,19 +230,7 @@ impl Canvas<'_> {
         if self.is_hidden(p.switch, [22, 4]) || !self.is_visible(at, at) {
             return;
         }
-        let (part, size) = match p.kind {
-            PickupKind::Freeze => ([6, 2, 2, 2], 64.0),
-            PickupKind::TakeAll => ([10, 2, 2, 2], 64.0),
-            PickupKind::Take(Weapon::Shotgun) => ([15, 2, 2, 2], 64.0),
-            PickupKind::Take(Weapon::Grenade) => ([17, 2, 2, 2], 64.0),
-            PickupKind::Take(Weapon::Laser) => ([19, 2, 2, 2], 64.0),
-            PickupKind::Take(_) => ([10, 10, 2, 2], 64.0),
-            PickupKind::Give(Weapon::Ninja) => ([2, 10, 8, 2], 128.0),
-            PickupKind::Give(weapon) => {
-                let look = &WEAPONS[weapon as usize];
-                (look.part, look.size)
-            }
-        };
+        let (part, size) = pickup_sprite(p.kind);
         let flag = |flag| p.flags & flag != 0;
         let (flipped, turned) = (flag(ddmap::TILEFLAG_XFLIP), flag(ddmap::TILEFLAG_ROTATE));
         if p.kind == PickupKind::Give(Weapon::Ninja) {
@@ -391,6 +379,50 @@ impl Canvas<'_> {
                 let at = at + Vec2::angled(turn + i as f32 * TAU / 3.0) * 10.0;
                 self.sprite(PULLEY, at, Vec2::splat(HEAD * (0.75 - small)), 0.0, tint);
             }
+        }
+    }
+}
+
+/// The part of game.png for something to pick up, and its size
+fn pickup_sprite(kind: PickupKind) -> ([u8; 4], f32) {
+    match kind {
+        PickupKind::Freeze => ([6, 2, 2, 2], 64.0),
+        PickupKind::TakeAll => ([12, 2, 2, 2], 64.0),
+        PickupKind::Take(Weapon::Shotgun) => ([15, 2, 2, 2], 64.0),
+        PickupKind::Take(Weapon::Grenade) => ([17, 2, 2, 2], 64.0),
+        PickupKind::Take(Weapon::Laser) => ([19, 2, 2, 2], 64.0),
+        PickupKind::Take(_) => ([10, 10, 2, 2], 64.0),
+        PickupKind::Give(Weapon::Ninja) => ([2, 10, 8, 2], 128.0),
+        PickupKind::Give(weapon) => {
+            let look = &WEAPONS[weapon as usize];
+            (look.part, look.size)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pickups_look_the_same_in_the_editor_and_in_the_game() {
+        use PickupKind::*;
+        let kinds = [
+            (6, TakeAll),
+            (7, Freeze),
+            (8, Give(Weapon::Shotgun)),
+            (9, Give(Weapon::Grenade)),
+            (10, Give(Weapon::Ninja)),
+            (11, Give(Weapon::Laser)),
+            (35, Take(Weapon::Shotgun)),
+            (36, Take(Weapon::Grenade)),
+            (37, Take(Weapon::Ninja)),
+            (38, Take(Weapon::Laser)),
+        ];
+        for (entity, kind) in kinds {
+            let (part, size) = pickup_sprite(kind);
+            let editor = crate::ingame::sprite(crate::ingame::ENTITIES + entity, true);
+            assert_eq!(editor, Some((part.map(i32::from), size)), "{entity}");
         }
     }
 }
