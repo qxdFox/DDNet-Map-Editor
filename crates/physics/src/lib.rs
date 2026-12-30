@@ -28,10 +28,12 @@ mod weapons;
 pub use collision::{
     Collision, DoorTile, Restrictions, Rules, SpeedupTile, SwitchTile, Tile, TypedTile,
 };
-pub use core::{Core, HookState, Input, SIZE, Switcher, TEAM_SUPER, TEAMS, Triggered, World};
+pub use core::{
+    Core, HOOK_RADIUS, HookState, Input, SIZE, Switcher, TEAM_SUPER, TEAMS, Triggered, World,
+};
 pub use entities::{
-    Beam, Door, Dragger, Entities, Entity, Event, Kind, Light, Pickup, PickupKind, Plasma,
-    Projectile, Shot, Turret,
+    Beam, Door, Dragger, Entities, Entity, Event, Kind, Light, PICKUP_REACH, Pickup, PickupKind,
+    Plasma, Projectile, Shot, Turret,
 };
 pub use game::{Game, Race, Tee};
 pub use hook_line::{HookLine, Outcome};

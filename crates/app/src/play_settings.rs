@@ -35,6 +35,11 @@ fn tip(response: Response, text: &str) {
 
 impl Editor {
     pub fn play_settings(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        ui.strong("View");
+        let response = checkbox(ui, &mut settings.show_hitboxes, "Show hitboxes");
+        let text = "[{hitboxes}] Show how big everything is for the physics. A tee is hit when circles touch, and its box collides with the map.";
+        tip(response, text);
+        ui.separator();
         let variables = &mut self.ddnet().variables;
         let get = |name: &str| variables.number(name) as i32;
         let before: Vec<_> = NAMES.iter().map(|name| get(name)).collect();

@@ -187,6 +187,16 @@ impl Canvas<'_> {
         }
     }
 
+    /// Where the bullets or grenades are, and their radius
+    pub fn bullets(&self, grenades: bool) -> impl Iterator<Item = (Vec2, f32)> {
+        let projectiles = self.game.entities.projectiles.iter();
+        let wanted = projectiles.filter(move |p| (p.weapon == Weapon::Grenade) == grenades);
+        wanted.map(|p| {
+            let time = flight_time(self.game, p, self.progress);
+            (egui(p.position(&self.game.settings, time)), p.radius())
+        })
+    }
+
     fn draw_projectile(&self, p: &Projectile) {
         let blinks = if p.explodes { [6, 2] } else { [20, 2] };
         if self.is_hidden(p.switch, blinks) {

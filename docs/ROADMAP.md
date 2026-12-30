@@ -20,8 +20,6 @@ Done:
 
 Still missing:
 
-- Showing hitboxes, which can be turned on and off: an outlined, mostly transparent circle around tees,
-  pickups, projectiles and other entities, with the sizes that the physics use
 - Perhaps a UDP channel for testing in coop. One lost packet of the TCP connection holds up all others,
   which only matters for bad connections. The host would have to forward the port for UDP as well.
 

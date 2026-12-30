@@ -3,6 +3,7 @@
 //! time, and draws the tees.
 
 mod emotes;
+mod hitboxes;
 mod hook_lines;
 mod smoothing;
 mod together;
@@ -74,6 +75,7 @@ pub struct Play {
     /// Whether the menu of the Escape key is open. The game goes on behind it.
     menu: bool,
     pictures: Pictures,
+    shows_hitboxes: bool,
 }
 
 fn seed() -> [u64; 2] {
@@ -320,7 +322,8 @@ impl Play {
         early.draw_lasers();
         early.draw_projectiles(false);
         let grenades = client.variables.is_on("cl_antiping_grenade");
-        if grenades { early } else { &now }.draw_projectiles(true);
+        let grenades = if grenades { early } else { &now };
+        grenades.draw_projectiles(true);
         let tees = self.tees(client);
         let count = self.game.world.cores.len();
         let positions = (0..count).map(|id| self.position(id));
@@ -351,6 +354,9 @@ impl Play {
                     );
                 }
             }
+        }
+        if self.shows_hitboxes {
+            self.draw_hitboxes(painter, t, early, grenades);
         }
     }
 
@@ -458,6 +464,7 @@ impl Editor {
             grabbed: false,
             menu: false,
             pictures: Pictures::new(&self.ctx),
+            shows_hitboxes: self.settings.show_hitboxes,
         });
         self.doc.camera = Camera::ingame(self.doc.camera.position);
         self.doc.camera.zoom_to(zoom);
@@ -626,6 +633,11 @@ impl Editor {
                 }
             }
         }
+        if self.pressed(Bind::Hitboxes) {
+            let mut settings = self.settings.clone();
+            settings.show_hitboxes ^= true;
+            self.change_settings(settings);
+        }
         if self.pressed(Bind::TeleportToCursor) {
             self.play_command("tc");
         }
@@ -793,6 +805,7 @@ impl Editor {
             camera = play.position + camera_offset(client);
         }
         play.zoom = self.doc.camera.zoom;
+        play.shows_hitboxes = self.settings.show_hitboxes;
         self.doc.camera.position = camera.into();
         for message in messages {
             self.send_play(message);

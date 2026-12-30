@@ -159,6 +159,7 @@ binds! {
         TeleportToCursor teleport_to_cursor "Teleport to cursor or free camera" ""
         TeleportDummy teleport_dummy "Teleport dummy to cursor" ""
         FreeView free_view "Free camera" ""
+        Hitboxes hitboxes "Show hitboxes" ""
         Rescue rescue "Back to last safe place" ""
         Respawn respawn "Respawn" ""
         ConnectDummy connect_dummy "Connect or disconnect dummy" ""
