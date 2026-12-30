@@ -1,16 +1,21 @@
 //! Picking colors from the screen, and the colors that were picked before.
 
 use crate::app::Editor;
+use crate::color_picker::color_button;
 use crate::widgets::{self, Corners, Look, icon, set_tooltip};
 use eframe::egui::*;
 use std::sync::Arc;
 
-/// The color that is inserted by clicking on another one with Shift
-fn copied() -> Id {
+fn copied_id() -> Id {
     Id::new("copied color")
 }
 
-fn hex([r, g, b, a]: [u8; 4]) -> String {
+/// The color that is inserted by clicking on another one with Shift
+pub fn copied(ctx: &Context) -> Option<[u8; 4]> {
+    ctx.data(|d| d.get_temp(copied_id()))
+}
+
+pub fn hex([r, g, b, a]: [u8; 4]) -> String {
     format!("{r:02X}{g:02X}{b:02X}{a:02X}")
 }
 
@@ -32,61 +37,7 @@ fn remember(colors: &mut [[u8; 4]; 8], color: [u8; 4]) {
 /// Makes a color available for other color buttons and other programs.
 pub fn copy(ctx: &Context, color: [u8; 4]) {
     ctx.copy_text(hex(color));
-    ctx.data_mut(|d| d.insert_temp(copied(), color));
-}
-
-/// A button that opens a color picker
-fn edit_button(ui: &mut Ui, color: &mut [u8; 4]) -> Response {
-    let in_menu = |s: &UiStack| matches!(s.kind(), Some(UiKind::Menu | UiKind::Popup));
-    if !ui.stack().iter().any(in_menu) {
-        return ui.color_edit_button_srgba_unmultiplied(color);
-    }
-    // The popup of that button would close the options in which it is.
-    let [r, g, b, a] = *color;
-    let button = Button::new("").min_size(ui.spacing().interact_size);
-    let (button, _) = containers::menu::SubMenuButton::from_button(button).ui(ui, |ui| {
-        // Gray and black have no hue, so the last one has to be remembered.
-        let key = ui.id().with("color");
-        let known = ui.data(|d| d.get_temp::<ecolor::Hsva>(key));
-        let known = known.filter(|c| c.to_srgba_unmultiplied() == *color);
-        let mut new = known.unwrap_or_else(|| ecolor::Hsva::from_srgba_unmultiplied(*color));
-        ui.spacing_mut().slider_width = 200.0;
-        if color_picker::color_picker_hsva_2d(ui, &mut new, color_picker::Alpha::OnlyBlend) {
-            *color = new.to_srgba_unmultiplied();
-        }
-        ui.data_mut(|d| d.insert_temp(key, new));
-    });
-    let shown = Color32::from_rgba_unmultiplied(r, g, b, a);
-    color_picker::show_color_at(ui.painter(), shown, button.rect);
-    button
-}
-
-/// A button to edit a color. With Shift, a right click copies it and a left click inserts the
-/// copied one. Returns whether it was changed.
-pub fn color_button(ui: &mut Ui, color: &mut [u8; 4]) -> bool {
-    let old = *color;
-    // The button of egui would open its popup.
-    if ui.input(|i| i.modifiers.shift) {
-        let size = ui.spacing().interact_size;
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-        let [r, g, b, a] = old;
-        let shown = Color32::from_rgba_unmultiplied(r, g, b, a);
-        color_picker::show_color_at(ui.painter(), shown, rect);
-        if response.secondary_clicked() {
-            copy(ui.ctx(), old);
-        }
-        if response.clicked() {
-            *color = ui.data(|d| d.get_temp(copied())).unwrap_or(old);
-        }
-        if response.hovered() {
-            let text = "Shift+right click to copy this color. Shift+left click to insert the copied color.";
-            set_tooltip(ui.ctx(), text);
-        }
-    } else if edit_button(ui, color).hovered() {
-        let text = "Click to edit the color. Shift+right click to copy it. Shift+left click to insert the copied color.";
-        set_tooltip(ui.ctx(), text);
-    }
-    *color != old
+    ctx.data_mut(|d| d.insert_temp(copied_id(), color));
 }
 
 /// A picture of the window from when the pipette was started, once it exists
@@ -126,8 +77,7 @@ impl Editor {
             let at = Rect::from_min_size(pos2(left, row.min.y), vec2(COLOR, row.height()));
             let builder = UiBuilder::new().max_rect(at).id_salt(("color", i));
             ui.scope_builder(builder, |ui| {
-                ui.spacing_mut().interact_size = at.size();
-                color_button(ui, color);
+                color_button(ui, color, at.size());
             });
         }
     }

@@ -9,6 +9,7 @@ mod audio;
 mod automap;
 mod camera;
 mod canvas;
+mod color_picker;
 mod coop;
 mod documents;
 mod entities;

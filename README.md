@@ -98,6 +98,9 @@ license are under **File > Map details**.
 The options of an image open with a right click in the list of images: embedding, importing again,
 replacing, removing and exporting it. Unused images are blue, and red ones should be embedded.
 
+A click on a color opens its popup, with numbers as RGB, HSV or HSL and the color as text (RRGGBBAA). The
+field with two colors shows the one from before and the new one, and a click on it goes back.
+
 Layers and groups are moved by dragging them in the list. Shift selects several layers, which are then
 painted, moved and edited together. They can be in different groups if these have the same parallax, as
 others would only be at the same place until the view moves.

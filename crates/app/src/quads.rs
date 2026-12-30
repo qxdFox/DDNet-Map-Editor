@@ -250,7 +250,8 @@ pub fn choose_envelope(ui: &mut Ui, map: &Map, envelope: &mut Option<Id>, channe
 pub fn color_button(ui: &mut Ui, color: [i32; 4]) -> Option<[i32; 4]> {
     let old = color.map(|c| c.clamp(0, 255) as u8);
     let mut new = old;
-    crate::pipette::color_button(ui, &mut new).then(|| new.map(i32::from))
+    crate::color_picker::color_button(ui, &mut new, Vec2::new(40.0, 13.0))
+        .then(|| new.map(i32::from))
 }
 
 impl Editor {
