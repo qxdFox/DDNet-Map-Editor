@@ -18,6 +18,12 @@ const FADES: f32 = 2.0;
 const WIDTH: f32 = 260.0;
 const MARGIN: f32 = 5.0;
 const FONT: f32 = 11.0;
+/// The height of the text field
+const FIELD: f32 = 20.0;
+/// The space above and below the text of a message
+const ABOVE: f32 = 1.5;
+/// How dark the boxes are
+const SHADE: f32 = 120.0;
 /// How many commands are suggested
 const SUGGESTED: usize = 3;
 /// What the editor itself writes, in the color of DDNet's server messages
@@ -104,6 +110,17 @@ impl Line {
         ui.fonts(|f| f.layout_job(job))
     }
 
+    /// The text in a box, which is the same whether the chat is open or not. Everything is a whole
+    /// number of pixels, so that all gaps are the same.
+    fn boxed(&self, ui: &Ui, width: f32) -> (Arc<Galley>, Vec2) {
+        let round = |v: f32| v.round_to_pixels(ui.ctx().pixels_per_point());
+        let galley = self.galley(ui, width - 2.0 * MARGIN);
+        let size = galley.size();
+        let above = round(ABOVE);
+        let size = vec2(round(size.x + 2.0 * MARGIN), round(size.y) + 2.0 * above);
+        (galley, size)
+    }
+
     /// From 1 to 0 at the end of the time it is shown
     fn strength(&self) -> f32 {
         ((SHOWN - self.time.elapsed().as_secs_f32()) / FADES).clamp(0.0, 1.0)
@@ -141,8 +158,11 @@ impl Editor {
         if self.coop.is_none() && self.play.is_none() {
             return;
         }
-        let width = WIDTH.min(area.width() - 2.0 * MARGIN);
+        let pixels = ui.ctx().pixels_per_point();
+        let round = |v: f32| v.round_to_pixels(pixels);
+        let width = round(WIDTH.min(area.width() - 2.0 * MARGIN));
         let corner = area.left_bottom() + vec2(MARGIN, -MARGIN);
+        let corner = pos2(round(corner.x), round(corner.y));
         if self.chat.open {
             let runs_commands = self.play.is_some();
             let size = vec2(width, area.height() * 0.6);
@@ -152,33 +172,38 @@ impl Editor {
             return;
         }
         let painter = ui.painter().with_clip_rect(area);
-        // Everything is a whole number of pixels, so that all gaps are the same.
-        let pixels = ui.ctx().pixels_per_point();
-        let round = |v: f32| v.round_to_pixels(pixels);
-        let gap = round(1.0).max(1.0 / pixels);
-        let mut bottom = round(corner.y);
+        // The place of the text field stays free, so that nothing moves when it opens.
+        let gap = gap(ui);
+        let mut bottom = corner.y - round(FIELD) - gap;
         for line in self.chat.lines.iter().rev() {
             let strength = line.strength();
             if strength == 0.0 || bottom < area.center().y {
                 break;
             }
-            let galley = line.galley(ui, width - 2.0 * MARGIN);
-            let size = galley.size() + vec2(2.0 * MARGIN, 0.0);
-            let above = round(1.5);
-            let height = round(size.y) + 2.0 * above;
-            let top = pos2(round(corner.x), bottom - height);
-            let rect = Rect::from_min_size(top, vec2(round(size.x), height));
+            let (galley, size) = line.boxed(ui, width);
+            let rect = Rect::from_min_size(pos2(corner.x, bottom - size.y), size);
             bottom = rect.top() - gap;
-            let shade = Color32::from_black_alpha((120.0 * strength) as u8);
-            painter.rect_filled(rect, 3.0, shade);
-            let at = rect.min + vec2(round(MARGIN), above);
-            let text = epaint::TextShape::new(at, galley, Color32::WHITE);
-            painter.add(text.with_opacity_factor(strength));
+            draw_line(&painter, rect, galley, strength);
             let wait = (SHOWN - FADES - line.time.elapsed().as_secs_f32()).max(0.0);
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f32(wait));
         }
     }
+}
+
+/// Between two boxes
+fn gap(ui: &Ui) -> f32 {
+    let pixels = ui.ctx().pixels_per_point();
+    1.0f32.round_to_pixels(pixels).max(1.0 / pixels)
+}
+
+fn draw_line(painter: &Painter, rect: Rect, galley: Arc<Galley>, strength: f32) {
+    let shade = Color32::from_black_alpha((SHADE * strength) as u8);
+    painter.rect_filled(rect, 3.0, shade);
+    let round = |v: f32| v.round_to_pixels(painter.pixels_per_point());
+    let at = rect.min + vec2(round(MARGIN), round(ABOVE));
+    let text = epaint::TextShape::new(at, galley, Color32::WHITE);
+    painter.add(text.with_opacity_factor(strength));
 }
 
 impl Editor {
@@ -217,26 +242,20 @@ impl Chat {
             .order(Order::Middle)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(corner);
-        let frame = Frame::new()
-            .fill(Color32::from_black_alpha(170))
-            .corner_radius(3.0)
-            .inner_margin(MARGIN);
         let show = |ui: &mut Ui| {
-            let width = size.x - 2.0 * MARGIN;
+            let width = size.x;
             ui.set_width(width);
-            // Whole pixels, so that all rows have the same distance
             let pixels = ui.ctx().pixels_per_point();
-            ui.spacing_mut().item_spacing.y = 3.0f32.round_to_pixels(pixels);
+            ui.spacing_mut().item_spacing.y = gap(ui);
             ScrollArea::vertical()
                 .max_height(size.y)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     for line in &chat.lines {
-                        let galley = line.galley(ui, width - 8.0);
-                        let height = galley.size().y.round_to_pixels(pixels);
-                        let row = vec2(width - 8.0, height);
-                        let rect = ui.allocate_space(row).1;
-                        ui.painter().galley(rect.min, galley, Color32::WHITE);
+                        let (galley, size) = line.boxed(ui, width);
+                        let row = ui.allocate_space(vec2(width, size.y)).1;
+                        let rect = Rect::from_min_size(row.min, size);
+                        draw_line(ui.painter(), rect, galley, 1.0);
                     }
                 });
             if runs_commands {
@@ -248,7 +267,7 @@ impl Chat {
                 .hint_text("Chat")
                 .lock_focus(runs_commands)
                 .desired_width(width);
-            let response = ui.add(field);
+            let response = ui.add_sized(vec2(width, FIELD.round_to_pixels(pixels)), field);
             if response.changed() {
                 chat.completion = None;
             }
@@ -274,7 +293,7 @@ impl Chat {
             }
             chat.draft = cut(&chat.draft, CHAT_BYTES);
         };
-        window.show(ctx, |ui| frame.show(ui, show));
+        window.show(ctx, show);
         message
     }
 
@@ -329,11 +348,12 @@ impl Chat {
             add(command.usage, gray);
             add(if command.usage.is_empty() { "" } else { "  " }, gray);
             add(command.help, gray);
-            job.wrap = text::TextWrapping::truncate_at_width(width);
+            job.wrap = text::TextWrapping::truncate_at_width(width - 2.0 * MARGIN);
             let galley = ui.fonts(|f| f.layout_job(job));
-            let height = galley.size().y.round_to_pixels(ui.ctx().pixels_per_point());
+            let round = |v: f32| v.round_to_pixels(ui.ctx().pixels_per_point());
+            let height = round(galley.size().y) + 2.0 * round(ABOVE);
             let rect = ui.allocate_space(vec2(width, height)).1;
-            ui.painter().galley(rect.min, galley, Color32::WHITE);
+            draw_line(ui.painter(), rect, galley, 1.4);
         }
     }
 }
