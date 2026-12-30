@@ -86,7 +86,7 @@ fn guests_edit_together_through_the_relay() {
     );
     welcome(&b);
     let op = Op::RemoveLayer(Id(u64::MAX));
-    b.send(ToServer::Op { seq: 1, op });
+    b.send(ToServer::Op { map: 0, seq: 1, op });
     wait(|| matches!(a.poll()?, Ok(ToClient::Op { seq: 1, .. })).then_some(()));
 
     let wrong = join(&relay, &code, "wrong", None);

@@ -210,6 +210,8 @@ pub enum ToServer {
         login: Login,
     },
     Op {
+        /// The number of the shared map, as the host can share another one meanwhile
+        map: u32,
         seq: u64,
         op: Op,
     },
@@ -262,7 +264,17 @@ pub enum ToClient {
         can_edit: bool,
         /// Missing for the host, who already has it
         map: Option<Box<Map>>,
+        /// Counts how often the host has shared another map
+        number: u32,
+        /// For [`Session::set_client`](crate::Session::set_client)
+        ids: u32,
         peers: Vec<PeerInfo>,
+    },
+    /// The host shares another map from here on. The fields are those of the welcome.
+    NewMap {
+        number: u32,
+        ids: u32,
+        map: Option<Box<Map>>,
     },
     Rejected(String),
     Op {
@@ -479,6 +491,10 @@ enum Event {
         client: u32,
     },
     ForgetRemoved,
+    NewMap {
+        map: Map,
+        history: Arc<Mutex<History>>,
+    },
     Lock(bool),
     /// Lets somebody in who waits, or not
     Answer {
@@ -486,6 +502,11 @@ enum Event {
         accept: bool,
     },
     Stop,
+}
+
+/// The lowest number of a client that has not made anything in the map yet
+fn first_client(map: &Map) -> u32 {
+    (highest_id(map) >> CLIENT_SHIFT) as u32 + 1
 }
 
 /// The standard library seeds this from the operating system's random numbers.
@@ -500,6 +521,7 @@ pub struct Server {
     stopping: Arc<AtomicBool>,
     room: Option<JoinHandle<()>>,
     history: Arc<Mutex<History>>,
+    next_client: Arc<AtomicU32>,
     /// Goes last, as the others hear about the end of the session through it.
     relay: Option<RelayHost>,
 }
@@ -534,13 +556,16 @@ impl Server {
         let (events, receiver) = channel();
         let stopping = Arc::new(AtomicBool::new(false));
         let host_token = random_token();
-        let first_client = (highest_id(&map) >> CLIENT_SHIFT) as u32 + 1;
+        let next_client = Arc::new(AtomicU32::new(first_client(&map)));
+        let ids = next_client.clone();
         let history = Arc::new(Mutex::new(History::new(map.clone())));
         let recorded = history.clone();
         let ticks = events.clone();
         let room = std::thread::spawn(move || {
             Room {
                 map,
+                number: 0,
+                ids,
                 history: recorded,
                 clients: HashMap::new(),
                 departed: HashMap::new(),
@@ -560,7 +585,7 @@ impl Server {
             stopping: stopping.clone(),
             password,
             connections: AtomicUsize::new(0),
-            next_client: AtomicU32::new(first_client),
+            next_client: next_client.clone(),
         });
         let accepting = accept.clone();
         std::thread::spawn(move || accepting.run(listener));
@@ -571,6 +596,7 @@ impl Server {
             stopping,
             room: Some(room),
             history,
+            next_client,
             relay: None,
         };
         Ok((server, accept))
@@ -579,6 +605,16 @@ impl Server {
     /// Everything that has happened, which stays when the server is gone
     pub fn history(&self) -> Arc<Mutex<History>> {
         self.history.clone()
+    }
+
+    /// Shares another map from now on. Everybody stays in the session and gets it, except for the
+    /// host. It starts a new history.
+    pub fn change_map(&mut self, map: Map) {
+        let first = first_client(&map);
+        self.next_client.fetch_max(first, Ordering::Relaxed);
+        self.history = Arc::new(Mutex::new(History::new(map.clone())));
+        let history = self.history.clone();
+        let _ = self.events.send(Event::NewMap { map, history });
     }
 
     /// If the map is hosted through a relay
@@ -647,7 +683,7 @@ pub(crate) struct Accept {
     stopping: Arc<AtomicBool>,
     password: String,
     connections: AtomicUsize,
-    next_client: AtomicU32,
+    next_client: Arc<AtomicU32>,
 }
 
 impl Accept {
@@ -750,7 +786,8 @@ pub(crate) fn wait_for_end(mut stream: TcpStream) -> io::Result<()> {
 /// What is sent to a client
 enum Frame {
     Encoded(Arc<Vec<u8>>),
-    /// Encoding the whole map takes a while, so it does not happen on the room's thread.
+    /// A message with the map, which takes a while to encode, so that this does not happen on the
+    /// room's thread.
     Welcome(Box<ToClient>),
 }
 
@@ -815,6 +852,9 @@ struct Departed {
 /// The thread that owns the map. Handling one event after the other is what orders the edits.
 struct Room {
     map: Map,
+    number: u32,
+    /// The next number of a client, which are also used for the ids of what they make
+    ids: Arc<AtomicU32>,
     history: Arc<Mutex<History>>,
     clients: HashMap<u32, Member>,
     departed: HashMap<u32, Departed>,
@@ -858,7 +898,9 @@ impl Room {
                 } => self.join((client, origin), login, resume, (stream, sealer)),
                 Event::Message { client, message } if self.clients.contains_key(&client) => {
                     match message {
-                        ToServer::Op { seq, op } => {
+                        // Edits of the map from before have nothing to do with this one.
+                        ToServer::Op { map, .. } if map != self.number => {}
+                        ToServer::Op { seq, op, .. } => {
                             let Some(member) = self.clients.get_mut(&client) else {
                                 continue;
                             };
@@ -936,6 +978,7 @@ impl Room {
                 Event::SetGuestAccess(can_edit) => self.guests_can_edit = can_edit,
                 Event::Remove { client } => self.remove(client),
                 Event::ForgetRemoved => self.removed.clear(),
+                Event::NewMap { map, history } => self.change_map(map, history),
                 Event::Lock(locked) => {
                     self.locked = locked;
                     if !locked {
@@ -1091,6 +1134,8 @@ impl Room {
             applied,
             can_edit,
             map: (!is_host || previous.is_some()).then(|| Box::new(self.map.clone())),
+            number: self.number,
+            ids: self.ids.fetch_add(1, Ordering::Relaxed),
             peers: self
                 .clients
                 .iter()
@@ -1132,6 +1177,33 @@ impl Room {
         if let Some(testers) = self.arena.as_ref().map(Arena::players) {
             self.send(client, &ToClient::Testers(testers));
         }
+    }
+
+    fn change_map(&mut self, map: Map, history: Arc<Mutex<History>>) {
+        (self.map, self.history, self.arena) = (map, history, None);
+        self.number += 1;
+        // Those who come back get the whole map.
+        self.departed.values_mut().for_each(|d| d.applied = 0);
+        let mut history = self.history.lock().unwrap();
+        let mut lost = vec![];
+        for (client, member) in &mut self.clients {
+            history.join(*client, None, member.name.clone());
+            (member.applied, member.cursor, member.held) = (0, None, None);
+            let map = (!member.is_host).then(|| Box::new(self.map.clone()));
+            let message = ToClient::NewMap {
+                number: self.number,
+                ids: self.ids.fetch_add(1, Ordering::Relaxed),
+                map,
+            };
+            member.ready.store(false, Ordering::Relaxed);
+            let frame = Frame::Welcome(Box::new(message));
+            if member.queue.try_send(frame).is_err() {
+                lost.push(*client);
+            }
+        }
+        drop(history);
+        lost.into_iter().for_each(|client| self.leave(client));
+        self.send_testers();
     }
 
     /// Tells the host who waits to be let in.

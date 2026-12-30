@@ -87,6 +87,10 @@ fn areas<T>(cells: &[(u16, u16, T)]) -> Vec<[i32; 4]> {
 pub struct Coop {
     /// The map that is shared. When joining, it is known once it has arrived.
     document: Option<u64>,
+    /// The number of that map
+    number: u32,
+    /// This host shares another map, and what arrives until then belongs to the one before.
+    is_changing: bool,
     pub client: Client,
     address: String,
     login: Login,
@@ -226,6 +230,8 @@ impl Editor {
         let ctx = self.ctx.clone();
         self.coop = Some(Coop {
             document,
+            number: 0,
+            is_changing: false,
             client: Client::connect(address.clone(), login.clone(), None, move || {
                 ctx.request_repaint()
             }),
@@ -345,6 +351,57 @@ impl Editor {
         }
     }
 
+    /// Lets go of the shared map, which stays open.
+    fn leave_map(&mut self) {
+        self.apply_edits(f64::INFINITY);
+        self.end_together();
+        if let Some(session) = self.shared_session() {
+            session.go_offline();
+        }
+        if let Some(coop) = &mut self.coop {
+            coop.document = None;
+            coop.highlights.clear();
+            // They have not done anything in the new one yet.
+            for peer in coop.peers.values_mut() {
+                (peer.cursor, peer.held, peer.track) = (None, None, Track::new(None));
+            }
+            (coop.last_cursor, coop.last_held) = (None, None);
+        }
+    }
+
+    /// The map of the host has arrived, which can be another one than before.
+    fn open_shared(&mut self, map: ddmap::Map) {
+        if let Some(session) = self.shared_session() {
+            session.go_offline();
+        }
+        self.stop_playing();
+        let mut session = Session::new(map);
+        session.go_online();
+        let document = Document::new(session, None);
+        if let Some(coop) = &mut self.coop {
+            coop.document = Some(document.id);
+        }
+        self.open(document);
+    }
+
+    /// Shares the map of this tab instead of the one before.
+    fn share_this_map(&mut self) {
+        self.leave_map();
+        self.doc.session.end_group();
+        let map = self.doc.session.map().clone();
+        let Some(coop) = &mut self.coop else { return };
+        let Some(server) = &mut coop.server else {
+            return;
+        };
+        server.change_map(map);
+        let history = server.history();
+        coop.document = Some(self.doc.id);
+        coop.number += 1;
+        coop.is_changing = true;
+        self.start_history(history);
+        self.doc.session.go_online();
+    }
+
     pub fn shared_document(&self) -> Option<u64> {
         self.coop.as_ref()?.document
     }
@@ -382,10 +439,29 @@ impl Editor {
         self.check_relay();
         while let Some(message) = self.coop.as_ref().and_then(|c| c.client.poll()) {
             // These end or replace the map, which must not miss anything then.
-            if matches!(message, Err(_) | Ok(ToClient::Welcome { .. })) {
+            if matches!(
+                message,
+                Err(_) | Ok(ToClient::Welcome { .. } | ToClient::NewMap { .. })
+            ) {
                 self.apply_edits(f64::INFINITY);
             }
             let coop = self.coop.as_mut().unwrap();
+            let is_outdated = coop.is_changing
+                && matches!(
+                    message,
+                    Ok(ToClient::Op { .. }
+                        | ToClient::Denied { .. }
+                        | ToClient::Cursor { .. }
+                        | ToClient::Held { .. }
+                        | ToClient::Game { .. }
+                        | ToClient::GameMap { .. }
+                        | ToClient::Step(_)
+                        | ToClient::Seen(_)
+                        | ToClient::Testers(_))
+                );
+            if is_outdated {
+                continue;
+            }
             match message {
                 Err(Ended::Lost(reason)) if coop.resume.is_some() => {
                     let first = coop.is_connected();
@@ -405,6 +481,8 @@ impl Editor {
                     applied,
                     can_edit,
                     map,
+                    number,
+                    ids,
                     peers,
                 }) => {
                     coop.id = Some(client);
@@ -419,29 +497,41 @@ impl Editor {
                         (p.client, peer)
                     };
                     coop.peers = peers.into_iter().map(peer).collect();
+                    coop.is_changing = false;
+                    let is_same = std::mem::replace(&mut coop.number, number) == number;
                     if let Some(map) = map {
-                        if returned {
+                        if returned && is_same {
                             if let Some(session) = self.shared_session() {
-                                session.rejoin(*map, client, applied);
+                                session.rejoin(*map, ids, applied);
                                 session.set_read_only(!can_edit);
                             }
                             self.notify("Coop: connected again".into());
                             continue;
                         }
-                        let mut session = Session::new(*map);
-                        session.go_online();
-                        let document = Document::new(session, None);
-                        coop.document = Some(document.id);
-                        self.open(document);
+                        self.open_shared(*map);
                     }
                     if let Some(session) = self.shared_session() {
-                        session.set_client(client);
+                        session.set_client(ids);
                         session.set_read_only(!can_edit);
                     }
                     self.notify(match can_edit {
                         true => "Coop: connected".into(),
                         false => "Coop: connected. You can only watch.".into(),
                     });
+                }
+                Ok(ToClient::NewMap { number, ids, map }) => {
+                    (coop.number, coop.is_changing) = (number, false);
+                    let can_edit = coop.can_edit;
+                    if let Some(map) = map {
+                        self.stop_playing();
+                        self.leave_map();
+                        self.open_shared(*map);
+                        self.notify("Coop: The host shares another map now.".into());
+                    }
+                    if let Some(session) = self.shared_session() {
+                        session.set_client(ids);
+                        session.set_read_only(!can_edit);
+                    }
                 }
                 Ok(ToClient::Cursor {
                     client,
@@ -574,7 +664,8 @@ impl Editor {
         let view = self.doc.camera.shared(self.following());
         let Some(coop) = &mut self.coop else { return };
         for (seq, op) in ops.unwrap_or_default() {
-            coop.client.send(ToServer::Op { seq, op });
+            let map = coop.number;
+            coop.client.send(ToServer::Op { map, seq, op });
         }
         let wait = Duration::from_secs_f64(INTERVAL);
         if coop.last_sent.elapsed() < wait {

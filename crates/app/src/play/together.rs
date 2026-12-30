@@ -528,7 +528,8 @@ impl Editor {
             return;
         }
         if !self.joining.is_wanted {
-            return;
+            // For example because the host shares another map now
+            return self.send_play(ToServer::PlayLeave);
         }
         let Some((map, revision)) = self.joining.map.take() else {
             return;

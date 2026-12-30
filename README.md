@@ -203,6 +203,8 @@ somebody else has painted since.
   work on your other maps meanwhile, which nobody else sees. Joining opens the map in a new tab.
 - You see the cursors of the others, their brush, what they select, and the tiles they have just
   changed. Dots in the layer list show who works on which layer.
+- The host can go to the tab of another map and click **Share this map** in the Coop window. Everybody stays and gets
+  it in a new tab, and the map from before stays open.
 - Bars at the edge of the map show in the colors of the others where they are: their tee while they test, or their cursor.
 - Click a name in the Coop window to go there. The eye next to it follows somebody, so you see the same
   until you move or zoom the view yourself.

@@ -67,7 +67,7 @@ fn paint(session: &mut Session, client: &Client, x: u16, index: u8) {
         },
     );
     for (seq, op) in session.take_outbox() {
-        client.send(ToServer::Op { seq, op });
+        client.send(ToServer::Op { map: 0, seq, op });
     }
 }
 
@@ -168,10 +168,12 @@ fn garbage_does_not_disturb_others() {
     let (evil, ..) = join(&server, "evil");
     let tiles = Tiles::new(TilesKind::Game, 12000, 12000);
     evil.send(ToServer::Op {
+        map: 0,
         seq: 1,
         op: Op::SetTiles(vec![(GAME, tiles)]),
     });
     evil.send(ToServer::Op {
+        map: 0,
         seq: 2,
         op: Op::RemoveLayer(GAME),
     });
@@ -501,7 +503,7 @@ fn nothing_is_lost_or_repeated_when_the_connection_breaks() {
         }
         if id != 0 {
             for (seq, op) in a_session.take_outbox() {
-                a.send(ToServer::Op { seq, op });
+                a.send(ToServer::Op { map: 0, seq, op });
             }
         }
         while let Some(message) = b.poll() {
@@ -701,7 +703,11 @@ fn a_locked_session_asks_the_host() {
     assert_eq!(asking.len(), 1);
     assert_eq!(asking[0].1, "a");
     let edit = Op::RemoveLayer(GAME);
-    a.send(ToServer::Op { seq: 1, op: edit });
+    a.send(ToServer::Op {
+        map: 0,
+        seq: 1,
+        op: edit,
+    });
     server.set_access(client, false);
     server.set_access(client, true);
     std::thread::sleep(Duration::from_millis(100));
@@ -775,7 +781,7 @@ fn nothing_can_be_read_on_the_way() {
     };
     assert_eq!(map.unwrap().info.author, b"a rather unique author");
     let op = Op::RemoveLayer(Id(u64::MAX));
-    client.send(ToServer::Op { seq: 1, op });
+    client.send(ToServer::Op { map: 0, seq: 1, op });
     while !matches!(next(&client).unwrap(), ToClient::Op { .. }) {}
     let heard = wire.heard.lock().unwrap();
     let contains = |text: &str| heard.windows(text.len()).any(|w| w == text.as_bytes());
@@ -919,6 +925,55 @@ fn a_tee_can_start_where_it_was_put() {
     a.send(ToServer::PlayJoin { at, start });
     follow(&a, &mut game, 10);
     assert_eq!(game.core(0).unwrap().position.x, 900.0);
+}
+
+#[test]
+fn the_host_can_share_another_map() {
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let mut server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, mut session) = join(&server, "a");
+    let (b, _, _) = join(&server, "b");
+    paint(&mut session, &a, 1, 1);
+    while !matches!(next(&b).unwrap(), ToClient::Op { .. }) {}
+    let old = server.history();
+
+    let mut second = Session::new(Map::default_map());
+    second.set_client(40);
+    let layer = second.new_id();
+    let mut map = second.map().clone();
+    map.groups[1].layers[0].id = layer;
+    server.change_map(map.clone());
+    assert!(!Arc::ptr_eq(&old, &server.history()));
+    let new_map = |client: &Client| loop {
+        if let ToClient::NewMap { number, ids, map } = next(client).unwrap() {
+            return (number, ids, *map.expect("not the host"));
+        }
+    };
+    let (first, second) = (new_map(&a), new_map(&b));
+    assert_eq!((first.0, &first.2), (1, &map));
+    // Nobody makes ids that are in the map already, or that others make.
+    assert!(first.1 > 40 && second.1 > 40 && first.1 != second.1);
+
+    // An edit of the map from before comes too late.
+    paint(&mut session, &a, 2, 1);
+    let cell = Cell {
+        index: 3,
+        ..Cell::default()
+    };
+    let cells = vec![(5, 0, cell)];
+    let op = Op::SetCells { layer, cells };
+    let (map, seq) = (1, 1);
+    a.send(ToServer::Op { map, seq, op });
+    loop {
+        if let ToClient::Op { op, .. } = next(&b).unwrap() {
+            assert!(matches!(op, Op::SetCells { layer: l, .. } if l == layer));
+            break;
+        }
+    }
+    // Those who come later get the new map as well.
+    let late = join(&server, "late").2;
+    let tiles = late.map().layer(layer).unwrap().tiles().unwrap();
+    assert_eq!(tiles.get(5, 0).unwrap().index, 3);
 }
 
 #[test]
