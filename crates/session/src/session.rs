@@ -88,6 +88,8 @@ pub struct Session {
     read_only: bool,
     /// Something was not done as the session is read-only.
     refused: bool,
+    /// Nothing was undone or redone, as others have changed it since.
+    overtaken: bool,
     next_seq: u64,
     next_id: u64,
     changes: Vec<Change>,
@@ -109,6 +111,7 @@ impl Session {
             online: false,
             read_only: false,
             refused: false,
+            overtaken: false,
             next_seq: 1,
             next_id,
             changes: vec![Change::Map],
@@ -169,6 +172,12 @@ impl Session {
     /// Whether something was not done since the last call, as the session is read-only
     pub fn take_refused(&mut self) -> bool {
         std::mem::take(&mut self.refused)
+    }
+
+    /// Whether undoing or redoing had no effect since the last call, as others have changed
+    /// everything it was about
+    pub fn take_overtaken(&mut self) -> bool {
+        std::mem::take(&mut self.overtaken)
     }
 
     /// Applies a local edit. Returns whether it was possible.
@@ -367,7 +376,10 @@ impl Session {
             return false;
         };
         let reverted = self.revert(transaction);
-        self.redo.push(reverted);
+        match reverted.steps.is_empty() {
+            true => self.overtaken = true,
+            false => self.redo.push(reverted),
+        }
         true
     }
 
@@ -380,7 +392,10 @@ impl Session {
             return false;
         };
         let reverted = self.revert(transaction);
-        self.undo.push(reverted);
+        match reverted.steps.is_empty() {
+            true => self.overtaken = true,
+            false => self.undo.push(reverted),
+        }
         true
     }
 

@@ -74,17 +74,7 @@ pub struct Tiles {
 
 impl PartialEq for Tiles {
     fn eq(&self, other: &Self) -> bool {
-        let same = |i: usize| {
-            let size = self.block_size(i);
-            match (&self.blocks[i], &other.blocks[i]) {
-                (Block::Same(a), Block::Same(b)) => a == b,
-                (Block::Same(a), cells) | (cells, Block::Same(a)) => {
-                    cells.rows(size).flatten().all(|b| a == b)
-                }
-                (Block::Cells(a), Block::Cells(b)) if Arc::ptr_eq(a, b) => true,
-                (a, b) => a.rows(size).eq(b.rows(size)),
-            }
-        };
+        let same = |i| self.same_block(other, i);
         (self.kind, self.width, self.height) == (other.kind, other.width, other.height)
             && (Arc::ptr_eq(&self.blocks, &other.blocks) || (0..self.blocks.len()).all(same))
     }
@@ -99,6 +89,44 @@ impl Tiles {
             height,
             blocks: Arc::new(vec![Block::Same(Cell::default()); count]),
         }
+    }
+
+    /// The other tiles need to have the same size.
+    fn same_block(&self, other: &Self, i: usize) -> bool {
+        let size = self.block_size(i);
+        match (&self.blocks[i], &other.blocks[i]) {
+            (Block::Same(a), Block::Same(b)) => a == b,
+            (Block::Same(a), cells) | (cells, Block::Same(a)) => {
+                cells.rows(size).flatten().all(|b| a == b)
+            }
+            (Block::Cells(a), Block::Cells(b)) if Arc::ptr_eq(a, b) => true,
+            (a, b) => a.rows(size).eq(b.rows(size)),
+        }
+    }
+
+    /// Takes over the tiles that differ between `old` and `new`, as far as they fit. Returns
+    /// false if these two do not have the same size.
+    pub fn take_changes(&mut self, old: &Self, new: &Self) -> bool {
+        if (old.width, old.height) != (new.width, new.height) {
+            return false;
+        }
+        let columns = new.width.div_ceil(BLOCK).max(1);
+        let mut changed = vec![];
+        for i in (0..new.blocks.len()).filter(|i| !old.same_block(new, *i)) {
+            let [x0, y0] = [i as u32 % columns * BLOCK, i as u32 / columns * BLOCK];
+            for y in y0..(y0 + BLOCK).min(new.height).min(self.height) {
+                for x in x0..(x0 + BLOCK).min(new.width).min(self.width) {
+                    let cell = new.get(x as i32, y as i32);
+                    if let Some(cell) = cell.filter(|c| old.get(x as i32, y as i32) != Some(*c)) {
+                        changed.push((x as u16, y as u16, cell));
+                    }
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.set_many(&changed);
+        }
+        true
     }
 
     /// Asks for the tiles row by row.
@@ -408,6 +436,27 @@ mod tests {
     fn simple_blocks(tiles: &Tiles) -> usize {
         let blocks = tiles.blocks.iter();
         blocks.filter(|b| matches!(b, Block::Same(_))).count()
+    }
+
+    #[test]
+    fn changes_are_taken_over_as_far_as_they_fit() {
+        let cell = |index: u32| Cell {
+            index: index as u8,
+            ..Default::default()
+        };
+        let all = |w, h| Tiles::from_fn(TilesKind::Tiles, w, h, |x, y| cell(x * 3 + y * 5));
+        let old = all(300, 200);
+        let mut new = old.clone();
+        let changes = [(0, 0), (99, 149), (100, 3), (299, 199), (70, 150)];
+        new.set_many(&changes.map(|(x, y)| (x, y, cell(255 - (x * 3 + y * 5) as u32 % 256))));
+        let mut smaller = all(100, 150);
+        assert!(smaller.take_changes(&old, &new));
+        for (x, y) in (0..150).flat_map(|y| (0..100).map(move |x| (x, y))) {
+            assert_eq!(smaller.get(x, y), new.get(x, y), "{x} {y}");
+        }
+        let mut bigger = old.resized(400, 400);
+        assert!(bigger.take_changes(&old, &new) && bigger == new.resized(400, 400));
+        assert!(!bigger.take_changes(&old, &smaller));
     }
 
     #[test]

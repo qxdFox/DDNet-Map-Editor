@@ -224,6 +224,13 @@ fn insert_items<T: Copy>(
     true
 }
 
+/// The ids of those inserted items that are still the same
+fn unchanged<T: PartialEq>(current: &[T], items: &[(u32, T)], id: impl Fn(&T) -> Id) -> Vec<Id> {
+    let inserted: HashMap<Id, &T> = items.iter().map(|(_, item)| (id(item), item)).collect();
+    let same = current.iter().filter(|c| inserted.get(&id(c)) == Some(c));
+    same.map(&id).collect()
+}
+
 /// Removes items and returns them with their indices.
 fn remove_items<T: Copy>(
     current: &mut Vec<T>,
@@ -680,6 +687,68 @@ impl Op {
                     layer: *layer,
                     cells,
                 })
+            }
+            (Op::Resize { .. } | Op::SetTiles(_), Op::SetTiles(old)) => {
+                let mut result = vec![];
+                for (id, old) in old {
+                    let Some(current) = map.layer(*id).and_then(Layer::tiles) else {
+                        continue;
+                    };
+                    let written = match self {
+                        Op::Resize { width, height, .. } => &old.resized(*width, *height),
+                        Op::SetTiles(new) => &new.iter().find(|(new, _)| new == id)?.1,
+                        _ => return None,
+                    };
+                    let mut tiles = old.clone();
+                    // Somebody else may have resized it again.
+                    if !tiles.take_changes(written, current) {
+                        return None;
+                    }
+                    result.push((*id, tiles));
+                }
+                (!result.is_empty()).then_some(Op::SetTiles(result))
+            }
+            // What others have worked on stays.
+            (Op::InsertLayer { layer, .. }, _) => {
+                (map.layer(layer.id)? == &**layer).then(|| inverse.clone())
+            }
+            (Op::InsertGroup { group, .. }, _) => {
+                map.groups.contains(group).then(|| inverse.clone())
+            }
+            (Op::InsertQuads { layer, quads }, _) => {
+                let LayerContent::Quads(current) = &map.layer(*layer)?.content else {
+                    return None;
+                };
+                let quads = unchanged(current, quads, |q| q.id);
+                (!quads.is_empty()).then_some(Op::RemoveQuads {
+                    layer: *layer,
+                    quads,
+                })
+            }
+            (Op::InsertSources { layer, sources }, _) => {
+                let LayerContent::Sounds {
+                    sources: current, ..
+                } = &map.layer(*layer)?.content
+                else {
+                    return None;
+                };
+                let sources = unchanged(current, sources, |s| s.id);
+                (!sources.is_empty()).then_some(Op::RemoveSources {
+                    layer: *layer,
+                    sources,
+                })
+            }
+            (Op::InsertEnvelope { envelope, .. }, _) => {
+                (map.envelope(envelope.id)? == &**envelope).then(|| inverse.clone())
+            }
+            (Op::InsertImage { image, .. }, _) => {
+                map.images.contains(image).then(|| inverse.clone())
+            }
+            (Op::InsertSound { sound, .. }, _) => {
+                map.sounds.contains(sound).then(|| inverse.clone())
+            }
+            (Op::InsertSetting { setting, .. }, _) => {
+                map.settings.contains(setting).then(|| inverse.clone())
             }
             (Op::SetLayerProps { layer, props }, _) => {
                 (map.layer(*layer)?.props == *props).then(|| inverse.clone())

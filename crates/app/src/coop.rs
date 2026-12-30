@@ -456,6 +456,9 @@ impl Editor {
                 self.notify(text.into());
             }
         }
+        if self.shared_session().is_some_and(Session::take_overtaken) {
+            self.notify("Coop: Nothing was reverted, as others have changed it since.".into());
+        }
         if let Some(coop) = &mut self.coop {
             coop.reconnect(&self.ctx);
             let now = coop.start.elapsed().as_secs_f64();

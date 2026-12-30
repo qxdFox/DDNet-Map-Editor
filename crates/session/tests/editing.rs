@@ -891,3 +891,124 @@ fn unused_tiles_need_permission() {
     assert_eq!(tile(&session), 5);
     assert!(session.map().physics_layer(TilesKind::Front).is_none());
 }
+
+/// Undoes the last edit of `a` after somebody else has done something, and checks that this is
+/// still there. Then does the same with redoing.
+fn undo_after(a: &mut Session, others: Op, kept: impl Fn(&Map) -> bool) {
+    a.receive(&others);
+    assert!(kept(a.map()), "the edit of the other did nothing");
+    a.undo();
+    assert!(kept(a.map()), "undo has removed it");
+    a.redo();
+    assert!(kept(a.map()), "redo has removed it");
+}
+
+fn painted(layer: Id, x: u16) -> Op {
+    let index = 7;
+    let cell = Cell {
+        index,
+        ..Default::default()
+    };
+    let cells = vec![(x, 1, cell)];
+    Op::SetCells { layer, cells }
+}
+
+#[test]
+fn undoing_a_resize_keeps_what_others_have_painted() {
+    let mut a = Session::new(Map::default_map());
+    let old = a.map().layer(GAME).unwrap().tiles().unwrap().width;
+    let resize = |width| Op::Resize {
+        layer: GAME,
+        width,
+        height: 50,
+    };
+    a.edit("", resize(old + 10));
+    let is_painted = |map: &Map| {
+        map.layer(GAME)
+            .unwrap()
+            .tiles()
+            .unwrap()
+            .get(3, 1)
+            .unwrap()
+            .index
+            == 7
+    };
+    undo_after(&mut a, painted(GAME, 3), is_painted);
+    assert_eq!(
+        a.map().layer(GAME).unwrap().tiles().unwrap().width,
+        old + 10
+    );
+    a.undo();
+    assert_eq!(a.map().layer(GAME).unwrap().tiles().unwrap().width, old);
+
+    // Somebody else has decided on another size since.
+    a.redo();
+    let width = |map: &Map| map.layer(GAME).unwrap().tiles().unwrap().width;
+    undo_after(&mut a, resize(old + 20), |map| width(map) == old + 20);
+}
+
+#[test]
+fn undoing_a_new_layer_keeps_what_others_have_painted() {
+    let mut a = Session::new(Map::default_map());
+    let group = a.map().groups[0].id;
+    let mut layer = a.map().layer(GAME).unwrap().clone();
+    layer.id = a.new_id();
+    let LayerContent::Tiles(tiles) = &mut layer.content else {
+        unreachable!()
+    };
+    tiles.kind = TilesKind::Tiles;
+    let id = layer.id;
+    let layer = Box::new(layer);
+    a.edit(
+        "",
+        Op::InsertLayer {
+            group,
+            index: 0,
+            layer,
+        },
+    );
+    let is_painted = |map: &Map| {
+        map.layer(id)
+            .is_some_and(|l| l.tiles().unwrap().get(3, 1).unwrap().index == 7)
+    };
+    undo_after(&mut a, painted(id, 3), is_painted);
+}
+
+#[test]
+fn undo_says_when_others_have_changed_everything() {
+    let mut a = Session::new(Map::default_map());
+    a.edit("", painted(GAME, 3));
+    let cells = vec![(3, 1, Cell::default())];
+    a.receive(&Op::SetCells { layer: GAME, cells });
+    assert!(!a.take_overtaken());
+    a.undo();
+    assert!(a.take_overtaken() && !a.take_overtaken());
+    assert!(!a.redo(), "there is nothing to redo");
+}
+
+#[test]
+fn undoing_new_quads_only_removes_unchanged_ones() {
+    let mut a = Session::new(Map::default_map());
+    let first = quads(a.map())[0];
+    let [second, third] = [(); 2].map(|_| Quad {
+        id: a.new_id(),
+        ..first
+    });
+    let quads_added = vec![(1, second), (2, third)];
+    a.edit(
+        "",
+        Op::InsertQuads {
+            layer: SKY,
+            quads: quads_added,
+        },
+    );
+    let theirs = moved(&second, 9);
+    a.receive(&Op::SetQuads {
+        layer: SKY,
+        quads: vec![theirs],
+    });
+    a.undo();
+    assert_eq!(quads(a.map()), [first, theirs]);
+    a.redo();
+    assert_eq!(quads(a.map()), [first, theirs, third]);
+}
