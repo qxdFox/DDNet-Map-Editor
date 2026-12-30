@@ -9,8 +9,11 @@ description = "Standalone, cooperative map editor for DDNet"
 ddmap.workspace = true
 session.workspace = true
 physics.workspace = true
+client.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "x11", "wayland"] }
+# To see keys before egui does, in the same version
+winit = { version = "0.30", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rayon.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

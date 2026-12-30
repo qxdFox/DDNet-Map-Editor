@@ -13,6 +13,7 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 mod chat;
+pub use chat::Chat;
 mod window;
 
 /// How long tiles light up after somebody else has changed them
@@ -111,7 +112,6 @@ pub struct Coop {
     removed: usize,
     pub peers: BTreeMap<u32, Peer>,
     pub highlights: Vec<Highlight>,
-    chat: chat::Chat,
     /// Edits that wait until the cursors are where they were made, with the time for each. They
     /// keep their order, so that the map stays the same for everybody.
     delayed: VecDeque<(f64, ToClient)>,
@@ -243,7 +243,6 @@ impl Editor {
             removed: 0,
             peers: BTreeMap::new(),
             highlights: vec![],
-            chat: Default::default(),
             delayed: VecDeque::new(),
             last_cursor: None,
             last_held: None,
@@ -467,7 +466,7 @@ impl Editor {
                     name,
                     can_edit,
                 }) => {
-                    coop.chat.note(format!("{name} joined"));
+                    self.chat.note(format!("{name} joined"));
                     self.log.push(format!("Coop: {name} joined"));
                     self.message = Some((format!("{name} joined"), Instant::now()));
                     coop.peers
@@ -497,7 +496,10 @@ impl Editor {
                         self.notify(format!("Coop: {name} wants to join"));
                     }
                 }
-                Ok(ToClient::Chat { client, text }) => coop.chat_message(client, &text),
+                Ok(ToClient::Chat { client, text }) => {
+                    let author = coop.author(client);
+                    self.chat.message(author, &text);
+                }
                 Ok(message @ (ToClient::Op { .. } | ToClient::Denied { .. })) => {
                     let delay = match &message {
                         ToClient::Op { client, .. } => coop.peers.get(client),
@@ -510,7 +512,7 @@ impl Editor {
                 }
                 Ok(ToClient::Left { client }) => {
                     if let Some(peer) = coop.peers.remove(&client) {
-                        coop.chat.note(format!("{} left", peer.name));
+                        self.chat.note(format!("{} left", peer.name));
                         self.notify(format!("Coop: {} left", peer.name));
                     }
                 }

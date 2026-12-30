@@ -2,8 +2,8 @@
 
 use crate::canvas::Transform;
 use crate::effects::SPLATS;
-use crate::play::color;
 use crate::tee::{Pictures, Sheet, WEAPONS, fit};
+use client::{Client, unpack};
 use eframe::egui::*;
 use physics::{Game, Kind, PickupKind, Projectile, TEAM_SUPER, TICKS_PER_SECOND, Weapon};
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -26,21 +26,20 @@ pub struct Colors {
 }
 
 impl Colors {
-    /// `setting` gives a setting of DDNet, or the default if it was not changed.
-    pub fn new(setting: impl Fn(&str, u32) -> u32) -> Self {
-        let pair = |name: &str, default: [u32; 2]| {
-            let get = |part, default| {
+    pub fn new(client: &Client) -> Self {
+        let pair = |name: &str| {
+            ["outline", "inner"].map(|part| {
                 let name = format!("cl_laser_{name}_{part}_color");
-                color(setting(&name, default))
-            };
-            [get("outline", default[0]), get("inner", default[1])]
+                let [r, g, b] = unpack(client.variables.number(&name) as u32);
+                Color32::from_rgb(r, g, b)
+            })
         };
         Self {
-            rifle: pair("rifle", [11176233, 11206591]),
-            shotgun: pair("sg", [1866773, 1467241]),
-            door: pair("door", [7667473, 7701379]),
-            freeze: pair("freeze", [11613223, 12001153]),
-            dragger: pair("dragger", [57618, 42398]),
+            rifle: pair("rifle"),
+            shotgun: pair("sg"),
+            door: pair("door"),
+            freeze: pair("freeze"),
+            dragger: pair("dragger"),
         }
     }
 }

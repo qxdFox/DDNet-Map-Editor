@@ -149,22 +149,25 @@ for it, and the rest is waiting for the next one.
 in the middle of the view. The test shows either the design of the map or its entities, and the slider in the menu
 blends between them. Layers of the design that are hidden in the editor stay hidden.
 
+The keys are those of your DDNet, with all binds from your settings and the files that they run with `exec`. The
+editor only reads these files. The dummy, `toggle` and `+toggle`, the hook line, the emote wheel, the zoom and most other
+commands and settings that change how you play are there. Fast input works as in Entity Client, both classic and flux
+(`ec_fast_input`, `ec_fast_input_mode`, `ec_fast_input_amount`, `ec_flux_input_amount`).
+
 | Input | Action |
 |---|---|
-| A, D | Walk |
-| Space | Jump |
-| Left mouse button | Shoot |
-| Right mouse button | Hook |
-| 1 to 5, mouse wheel | Choose a weapon |
-| K | Give up and start again |
-| + and - | Zoom |
-| Page Up | Map design or entities |
-| Escape | Menu with Continue, Respawn and Back to editor |
+| Escape | Menu with Continue, Respawn, Connect dummy and Back to editor |
 | F5 or Ctrl + Shift + E | Back to editing |
+| Page Up | Map design or entities, if the key does nothing in your DDNet |
+| Your key for the console, or Shift + F1 while editing | DDNet's console, where Tab completes names |
+| Your keys for the chat | Chat, where practice commands like `/tc`, `/r`, `/weapons` or `/solo` always work |
+| `/spec` or `/pause` | Free camera, moved with the mouse. `/tc` teleports the tee there. |
 
-Movement, weapons, and entities like lasers and draggers work exactly like in DDNet. The speed of the
-mouse and the colors of lasers are from your DDNet settings. In coop, the others only see where you are, and what
-they change gets into your test as well.
+Under Settings, **More settings**, there are keys for testing without any command, like teleporting yourself or the dummy
+to the cursor, invincibility, and endless hook. You choose the keys, as none are set at first. They come before your DDNet binds.
+
+Movement, weapons, and entities like lasers and draggers work exactly like in DDNet. In coop, what others change gets
+into your test as well.
 
 ## Mapping together
 

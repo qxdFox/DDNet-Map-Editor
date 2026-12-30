@@ -609,6 +609,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "client"
+version = "0.1.0"
+dependencies = [
+ "physics",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -855,6 +862,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "chrono",
+ "client",
  "cpal",
  "ddmap",
  "eframe",
@@ -867,6 +875,7 @@ dependencies = [
  "session",
  "unsafe-libopus",
  "wgpu",
+ "winit",
 ]
 
 [[package]]

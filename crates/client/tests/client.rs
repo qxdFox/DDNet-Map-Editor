@@ -1,0 +1,311 @@
+//! Runs commands and keys like DDNet's client.
+
+use client::{Action, Client, Slot};
+use physics::{Input, vec2};
+use std::collections::HashMap;
+
+fn client(files: &[(&str, &str)]) -> Client {
+    let files: HashMap<String, String> = files
+        .iter()
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect();
+    Client::new(Box::new(move |name| files.get(name).cloned()))
+}
+
+fn press(client: &mut Client, key: &str) {
+    client.key(key, true);
+    client.key(key, false);
+}
+
+fn number(client: &Client, name: &str) -> i64 {
+    client.variables.number(name)
+}
+
+/// The next input of the player and the dummy
+fn tick(client: &mut Client) -> [Input; 2] {
+    client.tick([Some(vec2(0.0, 0.0)), Some(vec2(100.0, 50.0))], true)
+}
+
+#[test]
+fn settings_are_read_and_limited() {
+    let config = "inp_mousesens 145\r\nplayer_name \"a \\\"b\\\" \\\\\"\r\n# comment\r\ncl_text_entities_size 5000\r\nno_such_setting 3";
+    let mut c = client(&[
+        ("settings_ddnet.cfg", config),
+        (
+            "settings_entity.cfg",
+            "ec_fast_input 1\nec_fast_input_mode 1",
+        ),
+    ]);
+    assert_eq!(number(&c, "inp_mousesens"), 145);
+    assert_eq!(c.variables.get("player_name").unwrap().text(), "a \"b\" \\");
+    assert_eq!(number(&c, "cl_text_entities_size"), 100);
+    assert_eq!(c.fast_input(), [1.0, 0.0]);
+    assert!(c.lines.is_empty());
+    c.run("CL_DUMMY_HAMMER 1; cl_dummy_hammer; cl_dummy_hammer 7; cl_dummy_hammer");
+    assert_eq!(c.lines, ["Value: 1", "Value: 1"]);
+    c.lines.clear();
+    c.run("nonsense; bind; exec x; cl_mouse_max_distance 5#0");
+    assert_eq!(
+        c.lines,
+        [
+            "No such command: nonsense.",
+            "Invalid arguments. Usage: bind s[key] ?r[command]",
+            "failed to open 'x'",
+        ]
+    );
+    assert_eq!(number(&c, "cl_mouse_max_distance"), 5);
+    c.run("cl_hook_coll_color_no_coll red");
+    assert_eq!(number(&c, "cl_hook_coll_color_no_coll"), 0x00ff80);
+    c.run("cl_hook_coll_color_no_coll $0f0; reset cl_mouse_max_distance");
+    assert_eq!(number(&c, "cl_hook_coll_color_no_coll"), 0x55ff80);
+    assert_eq!(number(&c, "cl_mouse_max_distance"), 400);
+}
+
+#[test]
+fn toggles_change_between_two_values() {
+    let mut c = client(&[]);
+    c.run("bind a toggle cl_mouse_max_distance 350 2; bind b \"+toggle cl_mouse_max_distance 5 6; +jump\"");
+    // Without quotes, the semicolon ends the bind.
+    c.run("bind c toggle cl_dummy_hammer 0 1; bind d echo hi");
+    let mut seen = vec![];
+    for _ in 0..3 {
+        press(&mut c, "a");
+        seen.push(number(&c, "cl_mouse_max_distance"));
+    }
+    assert_eq!(seen, [350, 2, 350]);
+    assert!(c.key("b", true));
+    assert_eq!(number(&c, "cl_mouse_max_distance"), 5);
+    assert!(tick(&mut c)[0].jump);
+    c.key("b", false);
+    assert_eq!(number(&c, "cl_mouse_max_distance"), 6);
+    assert!(!tick(&mut c)[0].jump);
+    press(&mut c, "c");
+    assert_eq!(number(&c, "cl_dummy_hammer"), 1);
+    press(&mut c, "d");
+    assert_eq!(c.take_actions(), [Action::Echo("hi".into())]);
+}
+
+#[test]
+fn binds_follow_the_modifiers() {
+    let mut c = client(&[]);
+    c.run("unbindall; bind a echo 1; bind shift+a echo 2; bind CTRL+MouseWheelUp zoom+; bind x \"say \\\"hi\\\"\"");
+    let echo = |c: &mut Client| match &c.take_actions()[..] {
+        [Action::Echo(text)] => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    press(&mut c, "a");
+    assert_eq!(echo(&mut c), "1");
+    c.key("lshift", true);
+    press(&mut c, "a");
+    assert_eq!(echo(&mut c), "2");
+    c.key("lctrl", true);
+    assert!(!c.key("a", true));
+    c.key("a", false);
+    c.key("lshift", false);
+    // Without a bind of its own for ctrl
+    press(&mut c, "a");
+    assert_eq!(echo(&mut c), "1");
+    press(&mut c, "mousewheelup");
+    assert_eq!(c.take_actions(), [Action::Zoom(1.0)]);
+    c.key("lctrl", false);
+    assert!(!c.key("mousewheelup", true));
+    c.run("binds; bind a; unbind a; bind a; bind escape kill");
+    assert_eq!(
+        c.lines[c.lines.len() - 3..],
+        [
+            "bind a \"echo 1\"",
+            "a is not bound",
+            "key 'escape' not found",
+        ]
+    );
+    assert!(c.lines.contains(&"bind x \"say \\\"hi\\\"\"".to_owned()));
+    assert_eq!(Slot::parse("shift+ctrl+a").unwrap().name(), "ctrl+shift+a");
+}
+
+#[test]
+fn a_bind_that_needs_a_modifier_ends_with_it() {
+    let mut c = client(&[("settings_ddnet.cfg", "bind shift+q +hook")]);
+    c.key("lshift", true);
+    c.key("q", true);
+    assert!(tick(&mut c)[0].hook);
+    c.key("lshift", false);
+    assert!(!tick(&mut c)[0].hook);
+}
+
+#[test]
+fn files_can_change_binds() {
+    let files = [
+        (
+            "on.cfg",
+            "bind mouse1 \"+fire;+toggle cl_dummy_hammer 1 0\"\nbind p exec Binds\\off file.cfg",
+        ),
+        (
+            "Binds\\off file.cfg",
+            "bind mouse1 +fire\ndummy_reset\nexec Binds\\off file.cfg",
+        ),
+    ];
+    let mut c = client(&files);
+    c.run("exec on.cfg");
+    c.key("mouse1", true);
+    assert_eq!(number(&c, "cl_dummy_hammer"), 1);
+    c.key("mouse1", false);
+    assert_eq!(number(&c, "cl_dummy_hammer"), 0);
+    press(&mut c, "p");
+    assert_eq!(c.bind("mouse1"), Some("+fire"));
+}
+
+#[test]
+fn the_dummy_copies_moves() {
+    let mut c = client(&[]);
+    tick(&mut c);
+    c.run("cl_dummy_copy_moves 1");
+    c.set_aim([30.0, -5.0]);
+    for key in ["d", "space", "mouse1", "mouse2"] {
+        c.key(key, true);
+    }
+    let [own, dummy] = tick(&mut c);
+    assert_eq!(
+        (own.direction, own.jump, own.hook, own.fire),
+        (1, true, true, 1)
+    );
+    assert_eq!(own, dummy);
+    c.run("cl_dummy_copy_moves 0");
+    for key in ["d", "space", "mouse1", "mouse2"] {
+        c.key(key, false);
+    }
+    // It keeps on doing that until it is reset.
+    let [own, dummy] = tick(&mut c);
+    assert_eq!((own.direction, own.hook), (0, false));
+    assert_eq!((dummy.direction, dummy.hook, dummy.fire), (1, true, 1));
+    c.run("dummy_reset");
+    let dummy = tick(&mut c)[1];
+    assert_eq!((dummy.direction, dummy.jump, dummy.hook), (0, false, false));
+    assert_eq!(dummy.fire & 1, 0);
+}
+
+#[test]
+fn the_dummy_hammers_twice_a_second() {
+    let mut c = client(&[]);
+    c.run("cl_dummy_hammer 1");
+    let mut fire = 0;
+    let mut hits = vec![];
+    for i in 0..60 {
+        let dummy = tick(&mut c)[1];
+        if dummy.fire != fire {
+            hits.push(i);
+            assert_eq!((dummy.fire & 1, dummy.wanted_weapon), (1, 1));
+            assert_eq!(dummy.target, [-100, -50]);
+        }
+        fire = dummy.fire;
+    }
+    assert_eq!(hits, [0, 25, 50]);
+    c.run("cl_dummy_hammer 0");
+    assert_eq!(tick(&mut c)[1].fire & 1, 0);
+}
+
+#[test]
+fn the_dummy_can_be_controlled_by_settings() {
+    let mut c = client(&[]);
+    c.run("cl_dummy_control 1; cl_dummy_jump 1; cl_dummy_fire 1; cl_dummy_hook 1");
+    let dummy = tick(&mut c)[1];
+    assert_eq!((dummy.jump, dummy.hook, dummy.fire), (true, true, 1));
+    c.run("cl_dummy_jump 0; cl_dummy_fire 0; cl_dummy_hook 0");
+    let dummy = tick(&mut c)[1];
+    assert_eq!((dummy.jump, dummy.hook, dummy.fire & 1), (false, false, 0));
+}
+
+#[test]
+fn switching_to_the_dummy_keeps_what_the_player_does() {
+    let mut c = client(&[]);
+    c.set_aim([10.0, 20.0]);
+    c.key("d", true);
+    tick(&mut c);
+    c.run("cl_dummy_resetonswitch 0; toggle cl_dummy 0 1");
+    assert_eq!(c.active(), 1);
+    let [player, dummy] = tick(&mut c);
+    assert_eq!((player.direction, dummy.direction), (1, 0));
+    // Each has its own mouse.
+    assert_eq!((player.target, dummy.target), ([10, 20], [100, 0]));
+    // Without a dummy there is nothing to switch to.
+    c.tick([None; 2], false);
+    assert_eq!(c.active(), 0);
+}
+
+#[test]
+fn a_prediction_changes_nothing() {
+    let mut c = client(&[]);
+    c.run("cl_dummy_copy_moves 1");
+    c.key("mouse1", true);
+    let positions = [Some(vec2(0.0, 0.0)); 2];
+    let expected = c.predict(2, positions, true);
+    assert_eq!(expected, c.predict(2, positions, true));
+    assert_eq!(expected[0], c.tick(positions, true));
+    assert_eq!(expected[1], c.tick(positions, true));
+}
+
+#[test]
+fn resting_lets_go() {
+    let mut c = client(&[]);
+    for key in ["a", "mouse1"] {
+        c.key(key, true);
+    }
+    assert_eq!(tick(&mut c)[0].direction, -1);
+    c.rest();
+    let input = tick(&mut c)[0];
+    assert_eq!((input.direction, input.fire & 1), (0, 0));
+}
+
+#[test]
+fn shots_go_where_the_mouse_was() {
+    let mut c = client(&[]);
+    for (exact, expected) in [(0, [5, 6]), (1, [50, 60])] {
+        c.run(&format!("cl_sub_tick_aiming {exact}"));
+        c.set_aim([50.0, 60.0]);
+        press(&mut c, "mouse1");
+        c.set_aim([5.0, 6.0]);
+        assert_eq!(tick(&mut c)[0].target, expected);
+        assert_eq!(tick(&mut c)[0].target, [5, 6]);
+    }
+}
+
+#[test]
+fn fast_input_has_two_ways_to_count() {
+    let mut c = client(&[]);
+    assert_eq!(c.fast_input(), [0.0; 2]);
+    c.run("ec_fast_input 1; ec_fast_input_amount 30; ec_flux_input_amount 154");
+    assert_eq!(c.fast_input(), [1.5, 0.0]);
+    c.run("ec_fast_input_others 1");
+    assert_eq!(c.fast_input(), [1.5, 1.5]);
+    c.run("ec_fast_input_mode 1");
+    assert_eq!(c.fast_input(), [1.54, 1.0]);
+    c.run("ec_flux_input_others_uncapped 1");
+    assert_eq!(c.fast_input(), [1.54, 1.54]);
+}
+
+#[test]
+fn every_default_bind_is_known() {
+    let mut c = client(&[]);
+    for key in client::KEYS {
+        press(&mut c, key);
+    }
+    let unknown: Vec<_> = c
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("No such"))
+        .collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
+}
+
+#[test]
+fn the_console_completes_names() {
+    let c = client(&[]);
+    let found = c.complete("cl_dummy_ha");
+    assert_eq!((found.start, found.names), (0, vec!["cl_dummy_hammer"]));
+    let found = c.complete("echo \"a;b\"; toggle  dummy_ham");
+    assert_eq!((found.start, found.names), (20, vec!["cl_dummy_hammer"]));
+    assert_eq!(c.complete("zo").names[..3], ["zoom", "zoom+", "zoom-"]);
+    assert!(c.complete("echo zo").names.is_empty());
+    assert!(c.complete("toggle cl_dummy 0").names.is_empty());
+    assert!(c.help("cl_dummy_hammer 1").unwrap().ends_with("(0 to 1)"));
+    assert_eq!(c.help("nothing"), None);
+}

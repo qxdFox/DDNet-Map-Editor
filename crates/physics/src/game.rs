@@ -2,11 +2,13 @@ use std::f32::consts::PI;
 
 use crate::entities::{Entities, Event};
 use crate::math::{atan, cos, ln, round, sin};
+use crate::practice::{Emotes, Rescue};
 use crate::{
     Collision, Core, HookState, Input, Restrictions, SIZE, Settings, SwitchTile, TEAMS,
     TICKS_PER_SECOND, Vec2, Weapons, World, tile, vec2,
 };
 use ddmap::Map;
+use std::sync::Arc;
 
 /// How far a tee got in the race
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -26,13 +28,15 @@ pub enum Race {
 pub struct Tee {
     /// Where it was after the last tick. Teleporters only move the core at first.
     pub position: Vec2,
-    previous: Vec2,
+    pub(crate) previous: Vec2,
     pub race: Race,
     /// Ticks until it can move again
     pub freeze_ticks: i32,
     freeze_start: i32,
     pub deep_frozen: bool,
     pub live_frozen: bool,
+    /// Only by a command: nothing can freeze or kill it.
+    pub invincible: bool,
     pub endless_hook: bool,
     pub endless_jump: bool,
     /// The last one it went through, or 0
@@ -59,6 +63,8 @@ pub(crate) struct Player {
     /// Of the last two times
     died: [i32; 2],
     pub(crate) spawning: bool,
+    pub(crate) emotes: Emotes,
+    pub(crate) rescue: Rescue,
 }
 
 /// What a switch with a timer changes to when the time is over
@@ -70,16 +76,16 @@ struct Timer {
     active: bool,
 }
 
-/// A map with players in it
+/// A map with players in it. Copies are cheap, to try out what will happen.
 #[derive(Debug, Clone)]
 pub struct Game {
-    pub collision: Collision,
-    pub settings: Settings,
+    pub collision: Arc<Collision>,
+    pub settings: Arc<Settings>,
     pub world: World,
     pub tick: i32,
     pub entities: Entities,
     /// How the entities are at the start
-    placed: Entities,
+    placed: Arc<Entities>,
     /// What happened in the last tick
     pub events: Vec<Event>,
     pub(crate) players: Vec<Option<Player>>,
@@ -109,11 +115,11 @@ impl Game {
         let world = World::new(&collision, seed);
         let entities = Entities::new(&collision);
         let mut new = Self {
-            collision,
-            settings,
+            collision: Arc::new(collision),
+            settings: Arc::new(settings),
             world,
             tick: 0,
-            placed: entities.clone(),
+            placed: Arc::new(entities.clone()),
             entities,
             events: Vec::new(),
             players: Vec::new(),
@@ -172,6 +178,8 @@ impl Game {
             tune_zone: 0,
             died: [self.tick; 2],
             spawning: true,
+            emotes: Emotes::default(),
+            rescue: Rescue::default(),
         });
     }
 
@@ -310,6 +318,9 @@ impl Game {
             }
         }
         self.finish_timers();
+        for id in 0..self.players.len() {
+            self.save_safe_place(id);
+        }
     }
 
     /// Applies what limits the input, and the tune zone.
@@ -367,7 +378,8 @@ impl Game {
         }
 
         let (position, previous) = (tee.position, tee.previous);
-        if self.is_deadly(position) {
+        let survives = tee.invincible && !self.is_outside(position);
+        if !survives && self.is_deadly(position) {
             return self.die(id);
         }
         let here = self.collision.active_tile_at(position);
@@ -404,7 +416,7 @@ impl Game {
         is_outside(at.x, self.collision.width()) || is_outside(at.y, self.collision.height())
     }
 
-    fn is_deadly(&self, at: Vec2) -> bool {
+    pub(crate) fn is_deadly(&self, at: Vec2) -> bool {
         let deadly = |i| {
             self.collision.game_tile(i).index == tile::DEATH
                 || self.collision.front_tile(i).index == tile::DEATH
@@ -548,6 +560,9 @@ impl Game {
         core.velocity = restrictions.clamp(core.velocity);
 
         self.touch_switch(id, team, self.collision.switch_tile(i));
+        if let Some(tee) = self.tee_mut(id).filter(|t| t.invincible) {
+            (tee.deep_frozen, tee.live_frozen) = (false, false);
+        }
         self.teleport(id, tele.kind, tele.number);
     }
 
@@ -608,16 +623,8 @@ impl Game {
         let opens = [tile::SWITCH_OPEN, tile::SWITCH_TIMED_OPEN].contains(&kind);
         let closes = [tile::SWITCH_CLOSE, tile::SWITCH_TIMED_CLOSE].contains(&kind);
         if (opens || closes) && number > 0 {
-            self.timers.retain(|t| (t.number, t.team) != (number, team));
-            if [tile::SWITCH_TIMED_OPEN, tile::SWITCH_TIMED_CLOSE].contains(&kind) {
-                self.timers.push(Timer {
-                    number,
-                    team,
-                    end: tick + 1 + delay as i32 * TICKS_PER_SECOND,
-                    active: closes,
-                });
-            }
-            self.world.switchers[number as usize].active[team] = opens;
+            let is_timed = [tile::SWITCH_TIMED_OPEN, tile::SWITCH_TIMED_CLOSE].contains(&kind);
+            self.set_switch(number, team, opens, is_timed.then_some(delay as i32));
         }
 
         let Some((tee, core)) = self.both(id) else {
@@ -640,6 +647,26 @@ impl Game {
         }
         tee.got_penalty = kind == tile::ADD_TIME;
         tee.got_bonus = kind == tile::SUBTRACT_TIME;
+    }
+
+    /// Turns a switch on or off, and back again after some seconds.
+    pub(crate) fn set_switch(
+        &mut self,
+        number: u8,
+        team: usize,
+        active: bool,
+        seconds: Option<i32>,
+    ) {
+        self.timers.retain(|t| (t.number, t.team) != (number, team));
+        if let Some(seconds) = seconds {
+            self.timers.push(Timer {
+                number,
+                team,
+                end: self.tick + 1 + seconds * TICKS_PER_SECOND,
+                active: !active,
+            });
+        }
+        self.world.switchers[number as usize].active[team] = active;
     }
 
     fn teleport(&mut self, id: usize, kind: u8, number: u8) {
@@ -702,6 +729,8 @@ impl Game {
             return;
         };
         player.tee = None;
+        player.rescue.die();
+        player.emotes = Emotes::default();
         player.died = [player.died[1], self.tick];
         let team = player.team;
         if self.settings.forced_solo {
@@ -752,6 +781,7 @@ impl Game {
                 freeze_start: 0,
                 deep_frozen: false,
                 live_frozen: false,
+                invincible: false,
                 endless_hook: self.settings.endless_hook,
                 endless_jump: false,
                 tele_checkpoint: 0,
@@ -850,7 +880,7 @@ impl Game {
 impl Tee {
     fn freeze(&mut self, tick: i32, seconds: i32) {
         let ticks = seconds * TICKS_PER_SECOND;
-        if seconds <= 0 || self.freeze_ticks > ticks {
+        if seconds <= 0 || self.freeze_ticks > ticks || self.invincible {
             return;
         }
         if self.freeze_ticks == 0 || self.freeze_start < tick - TICKS_PER_SECOND {
@@ -859,7 +889,7 @@ impl Tee {
         }
     }
 
-    fn unfreeze(&mut self) {
+    pub(crate) fn unfreeze(&mut self) {
         if self.freeze_ticks > 0 {
             self.freeze_ticks = 0;
             self.freeze_start = 0;

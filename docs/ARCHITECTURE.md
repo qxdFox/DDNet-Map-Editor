@@ -4,6 +4,7 @@
 |---|---|
 | `crates/ddmap` | The map model and reading and writing `.map` files. Knows nothing about editing. |
 | `crates/session` | Editing: operations, undo, brushes, and the coop server and client. Has no user interface, so all of it can be tested. |
+| `crates/client` | What DDNet's client does with keys and commands: settings, binds, the console, the dummy and fast input. Knows nothing about windows, so all of it can be tested. |
 | `crates/physics` | DDNet's physics, to test maps in the editor ([play.rs](../crates/app/src/play.rs)). A port of its code that gives the same results to the last bit, which [a test](../crates/physics/reference/README.md) checks. |
 | `crates/relay` | A small program that runs the relay for coop on a server. |
 | `crates/app` | The window: renderer, panels, mouse and keyboard. |

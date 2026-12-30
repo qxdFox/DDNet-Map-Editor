@@ -106,6 +106,16 @@ impl Weapons {
         }
     }
 
+    /// After getting back older weapons, the buttons go on as they were.
+    pub(crate) fn continue_from(&mut self, newer: &Self, ticks: i32) {
+        self.reload = newer.reload;
+        self.shot_tick = newer.shot_tick;
+        (self.input, self.previous) = (newer.input, newer.previous);
+        (self.wanted, self.inputs) = (newer.wanted, newer.inputs);
+        self.teleport = None;
+        self.ninja.since += ticks;
+    }
+
     pub fn has(&self, weapon: Weapon) -> bool {
         self.got[weapon as usize]
     }

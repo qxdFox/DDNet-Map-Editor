@@ -11,6 +11,7 @@ mod autosaves;
 mod camera;
 mod canvas;
 mod color_picker;
+mod console;
 mod coop;
 mod debug_info;
 mod documents;
@@ -26,6 +27,7 @@ mod images;
 mod ingame;
 mod items;
 mod keybinds;
+mod keys;
 mod layer_list;
 mod list_search;
 mod map_check;
@@ -56,6 +58,7 @@ mod tools;
 mod widgets;
 
 use eframe::egui;
+use winit::event_loop::EventLoop;
 
 fn main() -> eframe::Result {
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
@@ -70,9 +73,15 @@ fn main() -> eframe::Result {
     };
     // Steady frames without waiting for the monitor, see pace.rs.
     options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
-    eframe::run_native(
+    let event_loop = EventLoop::with_user_event().build()?;
+    let queue = keys::Queue::default();
+    let editor_queue = queue.clone();
+    let inner = eframe::create_native(
         app::APP_ID,
         options,
-        Box::new(|cc| Ok(Box::new(app::Editor::new(cc, paths)))),
-    )
+        Box::new(|cc| Ok(Box::new(app::Editor::new(cc, paths, editor_queue)))),
+        &event_loop,
+    );
+    event_loop.run_app(&mut keys::Listener { inner, queue })?;
+    Ok(())
 }

@@ -86,6 +86,12 @@ impl Camera {
         self.anchor = anchor;
     }
 
+    /// Zooms around the middle.
+    pub fn zoom_to(&mut self, zoom: f32) {
+        self.target_zoom = zoom.clamp(MIN_ZOOM, self.max_zoom);
+        self.anchor = [0.5; 2];
+    }
+
     pub fn refocus(&mut self, position: [f32; 2]) {
         self.position = position;
         self.shift = [0.0; 2];

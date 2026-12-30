@@ -125,6 +125,7 @@ binds! {
         Prompt prompt "Find an action" "Ctrl+P"
         Search search "Search in list" "Ctrl+F"
         Chat chat "Coop chat" "Enter"
+        Console console "DDNet console" "Shift+F1"
         LayerUp layer_up "Previous in list" "Up"
         LayerDown layer_down "Next in list" "Down"
         ExtendUp extend_up "Also select layer above" "Shift+Up"
@@ -153,6 +154,21 @@ binds! {
         Entities entities "Entities while testing" "PageUp"
         Fullscreen fullscreen "Fullscreen" "F11"
         DebugInfo debug_info "Show FPS" "Ctrl+Shift+D"
+    }
+    "Testing the map" {
+        TeleportToCursor teleport_to_cursor "Teleport to cursor or free camera" ""
+        TeleportDummy teleport_dummy "Teleport dummy to cursor" ""
+        FreeView free_view "Free camera" ""
+        Rescue rescue "Back to last safe place" ""
+        Respawn respawn "Respawn" ""
+        ConnectDummy connect_dummy "Connect or disconnect dummy" ""
+        Invincible invincible "Invincible" ""
+        EndlessHook endless_hook "Endless hook" ""
+        EndlessJump endless_jump "Endless jumps" ""
+        GiveWeapons give_weapons "Get all weapons" ""
+        TakeWeapons take_weapons "Lose all weapons" ""
+        DeepFreeze deep_freeze "Deep freeze" ""
+        Solo solo "Solo" ""
     }
     "Brush" {
         PickTiles pick_tiles "Pick tiles or show quad image (hold)" "Space"
@@ -195,6 +211,16 @@ binds! {
         Recall10 recall_10 "Use brush 10" "0"
     }
 }
+
+/// These work while testing, where most others do not.
+pub const TESTING: &str = "Testing the map";
+/// Work everywhere
+const ALWAYS: [Bind; 4] = [
+    Bind::Play,
+    Bind::Fullscreen,
+    Bind::DebugInfo,
+    Bind::Entities,
+];
 
 /// These can have the same key, as it depends on the selected layer or the mouse which one is meant.
 const TOGETHER: [[Bind; 2]; 4] = [
@@ -245,6 +271,13 @@ impl Keybinds {
     /// Other actions that the same key would also run
     pub fn conflicts(&self, bind: Bind, chord: Chord) -> impl Iterator<Item = &'static Info> {
         BINDS.iter().filter(move |other| {
+            let is_apart = |a: &Info, b: &Info| {
+                a.section == TESTING && b.section != TESTING && !ALWAYS.contains(&b.bind)
+            };
+            let own = &BINDS[bind as usize];
+            if is_apart(own, other) || is_apart(other, own) {
+                return false;
+            }
             let together = |pair: &[Bind; 2]| pair.contains(&bind) && pair.contains(&other.bind);
             other.bind != bind
                 && self.get(other.bind).contains(&Some(chord))
@@ -355,7 +388,12 @@ mod tests {
         for (i, info) in BINDS.iter().enumerate() {
             assert_eq!(info.bind as usize, i);
             let count = binds.get(info.bind).iter().flatten().count();
-            assert_eq!(count, info.defaults.split(' ').count(), "{}", info.id);
+            assert_eq!(
+                count,
+                info.defaults.split_whitespace().count(),
+                "{}",
+                info.id
+            );
             assert_eq!(BINDS.iter().filter(|b| b.id == info.id).count(), 1);
             for chord in binds.get(info.bind).into_iter().flatten() {
                 assert_eq!(binds.conflicts(info.bind, chord).count(), 0, "{}", info.id);

@@ -11,9 +11,13 @@ mod collision;
 mod core;
 mod entities;
 mod game;
+mod hook_line;
 mod math;
+mod practice;
 mod prng;
 mod settings;
+#[cfg(test)]
+mod test_map;
 pub mod tile;
 mod tuning;
 mod weapons;
@@ -27,7 +31,9 @@ pub use entities::{
     Projectile, Shot, Turret,
 };
 pub use game::{Game, Race, Tee};
+pub use hook_line::{HookLine, Outcome};
 pub use math::{Vec2, vec2};
+pub use practice::{Emotes, Eyes};
 pub use prng::Prng;
 pub use settings::Settings;
 pub use tuning::Tuning;

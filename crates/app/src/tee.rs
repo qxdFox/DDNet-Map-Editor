@@ -3,7 +3,7 @@
 use crate::app::load_texture;
 use crate::canvas::Transform;
 use eframe::egui::*;
-use physics::{Core, HookState, Weapon};
+use physics::{Core, Eyes, HookState, Weapon};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Time, x, y and angle in turns
@@ -105,14 +105,6 @@ const BODY: [[u8; 4]; 2] = [[3, 0, 3, 3], [0, 0, 3, 3]];
 const FOOT: [[u8; 4]; 2] = [[6, 2, 2, 1], [6, 1, 2, 1]];
 const HAND: [[u8; 4]; 2] = [[7, 0, 1, 1], [6, 0, 1, 1]];
 const NORMAL_EYE: [u8; 4] = [2, 3, 1, 1];
-const PAIN_EYE: [u8; 4] = [4, 3, 1, 1];
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Eyes {
-    Normal,
-    Blink,
-    Pain,
-}
 
 /// What is not in the core
 pub struct Look {
@@ -140,6 +132,8 @@ pub struct Pictures {
     frozen: TextureHandle,
     particles: TextureHandle,
     extras: TextureHandle,
+    emoticons: TextureHandle,
+    cursor: TextureHandle,
 }
 
 /// The angle of the hammer and the ninja sword while swinging
@@ -214,6 +208,7 @@ pub enum Sheet {
     Game,
     Particles,
     Extras,
+    Emoticons,
 }
 
 /// Where a part is at a time, as x, y and angle
@@ -283,6 +278,8 @@ impl Pictures {
             frozen: load("skins/x_ninja"),
             particles: load("particles"),
             extras: load("extras"),
+            emoticons: load("emoticons"),
+            cursor: load("gui_cursor"),
         }
     }
 
@@ -309,10 +306,63 @@ impl Pictures {
             Sheet::Game => (&self.game, [32.0, 16.0]),
             Sheet::Particles => (&self.particles, [8.0; 2]),
             Sheet::Extras => (&self.extras, [16.0; 2]),
+            Sheet::Emoticons => (&self.emoticons, [4.0; 2]),
         };
         let at = t.screen(at.into());
         let size = size / t.scale();
         sprite(painter, picture, squares, part, at, size, angle, tint);
+    }
+
+    /// Draws one of the emotes on the screen.
+    pub fn emoticon(
+        &self,
+        painter: &Painter,
+        number: u8,
+        at: Pos2,
+        size: Vec2,
+        angle: f32,
+        tint: Color32,
+    ) {
+        let part = [number % 4, number / 4, 1, 1];
+        sprite(
+            painter,
+            &self.emoticons,
+            [4.0; 2],
+            part,
+            at,
+            size,
+            angle,
+            tint,
+        );
+    }
+
+    /// The tip is at the position.
+    pub fn draw_cursor(&self, painter: &Painter, at: Pos2, size: Vec2) {
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let rect = Rect::from_min_size(at, size);
+        painter.image(self.cursor.id(), rect, uv, Color32::WHITE);
+    }
+
+    /// Draws a tee that stands there and looks to the left, with its middle at a position.
+    pub fn draw_portrait(&self, painter: &Painter, at: Pos2, size: f32, eyes: Eyes) {
+        let look = Look {
+            position: Vec2::ZERO,
+            speed: 0.0,
+            moved: Vec2::ZERO,
+            direction: vec2(-1.0, 0.0),
+            frozen: false,
+            weapon: Weapon::Hammer,
+            since_shot: 1000.0,
+            random: 0,
+            eyes,
+            in_air: false,
+        };
+        let half = SIZE / 2.0;
+        let t = Transform {
+            view: [-half, -half, SIZE, SIZE],
+            window: Rect::from_center_size(at, Vec2::splat(size)),
+        };
+        self.draw_body(painter, &t, &Core::new(physics::vec2(0.0, 0.0)), &look);
     }
 
     /// Belongs behind the tee that holds it.
@@ -451,6 +501,10 @@ impl Pictures {
         if !look.frozen {
             self.draw_weapon(painter, t, look);
         }
+        self.draw_body(painter, t, core, look);
+    }
+
+    fn draw_body(&self, painter: &Painter, t: &Transform, core: &Core, look: &Look) {
         let (animation, time) = animation(core, look);
         let [body, back, front] = [0, 1, 2].map(|i| {
             let added = evaluate(animation[i], time);
@@ -487,8 +541,11 @@ impl Pictures {
                     _ => width,
                 };
                 let eye = match look.eyes {
-                    Eyes::Pain => PAIN_EYE,
-                    _ => NORMAL_EYE,
+                    Eyes::Normal | Eyes::Blink => NORMAL_EYE,
+                    Eyes::Angry => [3, 3, 1, 1],
+                    Eyes::Pain => [4, 3, 1, 1],
+                    Eyes::Happy => [5, 3, 1, 1],
+                    Eyes::Surprise => [7, 3, 1, 1],
                 };
                 for side in [-1.0, 1.0] {
                     let size = vec2(-side * width, height);

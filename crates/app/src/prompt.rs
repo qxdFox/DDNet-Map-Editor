@@ -411,7 +411,7 @@ impl Editor {
             self.shared_document().is_some(),
             "Chat",
             "[{chat}] Write to the others in the coop session.",
-            Box::new(|e| e.open_chat()),
+            Box::new(|e| e.open_chat("")),
         );
         add(
             true,

@@ -1,0 +1,525 @@
+//! The commands that DDNet's server has for practice mode, and emotes. Here they are always allowed.
+
+use crate::game::Race;
+use crate::{
+    Core, Game, HookState, PickupKind, SIZE, TICKS_PER_SECOND, Tee, Vec2, Weapon, tile, vec2,
+};
+
+/// How long the eyes and the picture above a tee stay
+const EMOTE_TICKS: i32 = 2 * TICKS_PER_SECOND;
+/// How far a tee can be from the map, in tiles
+const MARGIN: i32 = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Eyes {
+    Normal,
+    Pain,
+    Happy,
+    Surprise,
+    Angry,
+    Blink,
+}
+
+impl Eyes {
+    pub const ALL: [Self; 6] = [
+        Self::Normal,
+        Self::Pain,
+        Self::Happy,
+        Self::Surprise,
+        Self::Angry,
+        Self::Blink,
+    ];
+    const NAMES: [&str; 6] = ["normal", "pain", "happy", "surprise", "angry", "blink"];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+}
+
+/// What a player shows to the others
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Emotes {
+    /// The number of the picture above the tee, and the tick in which it appeared
+    pub picture: Option<(u8, i32)>,
+    /// The eyes, and until when they stay
+    pub eyes: Option<(Eyes, i32)>,
+}
+
+/// The eyes that a server gives to somebody with one of the pictures
+const PICTURE_EYES: [Eyes; 16] = [
+    Eyes::Pain,
+    Eyes::Surprise,
+    Eyes::Happy,
+    Eyes::Blink,
+    Eyes::Blink,
+    Eyes::Happy,
+    Eyes::Pain,
+    Eyes::Surprise,
+    Eyes::Pain,
+    Eyes::Angry,
+    Eyes::Angry,
+    Eyes::Angry,
+    Eyes::Blink,
+    Eyes::Surprise,
+    Eyes::Happy,
+    Eyes::Surprise,
+];
+
+/// A tee at an earlier time
+#[derive(Debug, Clone)]
+struct Saved {
+    core: Core,
+    tee: Tee,
+    tick: i32,
+}
+
+/// Where a player can go back to
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rescue {
+    /// The last safe place
+    safe: Option<Box<Saved>>,
+    /// The place that the player chose
+    chosen: Option<Box<Saved>>,
+    /// Whether the player chooses the place
+    is_manual: bool,
+    /// The last safe place before dying
+    before_death: Option<Box<Saved>>,
+    teleported: Option<Box<Saved>>,
+}
+
+impl Rescue {
+    pub(crate) fn die(&mut self) {
+        self.before_death = self.safe.take();
+        self.chosen = None;
+    }
+}
+
+impl Tee {
+    fn set_position(&mut self, core: &mut Core, at: Vec2) {
+        core.position = at;
+        self.position = at;
+        self.previous = at;
+        // There is no time for who cheats.
+        self.race = Race::Waiting;
+    }
+}
+
+impl Game {
+    pub fn emotes(&self, id: usize) -> Emotes {
+        let player = self.players.get(id).and_then(Option::as_ref);
+        player.map_or(Emotes::default(), |p| p.emotes)
+    }
+
+    fn save(&self, id: usize) -> Option<Box<Saved>> {
+        Some(Box::new(Saved {
+            core: self.core(id)?.clone(),
+            tee: self.tee(id)?.clone(),
+            tick: self.tick,
+        }))
+    }
+
+    fn restore(&mut self, id: usize, saved: &Saved) {
+        let now = self.tick;
+        let Some((tee, core)) = self.both(id) else {
+            return;
+        };
+        let (old, input, race) = (tee.weapons.clone(), core.input, tee.race);
+        *tee = saved.tee.clone();
+        *core = saved.core.clone();
+        tee.race = race;
+        tee.weapons.continue_from(&old, now - saved.tick);
+        core.input = input;
+        core.velocity = Vec2::ZERO;
+        core.hook_state = HookState::Idle;
+        core.hooked_player = None;
+        core.hook_position = core.position;
+        tee.unfreeze();
+    }
+
+    /// Whether a tee stands somewhere without any kind of freeze
+    fn is_safe(&self, id: usize) -> bool {
+        let Some(tee) = self.tee(id) else {
+            return false;
+        };
+        let at = tee.position;
+        if tee.deep_frozen || !self.collision.is_on_ground(at, SIZE) || self.is_deadly(at) {
+            return false;
+        }
+        let i = self.collision.tile_at(at);
+        let here = [
+            self.collision.game_tile(i).index,
+            self.collision.front_tile(i).index,
+            self.collision.switch_tile(i).kind,
+        ];
+        let freezes = [tile::FREEZE, tile::DEEP_FREEZE, tile::LIVE_FREEZE];
+        let is_close = |p: Vec2| p.distance(at) < SIZE + 6.0;
+        let mut pickups = self.entities.pickups.iter();
+        !here.iter().any(|t| freezes.contains(t))
+            && !pickups.any(|p| p.kind == PickupKind::Freeze && is_close(p.position))
+    }
+
+    /// Remembers the last safe place of a tee. Belongs to every tick.
+    pub(crate) fn save_safe_place(&mut self, id: usize) {
+        if self.is_safe(id) {
+            let saved = self.save(id);
+            if let Some(player) = &mut self.players[id] {
+                player.rescue.safe = saved;
+            }
+        }
+    }
+
+    fn rescue(&mut self, id: usize) -> Option<&'static str> {
+        let is_safe = self.is_safe(id);
+        let saved = self.save(id);
+        let rescue = &mut self.players[id].as_mut()?.rescue;
+        if rescue.is_manual && is_safe {
+            rescue.chosen = saved;
+            return Some("Rescue position set.");
+        }
+        let place = match rescue.is_manual {
+            true => rescue.chosen.clone(),
+            false => rescue.safe.clone(),
+        };
+        self.restore(id, &*place?);
+        None
+    }
+
+    /// Takes a tee to another place, where it is not frozen.
+    pub fn teleport_tee(&mut self, id: usize, at: Vec2) {
+        let limit = |v: f32, size: i32| {
+            v.clamp(-MARGIN as f32 * 32.0, (size + MARGIN) as f32 * 32.0)
+                .round()
+        };
+        let at = vec2(
+            limit(at.x, self.collision.width()),
+            limit(at.y, self.collision.height()),
+        );
+        let Some((tee, core)) = self.both(id) else {
+            return;
+        };
+        tee.set_position(core, at);
+        tee.unfreeze();
+        core.velocity = Vec2::ZERO;
+        (core.jumped, core.jumped_total) = (0, 0);
+        let saved = self.save(id);
+        if let Some(player) = &mut self.players[id] {
+            player.rescue.teleported = saved;
+        }
+    }
+
+    /// Runs what a player writes after the slash in the chat. Some commands have an answer.
+    pub fn command(&mut self, id: usize, text: &str) -> Option<String> {
+        let mut words = text.split_whitespace();
+        let name = words.next()?.to_ascii_lowercase();
+        let words: Vec<_> = words.collect();
+        let first = words.first().copied();
+        let number = |i: usize| words.get(i).and_then(|w: &&str| w.parse::<i32>().ok());
+        let answer = |text: &str| Some(text.to_owned());
+        if !self.has_player(id) {
+            return None;
+        }
+        match name.as_str() {
+            "practice" => return answer("Practice mode is always on here."),
+            "emote" => {
+                let index = Eyes::NAMES.iter().position(|n| Some(*n) == first);
+                let Some(index) = index else {
+                    return Some(format!("Emotes: {}", Eyes::NAMES.join(", ")));
+                };
+                let seconds = number(1).unwrap_or(1).clamp(0, 1_000_000);
+                let until = self.tick.saturating_add(seconds * TICKS_PER_SECOND);
+                let player = self.players[id].as_mut()?;
+                player.emotes.eyes = Some((Eyes::ALL[index], until));
+                return None;
+            }
+            "emoticon" => {
+                let picture = number(0).filter(|n| (0..16).contains(n))? as u8;
+                let now = self.tick;
+                let player = self.players[id].as_mut()?;
+                player.tee.as_ref()?;
+                player.emotes.picture = Some((picture, now));
+                let kept = player
+                    .emotes
+                    .eyes
+                    .filter(|(_, until)| *until > now + EMOTE_TICKS);
+                let eyes = (PICTURE_EYES[picture as usize], now + EMOTE_TICKS);
+                player.emotes.eyes = kept.or(Some(eyes));
+                return None;
+            }
+            _ => {}
+        }
+        if self.tee(id).is_none() {
+            return answer("You are not alive.");
+        }
+        let gives = |name: &str| !name.starts_with("un");
+        let all_guns = [Weapon::Shotgun, Weapon::Grenade, Weapon::Laser];
+        let gun = |name: &str| match name {
+            "shotgun" => Some(Weapon::Shotgun),
+            "grenade" => Some(Weapon::Grenade),
+            "laser" | "rifle" => Some(Weapon::Laser),
+            "ninja" => Some(Weapon::Ninja),
+            _ => None,
+        };
+        let tick = self.tick;
+        match name.as_str() {
+            "kill" => self.kill(id),
+            "r" | "rescue" => return self.rescue(id).map(str::to_owned),
+            "rescuemode" => {
+                let rescue = &mut self.players[id].as_mut()?.rescue;
+                match first {
+                    Some("auto") => rescue.is_manual = false,
+                    Some("manual") => rescue.is_manual = true,
+                    _ => {}
+                }
+                return Some(format!(
+                    "Rescue mode: {}",
+                    if rescue.is_manual { "manual" } else { "auto" }
+                ));
+            }
+            "back" => match self.players[id].as_ref()?.rescue.before_death.clone() {
+                Some(saved) => self.restore(id, &saved),
+                None => return answer("There is nowhere to go back to."),
+            },
+            // The position is in pixels, as only the client knows its camera.
+            "tc" | "telecursor" | "tp" | "teleport" => {
+                let number = |i: usize| words.get(i)?.parse::<f32>().ok();
+                let to = match first.and_then(|f| f.strip_prefix('#')) {
+                    Some(other) => self.tee(other.parse().ok()?).map(|t| t.position),
+                    None => number(0).zip(number(1)).map(|(x, y)| vec2(x, y)),
+                };
+                match to.filter(|t| t.x.is_finite() && t.y.is_finite()) {
+                    Some(to) => self.teleport_tee(id, to),
+                    None => return answer("No player with this name found."),
+                }
+            }
+            "tpxy" => {
+                let here = self.tee(id)?.position;
+                let read = |i: usize, here: f32| {
+                    let word = words.get(i)?;
+                    let tiles = |word: &str| word.parse::<f32>().ok().filter(|t| t.is_finite());
+                    match word.strip_prefix('~') {
+                        Some("") => Some(here),
+                        Some(rest) => Some(here + tiles(rest)? * 32.0),
+                        None => Some(tiles(word)? * 32.0 + 16.0),
+                    }
+                };
+                let (Some(x), Some(y)) = (read(0, here.x), read(1, here.y)) else {
+                    return answer("Usage: /tpxy x y");
+                };
+                self.teleport_tee(id, vec2(x, y));
+            }
+            "lasttp" => match self.players[id].as_ref()?.rescue.teleported.clone() {
+                Some(saved) => self.teleport_tee(id, saved.tee.position),
+                None => return answer("You haven't previously teleported."),
+            },
+            "totele" | "tele" | "totelecp" | "telecp" => {
+                let wanted = number(0).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
+                let outs = match name.ends_with("cp") {
+                    true => self.collision.tele_check_outs(wanted),
+                    false => self.collision.tele_outs(wanted),
+                };
+                let Some(to) = outs.first().copied() else {
+                    return answer("There is no teleporter with that index on the map.");
+                };
+                self.teleport_tee(id, to);
+                if name.ends_with("cp") {
+                    self.tee_mut(id)?.tele_checkpoint = wanted;
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                let tiles = number(0).unwrap_or(1).clamp(-10_000, 10_000) as f32 * 32.0;
+                let way = match name.as_str() {
+                    "left" => vec2(-tiles, 0.0),
+                    "right" => vec2(tiles, 0.0),
+                    "up" => vec2(0.0, -tiles),
+                    _ => vec2(0.0, tiles),
+                };
+                let to = self.tee(id)?.position + way;
+                let (tee, core) = self.both(id)?;
+                tee.set_position(core, to);
+                core.velocity = Vec2::ZERO;
+            }
+            "setswitch" => {
+                let team = self.team(id);
+                let count = self.world.switchers.len() as i32;
+                let Some(switch) = number(0).filter(|n| (1..count).contains(n)) else {
+                    return answer("Invalid switch ID");
+                };
+                let is_active = self.is_switch_active(switch as u8, team);
+                let active = number(1).map_or(!is_active, |n| n != 0);
+                let seconds = number(2).filter(|s| *s > 0);
+                self.set_switch(switch as u8, team, active, seconds);
+            }
+            "weapons" | "unweapons" => {
+                let weapons = &mut self.tee_mut(id)?.weapons;
+                for gun in all_guns {
+                    match gives(&name) {
+                        true => weapons.give(gun, tick),
+                        false => weapons.take(gun),
+                    }
+                }
+                weapons.jetpack = gives(&name);
+            }
+            "addweapon" | "removeweapon" => {
+                let weapons = &mut self.tee_mut(id)?.weapons;
+                let wanted = number(0).unwrap_or(-2);
+                for weapon in Weapon::ALL {
+                    if wanted != weapon as i32 && !(wanted == -1 && weapon != Weapon::Ninja) {
+                        continue;
+                    }
+                    match name == "addweapon" {
+                        true => weapons.give(weapon, tick),
+                        false => weapons.take(weapon),
+                    }
+                }
+            }
+            "invincible" => {
+                let (tee, _) = self.both(id)?;
+                tee.invincible = number(0).map_or(!tee.invincible, |n| n != 0);
+                tee.deep_frozen &= !tee.invincible;
+                tee.live_frozen &= !tee.invincible;
+                tee.unfreeze();
+            }
+            _ => {
+                let (tee, core) = self.both(id)?;
+                let gives = gives(&name);
+                let weapons = &mut tee.weapons;
+                match name.strip_prefix("un").unwrap_or(&name) {
+                    "solo" => core.solo = gives,
+                    "deep" => {
+                        tee.deep_frozen = gives;
+                        tee.unfreeze();
+                    }
+                    "livefreeze" => tee.live_frozen = gives,
+                    "jetpack" => weapons.jetpack = gives,
+                    "infjump" | "endlessjump" => tee.endless_jump = gives,
+                    "endless" | "endlesshook" => tee.endless_hook = gives,
+                    "setjumps" => core.jumps = number(0).unwrap_or(2).clamp(-1, 255),
+                    "collision" => core.collision_disabled ^= true,
+                    "hookcollision" => core.hook_hit_disabled ^= true,
+                    "telegun" => weapons.tele_guns[Weapon::Gun as usize] ^= true,
+                    "telegrenade" => weapons.tele_guns[Weapon::Grenade as usize] ^= true,
+                    "telelaser" => weapons.tele_guns[Weapon::Laser as usize] ^= true,
+                    "hitothers" => {
+                        let all = weapons.harmless.iter().all(|h| *h);
+                        for weapon in Weapon::ALL {
+                            let named = format!("{weapon:?}").to_ascii_lowercase();
+                            let harmless = &mut weapons.harmless[weapon as usize];
+                            match first {
+                                None | Some("all") => *harmless = !all,
+                                Some(name) if name == named => *harmless ^= true,
+                                _ => {}
+                            }
+                        }
+                    }
+                    other => match gun(other) {
+                        Some(weapon) if gives => weapons.give(weapon, tick),
+                        Some(weapon) => weapons.take(weapon),
+                        None => return Some(format!("No such command: {name}.")),
+                    },
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Input;
+
+    /// A long floor with a spawn above it
+    fn game() -> Game {
+        let floor = (0..50).map(|x| (x, 9, tile::SOLID));
+        let map = crate::test_map::map(floor.chain([(10, 8, tile::ENTITY_OFFSET + 1)]));
+        let mut game = Game::new(&map, [1, 2]).expect("a game layer");
+        game.join(0);
+        (0..5).for_each(|_| game.tick());
+        game
+    }
+
+    #[test]
+    fn a_rescue_goes_to_the_last_safe_place() {
+        let mut game = game();
+        let start = game.tee(0).unwrap().position;
+        assert_eq!(game.command(0, "r"), None);
+        let jump = Input {
+            jump: true,
+            direction: 1,
+            ..Input::default()
+        };
+        game.set_input(0, jump);
+        game.tick();
+        game.tick();
+        game.freeze(0);
+        (0..5).for_each(|_| game.tick());
+        assert!(game.tee(0).unwrap().position.y < start.y);
+        game.command(0, "rescue");
+        let tee = game.tee(0).unwrap();
+        assert_eq!((tee.freeze_ticks, tee.position.y), (0, start.y));
+        assert_eq!(game.core(0).unwrap().velocity, Vec2::ZERO);
+
+        game.set_input(0, Input::default());
+        game.kill(0);
+        (0..5).for_each(|_| game.tick());
+        game.command(0, "left 3");
+        assert_eq!(game.tee(0).unwrap().position.x, start.x - 96.0);
+        game.command(0, "rescuemode manual");
+        assert!(game.command(0, "r").is_some());
+        game.command(0, "tc 100 -100000");
+        assert_eq!(game.tee(0).unwrap().position, vec2(100.0, -6400.0));
+        assert_eq!(game.command(0, "r"), None);
+        assert_eq!(game.tee(0).unwrap().position.x, start.x - 96.0);
+    }
+
+    #[test]
+    fn commands_give_and_take() {
+        let mut game = game();
+        game.command(0, "weapons");
+        let weapons = |game: &Game| Weapon::ALL.map(|w| game.tee(0).unwrap().weapons.has(w));
+        assert_eq!(weapons(&game), [true, true, true, true, true, false]);
+        game.command(0, "unshotgun");
+        game.command(0, "ninja");
+        assert_eq!(weapons(&game), [true, true, false, true, true, true]);
+        game.command(0, "unweapons");
+        assert_eq!(weapons(&game)[2..5], [false; 3]);
+        for (on, off) in [
+            ("solo", "unsolo"),
+            ("deep", "undeep"),
+            ("infjump", "uninfjump"),
+        ] {
+            let state = |game: &Game| {
+                let tee = game.tee(0).unwrap();
+                [
+                    game.core(0).unwrap().solo,
+                    tee.deep_frozen,
+                    tee.endless_jump,
+                ]
+            };
+            let before = state(&game);
+            game.command(0, on);
+            assert_ne!(state(&game), before, "{on}");
+            game.command(0, off);
+            assert_eq!(state(&game), before, "{off}");
+        }
+        assert!(game.command(0, "nonsense").is_some());
+        assert_eq!(game.command(0, ""), None);
+        assert_eq!(game.command(7, "weapons"), None);
+    }
+
+    #[test]
+    fn emotes_end() {
+        let mut game = game();
+        game.command(0, "emoticon 2");
+        let now = game.tick;
+        assert_eq!(game.emotes(0).picture, Some((2, now)));
+        assert_eq!(game.emotes(0).eyes, Some((Eyes::Happy, now + 100)));
+        game.command(0, "emote angry 10");
+        assert_eq!(game.emotes(0).eyes, Some((Eyes::Angry, now + 500)));
+        // The chosen eyes stay longer.
+        game.command(0, "emoticon 2");
+        assert_eq!(game.emotes(0).eyes, Some((Eyes::Angry, now + 500)));
+        game.command(0, "emoticon 16");
+        assert_eq!(game.emotes(0).picture, Some((2, now)));
+    }
+}

@@ -1,5 +1,9 @@
-//! Playing the map inside of the editor. The physics are in the crate `physics`; this gives them
-//! the keyboard, the mouse and the time, and draws the tees.
+//! Playing the map inside of the editor. The physics are in the crate `physics` and what DDNet's
+//! client does with keys in the crate `client`; this gives them the keyboard, the mouse and the
+//! time, and draws the tees.
+
+mod emotes;
+mod hook_lines;
 
 use crate::app::Editor;
 use crate::camera::Camera;
@@ -7,12 +11,14 @@ use crate::canvas::Transform;
 use crate::effects::{Effects, Order};
 use crate::items::{self, Colors};
 use crate::keybinds::Bind;
+use crate::keys::Raw;
 use crate::render::{Paint, Scene, is_physics};
-use crate::tee::{self, Eyes, Pictures};
+use crate::tee::{self, Pictures};
 use crate::widgets::{Button, Corners, Cut, Look};
+use client::{Action, Client, TEES, unpack};
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
-use physics::{Core, Game, Input, Race, TICKS_PER_SECOND, Weapon};
+use physics::{Core, Eyes, Game, Input, Race, TICKS_PER_SECOND, Weapon};
 use session::net::{Cursor, Tool};
 use std::time::{Duration, Instant};
 
@@ -21,69 +27,40 @@ const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND as u64);
 const MAX_TICKS: u32 = 10;
 /// How long to wait at least before changes of others get into the running game
 const RELOAD: Duration = Duration::from_millis(500);
-/// The own player. There can be others later.
-const ID: usize = 0;
+/// How much closer one step of the zoom gets, and the level without zoom, as in DDNet
+const ZOOM_STEP: f32 = 0.866025;
+const ZOOM_NORMAL: f32 = 10.0;
 
-/// DDNet's settings for the mouse and the background. They are only read.
-struct Client {
-    /// In percent
-    sensitivity: f32,
-    max_distance: f32,
-    /// Behind the design and behind the entities
-    backgrounds: [Color32; 2],
-    lasers: Colors,
-}
-
-/// DDNet stores colors as hue, saturation and lightness, with a byte for each.
-pub fn color(packed: u32) -> Color32 {
-    let [_, h, s, l] = packed.to_be_bytes().map(|b| b as f32 / 255.0);
-    let strength = s * l.min(1.0 - l);
-    let [r, g, b] = [0.0, 8.0, 4.0].map(|n| {
-        let k = (n + h * 12.0) % 12.0;
-        let value = l - strength * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
-        (value * 255.0).round() as u8
-    });
-    Color32::from_rgb(r, g, b)
-}
-
-impl Client {
-    fn new(config: &str) -> Self {
-        fn number<T: std::str::FromStr>(config: &str, name: &str, default: T) -> T {
-            let values = config.lines().rev().filter_map(|l| {
-                let (found, value) = l.trim().split_once(' ')?;
-                (found == name).then(|| value.trim().parse().ok())?
-            });
-            values.into_iter().next().unwrap_or(default)
-        }
-        let background = |name| color(number(config, name, 128));
-        Self {
-            sensitivity: number(config, "inp_mousesens", 200.0),
-            max_distance: number(config, "cl_mouse_max_distance", 400.0),
-            backgrounds: ["cl_background_color", "cl_background_entities_color"].map(background),
-            lasers: Colors::new(|name, default| number(config, name, default)),
-        }
-    }
-}
+type Cores = Vec<Option<Core>>;
 
 pub struct Play {
     document: u64,
     game: Game,
     /// The revision of the map that is played, and when it may be loaded again
     revision: (u64, Instant),
+    /// The own player and the dummy
+    ids: [usize; TEES],
+    has_dummy: bool,
     /// How it was in the tick before, to draw what is between two of them
-    before: Vec<Option<Core>>,
-    input: Input,
+    before: Cores,
+    /// How it will probably be in the next ticks, for fast input
+    ahead: Vec<Cores>,
+    /// How far the own tees and the others are ahead of the game
+    fast_input: [f32; 2],
     effects: Effects,
     /// When the effects were moved for the last time
     drawn: Instant,
     /// When the next tick is due
     next: Instant,
-    /// Where the player looks, seen from the tee
-    aim: Vec2,
-    client: Client,
+    /// Where the tee is, or the free camera
+    position: Vec2,
+    /// Looks around without the tee.
+    is_free: bool,
+    zoom: f32,
+    /// The wheel to choose an emote from, while it is open
+    wheel: Option<emotes::Wheel>,
     /// How the editor was before
     editor_camera: Camera,
-    position: Vec2,
     grabbed: bool,
     /// Whether the menu of the Escape key is open. The game goes on behind it.
     menu: bool,
@@ -99,21 +76,107 @@ fn to_egui(v: physics::Vec2) -> Vec2 {
     vec2(v.x, v.y)
 }
 
+/// How much bigger the picture is at a level of the zoom, where 10 is normal
+fn zoom_at(level: f32) -> f32 {
+    ZOOM_STEP.powf(level - ZOOM_NORMAL)
+}
+
+/// Where the mouse can be, seen from the tee
+fn limit_aim(client: &Client, aim: Vec2) -> Vec2 {
+    let number = |name: &str| client.variables.number(name) as f32;
+    let kind = match client.variables.is_on("cl_dyncam") {
+        true => "dyncam",
+        false => "mouse",
+    };
+    let get = |name: &str| number(&format!("cl_{kind}_{name}"));
+    let mut max = get("max_distance");
+    let (follow, dead) = follow_factor(client);
+    if follow > 0.0 {
+        max = max.min(200.0 / follow + dead);
+    }
+    let length = aim.length();
+    match length < 0.001 {
+        true => vec2(0.001f32.max(get("min_distance")), 0.0),
+        false => aim * (length.max(get("min_distance")).min(max) / length),
+    }
+}
+
+/// How much the camera follows the mouse, and from which distance on
+fn follow_factor(client: &Client) -> (f32, f32) {
+    let names = match client.variables.is_on("cl_dyncam") {
+        true => ["cl_dyncam_follow_factor", "cl_dyncam_deadzone"],
+        false => ["cl_mouse_followfactor", "cl_mouse_deadzone"],
+    };
+    let [follow, dead] = names.map(|n| client.variables.number(n) as f32);
+    (follow / 100.0, dead)
+}
+
+/// How far the camera is from the tee
+fn camera_offset(client: &Client) -> Vec2 {
+    let aim: Vec2 = client.aim().into();
+    let (follow, dead) = follow_factor(client);
+    aim.normalized() * (aim.length() - dead).max(0.0) * follow
+}
+
 impl Play {
     /// Runs all ticks that are due.
-    fn advance(&mut self) {
+    fn advance(&mut self, client: &mut Client, rests: bool) {
         let now = Instant::now();
         if now > self.next + TICK * MAX_TICKS {
             self.next = now;
         }
         while self.next <= now {
             self.next += TICK;
-            self.before.clone_from(&self.game.world.cores);
-            self.game.set_input(ID, self.input);
-            self.game.tick();
-            for event in &self.game.events {
-                self.effects.happen(*event, &self.game.collision);
+            if rests {
+                client.rest();
             }
+            let inputs = client.tick(self.own_positions(), self.has_dummy);
+            self.tick(client, inputs);
+        }
+    }
+
+    fn own_positions(&self) -> [Option<physics::Vec2>; TEES] {
+        self.ids.map(|id| self.game.core(id).map(|c| c.position))
+    }
+
+    fn tick(&mut self, client: &mut Client, inputs: [Input; TEES]) {
+        self.before.clone_from(&self.game.world.cores);
+        let weapons = |game: &Game, id| game.tee(id).map(|t| t.weapons.got);
+        let had = self.ids.map(|id| weapons(&self.game, id));
+        for (id, input) in self.ids.into_iter().zip(inputs) {
+            self.game.set_input(id, input);
+        }
+        self.game.tick();
+        for (tee, id) in self.ids.into_iter().enumerate() {
+            let Some((had, has)) = had[tee].zip(weapons(&self.game, id)) else {
+                continue;
+            };
+            let is_new = |w: &&Weapon| has[**w as usize] && !had[**w as usize];
+            let new = Weapon::ALL.iter().rev().find(is_new);
+            if let Some(weapon) = new.filter(|w| **w != Weapon::Ninja) {
+                client.picked_up(tee, *weapon);
+            }
+        }
+        for event in &self.game.events {
+            self.effects.happen(*event, &self.game.collision);
+        }
+    }
+
+    /// Tries out what happens next with the keys that are held now.
+    fn look_ahead(&mut self, client: &Client) {
+        self.fast_input = client.fast_input();
+        let ticks = self.fast_input[0].max(self.fast_input[1]).ceil() as usize;
+        self.ahead.clear();
+        if ticks == 0 {
+            return;
+        }
+        let mut game = self.game.clone();
+        for inputs in client.predict(ticks, self.own_positions(), self.has_dummy) {
+            for (id, input) in self.ids.into_iter().zip(inputs) {
+                game.set_input(id, input);
+            }
+            game.tick();
+            self.ahead.push(game.world.cores.clone());
         }
     }
 
@@ -123,56 +186,69 @@ impl Play {
         1.0 - (left.as_secs_f32() / TICK.as_secs_f32()).min(1.0)
     }
 
-    fn before(&self, id: usize) -> Option<&Core> {
-        self.before.get(id)?.as_ref()
+    /// Whether it is the player or the dummy
+    fn own(&self, id: usize) -> Option<usize> {
+        let count = if self.has_dummy { TEES } else { 1 };
+        self.ids[..count].iter().position(|own| *own == id)
     }
 
-    /// What is between the last two ticks, if it did not go further than a limit
-    fn between(&self, old: Vec2, new: Vec2, limit: f32) -> Vec2 {
-        match (new - old).length() <= limit {
-            true => old + (new - old) * self.progress(),
-            // Teleported
-            false => new,
+    /// The cores of the last tick, this one or a later one
+    fn cores(&self, i: usize) -> Option<&Cores> {
+        match i {
+            0 => Some(&self.before),
+            1 => Some(&self.game.world.cores),
+            _ => self.ahead.get(i - 2),
         }
+    }
+
+    /// The two states of a tee between which it is shown, and how much of the time between them
+    /// is over
+    fn between(&self, id: usize) -> Option<(&Core, &Core, f32)> {
+        let time = self.progress() + self.fast_input[self.own(id).is_none() as usize];
+        let core = |i| self.cores(i)?.get(id)?.as_ref();
+        let first = time as usize;
+        // It may die in the next ticks, which is not certain yet.
+        let new = (1..=first + 1).rev().find_map(|i| Some((i, core(i)?)));
+        let (last, new) = new?;
+        Some(match core(last - 1) {
+            Some(old) if last == first + 1 => (old, new, time.fract()),
+            _ => (new, new, 0.0),
+        })
+    }
+
+    fn shown_core(&self, id: usize) -> Option<&Core> {
+        Some(self.between(id)?.1)
     }
 
     /// Where a tee is drawn
     fn position(&self, id: usize) -> Option<Vec2> {
-        let core = self.game.core(id)?;
-        let now = to_egui(core.position);
-        let Some(before) = self.before(id) else {
-            return Some(now);
-        };
-        let speed = core.velocity.length().max(before.velocity.length());
+        let (old, new, progress) = self.between(id)?;
+        let speed = new.velocity.length().max(old.velocity.length());
         let limit = speed * 1.5 + 32.0;
-        Some(self.between(to_egui(before.position), now, limit))
+        Some(mix(old.position, new.position, progress, limit))
     }
 
     /// Where its hook is drawn
     fn hook(&self, id: usize) -> Option<Vec2> {
-        let core = self.game.core(id)?;
-        if let Some(hooked) = core.hooked_player {
+        let (old, new, progress) = self.between(id)?;
+        if let Some(hooked) = new.hooked_player {
             return self.position(hooked);
         }
-        let now = to_egui(core.hook_position);
-        Some(match self.before(id) {
-            Some(before) => self.between(to_egui(before.hook_position), now, 200.0),
-            None => now,
-        })
+        Some(mix(old.hook_position, new.hook_position, progress, 200.0))
     }
 
-    /// All tees, with the own one last, as it is in front of the others
-    fn tees(&self) -> Vec<usize> {
+    /// All tees, with the one that is played last, as it is in front of the others
+    fn tees(&self, client: &Client) -> Vec<usize> {
         let count = self.game.world.cores.len();
         let mut ids: Vec<_> = (0..count)
             .filter(|id| self.game.core(*id).is_some())
             .collect();
-        ids.sort_by_key(|id| *id == ID);
+        ids.sort_by_key(|id| (self.own(*id).is_some(), *id == self.ids[client.active()]));
         ids
     }
 
     /// Everything of the game that is between the background and the foreground of the map
-    fn draw(&self, painter: &Painter, t: &Transform) {
+    fn draw(&self, painter: &Painter, t: &Transform, client: &Client) {
         self.effects.draw(painter, t, &self.pictures, Order::Trails);
         let canvas = items::Canvas {
             painter,
@@ -180,27 +256,69 @@ impl Play {
             pictures: &self.pictures,
             game: &self.game,
             progress: self.progress(),
-            team: self.game.team(ID),
-            colors: &self.client.lasers,
+            team: self.game.team(self.ids[client.active()]),
+            colors: &Colors::new(client),
         };
         canvas.draw_items();
-        let tees = self.tees();
-        let look = |id| Some((self.game.core(id)?, self.look(id)?));
+        let tees = self.tees(client);
+        let count = self.game.world.cores.len();
+        let positions = (0..count).map(|id| self.position(id));
+        let positions: Vec<_> = positions
+            .map(|p| p.map(|p| physics::vec2(p.x, p.y)))
+            .collect();
+        for id in &tees {
+            self.draw_hook_line(painter, t, client, *id, &positions);
+        }
+        let look = |id| Some((self.shown_core(id)?, self.look(client, id)?));
         for id in &tees {
             if let (Some((core, look)), Some(hook)) = (look(*id), self.hook(*id)) {
                 self.pictures.draw_hook(painter, t, core, &look, hook);
             }
         }
-        for (core, look) in tees.iter().filter_map(|id| look(*id)) {
-            self.pictures.draw_tee(painter, t, core, &look);
+        for id in tees {
+            if let Some((core, look)) = look(id) {
+                self.pictures.draw_tee(painter, t, core, &look);
+                self.draw_emoticon(painter, t, id, look.position);
+            }
         }
     }
 
-    /// Counts presses and releases of a button, so that none is lost between two ticks.
-    fn press(counter: &mut u8, down: bool) {
-        if (*counter & 1 != 0) != down {
-            *counter = (*counter + 1) & 63;
+    fn connect_dummy(&mut self, client: &mut Client, connected: bool) {
+        if connected == self.has_dummy {
+            return;
         }
+        self.has_dummy = connected;
+        client.new_dummy();
+        match connected {
+            true => self.game.join(self.ids[1]),
+            false => {
+                self.game.leave(self.ids[1]);
+                client.variables.set_number("cl_dummy", 0);
+            }
+        }
+    }
+
+    /// The place in the world where the mouse is, or the middle of the free camera
+    fn cursor(&self, client: &Client) -> Vec2 {
+        if self.is_free {
+            return self.position;
+        }
+        let offset = camera_offset(client);
+        self.position + offset + (Vec2::from(client.aim()) - offset) * self.zoom
+    }
+
+    fn set_free(&mut self, is_free: bool) {
+        self.is_free = is_free;
+        self.wheel = None;
+    }
+}
+
+/// What is between two places, unless something was teleported
+fn mix(old: physics::Vec2, new: physics::Vec2, amount: f32, limit: f32) -> Vec2 {
+    let (old, new) = (to_egui(old), to_egui(new));
+    match (new - old).length() <= limit {
+        true => old + (new - old) * amount,
+        false => new,
     }
 }
 
@@ -216,27 +334,37 @@ impl Editor {
             let [x, y] = self.doc.camera.position;
             game.add_spawn(physics::vec2(x.round(), y.round()));
         }
-        game.join(ID);
-        let config = crate::assets::ddnet_folder()
-            .and_then(|f| std::fs::read_to_string(f.join("settings_ddnet.cfg")).ok());
+        let ids = [0, 1];
+        game.join(ids[0]);
+        self.reload_ddnet();
+        let entities = self.settings.entities as i32;
+        let client = self.ddnet();
+        client.start();
+        client.variables.set_number("cl_overlay_entities", entities);
+        let zoom = zoom_at(client.variables.number("cl_default_zoom") as f32);
         self.play = Some(Play {
             document: self.doc.id,
             game,
             revision: (self.doc.session.revision(), Instant::now()),
+            ids,
+            has_dummy: false,
             before: vec![],
-            input: Input::default(),
+            ahead: vec![],
+            fast_input: [0.0; 2],
             effects: Effects::new(),
             drawn: Instant::now(),
             next: Instant::now(),
-            aim: vec2(100.0, 0.0),
-            client: Client::new(&config.unwrap_or_default()),
-            editor_camera: self.doc.camera.clone(),
             position: self.doc.camera.position.into(),
+            is_free: false,
+            zoom,
+            wheel: None,
+            editor_camera: self.doc.camera.clone(),
             grabbed: false,
             menu: false,
             pictures: Pictures::new(&self.ctx),
         });
         self.doc.camera = Camera::ingame(self.doc.camera.position);
+        self.doc.camera.zoom_to(zoom);
     }
 
     pub fn stop_playing(&mut self) {
@@ -244,16 +372,237 @@ impl Editor {
             if self.doc.id == play.document {
                 self.doc.camera = play.editor_camera;
             }
+            if let Some(client) = &mut self.ddnet {
+                client.start();
+            }
             self.ctx
                 .send_viewport_cmd(ViewportCommand::CursorGrab(CursorGrab::None));
         }
+    }
+
+    /// Does something for the player that is played, or for the dummy. Without a slash.
+    fn player_command(&mut self, tee: usize, text: &str) {
+        let Some(play) = &mut self.play else { return };
+        if let Some(answer) = play.game.command(play.ids[tee], text) {
+            self.chat.note(answer.clone());
+            self.ddnet().print(answer);
+        }
+    }
+
+    /// A command of the server, for the tee that is played
+    pub fn play_command(&mut self, text: &str) {
+        let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) else {
+            return;
+        };
+        let text = text.trim();
+        let (name, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let name = name.to_ascii_lowercase();
+        let active = client.active();
+        let mut text = text.to_owned();
+        match name.as_str() {
+            "spec" | "pause" => return play.set_free(!play.is_free),
+            // Only the client knows where that is.
+            "tc" | "telecursor" | "tp" | "teleport" => {
+                let to = play.cursor(client);
+                match rest.trim() {
+                    "" => text = format!("tc {} {}", to.x, to.y),
+                    "dummy" => text = format!("tc #{}", play.ids[1 - active]),
+                    _ => {}
+                }
+                play.set_free(false);
+            }
+            "r" | "rescue" | "back" | "lasttp" | "kill" => play.set_free(false),
+            _ => {}
+        }
+        self.player_command(active, &text);
+    }
+
+    pub fn play_action(&mut self, action: Action) {
+        let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+            return;
+        };
+        let active = client.active();
+        match action {
+            Action::Kill => self.play_command("kill"),
+            Action::ConnectDummy => play.connect_dummy(client, true),
+            Action::DisconnectDummy => play.connect_dummy(client, false),
+            Action::Zoom(steps) => {
+                let factor = ZOOM_STEP.powf(steps.clamp(-100.0, 100.0));
+                self.doc.camera.zoom_by(factor, [0.5; 2]);
+            }
+            Action::SetZoom(level) => self.doc.camera.zoom_to(zoom_at(level)),
+            Action::Rcon(text) => self.play_command(&text),
+            Action::Emoticon(number) => self.show_emote(&format!("emoticon {number}")),
+            Action::TeleportToCursor { other: false } => self.play_command("tc"),
+            Action::TeleportToCursor { other: true } => {
+                if !play.has_dummy {
+                    return client.print("The dummy is not connected.");
+                }
+                let to = play.cursor(client);
+                self.player_command(1 - active, &format!("tc {} {}", to.x, to.y));
+            }
+            Action::Leave => self.stop_playing(),
+            Action::Say(_) | Action::Echo(_) | Action::OpenChat(_) | Action::ToggleConsole => {}
+        }
+    }
+
+    /// The dummy does the same if it copies the moves.
+    fn show_emote(&mut self, command: &str) {
+        let Some(client) = &self.ddnet else { return };
+        let active = client.active();
+        let copies = client.variables.is_on("cl_dummy_copy_moves");
+        self.player_command(active, command);
+        if copies {
+            self.player_command(1 - active, command);
+        }
+    }
+
+    /// What can be set under Settings > More settings, for testing without any chat command
+    fn test_keys(&mut self) {
+        let switches = |tee: &physics::Tee, core: &Core| {
+            [
+                (Bind::Rescue, "rescue"),
+                (Bind::Invincible, "invincible"),
+                (Bind::Respawn, "kill"),
+                (Bind::GiveWeapons, "weapons"),
+                (Bind::TakeWeapons, "unweapons"),
+                (
+                    Bind::EndlessHook,
+                    if tee.endless_hook {
+                        "unendless"
+                    } else {
+                        "endless"
+                    },
+                ),
+                (
+                    Bind::EndlessJump,
+                    if tee.endless_jump {
+                        "uninfjump"
+                    } else {
+                        "infjump"
+                    },
+                ),
+                (
+                    Bind::DeepFreeze,
+                    if tee.deep_frozen { "undeep" } else { "deep" },
+                ),
+                (Bind::Solo, if core.solo { "unsolo" } else { "solo" }),
+            ]
+        };
+        let (Some(play), Some(client)) = (&self.play, &self.ddnet) else {
+            return;
+        };
+        let id = play.ids[client.active()];
+        if let Some((tee, core)) = play.game.tee(id).zip(play.game.core(id)) {
+            for (bind, command) in switches(tee, core) {
+                if self.pressed(bind) {
+                    self.play_command(command);
+                }
+            }
+        }
+        if self.pressed(Bind::TeleportToCursor) {
+            self.play_command("tc");
+        }
+        if self.pressed(Bind::TeleportDummy) {
+            self.play_action(Action::TeleportToCursor { other: true });
+        }
+        if self.pressed(Bind::FreeView) {
+            self.play_command("spec");
+        }
+        if self.pressed(Bind::ConnectDummy) {
+            let connected = self.play.as_ref().is_some_and(|p| p.has_dummy);
+            self.play_action(match connected {
+                true => Action::DisconnectDummy,
+                false => Action::ConnectDummy,
+            });
+        }
+    }
+
+    /// Gives the keys and the mouse to the game. Returns whether one of the player's binds was used.
+    fn play_keys(&mut self) -> bool {
+        let raw = std::mem::take(&mut *self.keys.lock().unwrap());
+        let mut used = false;
+        for raw in raw {
+            let writes = self.console.open || self.chat.is_open();
+            let focused = self.ctx.input(|i| i.focused);
+            // Keys that are set for testing are not also something else.
+            let taken = self.test_key_is_down();
+            let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+                return used;
+            };
+            let aims = focused && !writes && !play.menu;
+            match raw {
+                Raw::Away => client.release_all(),
+                Raw::Mouse(delta) if aims => {
+                    let number = |name| client.variables.number(name) as f32 / 100.0;
+                    let sensitivity = number("inp_mousesens");
+                    if let Some(wheel) = &mut play.wheel {
+                        wheel.move_by(delta * number("ui_mousesens"));
+                    } else if play.is_free {
+                        play.position += delta * sensitivity * play.zoom;
+                    } else {
+                        let aim = Vec2::from(client.aim()) + delta * sensitivity;
+                        client.set_aim(limit_aim(client, aim).into());
+                    }
+                }
+                #[cfg(feature = "script")]
+                Raw::Position(at) if aims => match &mut play.wheel {
+                    Some(wheel) => {
+                        wheel.mouse = Vec2::ZERO;
+                        wheel.move_by(at);
+                    }
+                    None => client.set_aim(limit_aim(client, at).into()),
+                },
+                #[cfg(feature = "script")]
+                Raw::Position(_) => {}
+                Raw::Mouse(_) => {}
+                Raw::Key(name, false) => {
+                    client.key(name, false);
+                }
+                Raw::Key("escape", true) => {
+                    if self.chat.is_open() {
+                        self.chat.close();
+                    } else if play.wheel.take().is_none() && !self.console.open {
+                        play.menu ^= true;
+                    }
+                }
+                Raw::Key(name, true) => {
+                    let bind = client.bind(name).unwrap_or_default();
+                    let is_console = bind.contains("_console");
+                    if (aims || is_console && !self.chat.is_open()) && !taken {
+                        used |= client.key(name, true);
+                    }
+                }
+            }
+            let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+                return used;
+            };
+            if client.shows_emotes() && play.wheel.is_none() && !play.is_free && aims {
+                play.wheel = Some(Default::default());
+            } else if !client.shows_emotes() {
+                if let Some(command) = play.choose_emote(client) {
+                    self.show_emote(&command);
+                }
+            }
+            // The next key can depend on what this one has done.
+            self.run_actions();
+        }
+        used
+    }
+
+    fn test_key_is_down(&self) -> bool {
+        let binds = crate::keybinds::BINDS.iter();
+        let mut testing = binds.filter(|b| b.section == crate::keybinds::TESTING);
+        testing.any(|b| self.pressed(b.bind))
     }
 
     /// Takes the place of the editor's own keys while playing.
     pub fn update_play(&mut self) {
         let ctx = self.ctx.clone();
         let other_map = |p: &Play| p.document != self.doc.id;
-        if self.pressed(Bind::Play) || self.play.as_ref().is_some_and(other_map) {
+        let writes = self.console.open || self.chat.is_open();
+        let leaves = self.pressed(Bind::Play) && !writes;
+        if leaves || self.play.as_ref().is_some_and(other_map) {
             return self.stop_playing();
         }
         if self.pressed(Bind::Fullscreen) {
@@ -262,20 +611,22 @@ impl Editor {
         if self.pressed(Bind::DebugInfo) {
             self.toggle_debug_info();
         }
-        let Some(play) = &mut self.play else { return };
-        play.menu ^= ctx.input(|i| i.key_pressed(Key::Escape));
-        let menu = play.menu;
-        if self.pressed(Bind::Entities) {
+        let menu = self.play.as_ref().is_some_and(|p| p.menu);
+        if !writes && !menu {
+            self.test_keys();
+        }
+        let before = self.ddnet().buttons();
+        let used = self.play_keys();
+        if !used && !writes && self.pressed(Bind::Entities) {
             self.toggle_entities();
         }
-        let zoom = self.pressed(Bind::ZoomIn) as i32 - self.pressed(Bind::ZoomOut) as i32;
-        // The same steps as in DDNet
-        if zoom != 0 && !menu {
-            self.doc.camera.zoom_by(0.866025f32.powi(zoom), [0.5; 2]);
-        }
+        let writes = self.console.open || self.chat.is_open();
+        let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+            return;
+        };
+        self.settings.entities = client.variables.number("cl_overlay_entities") as _;
 
         let revision = self.doc.session.revision();
-        let Some(play) = &mut self.play else { return };
         let start = Instant::now();
         if play.revision.0 != revision && play.revision.1 < start {
             play.game.change_map(self.doc.session.map());
@@ -285,7 +636,7 @@ impl Editor {
         }
 
         // In the menu, the keys and the mouse do not control the tee.
-        let focused = ctx.input(|i| i.focused) && !menu;
+        let focused = ctx.input(|i| i.focused) && !play.menu && !writes;
         // Windows lets go of the mouse when the window loses the focus.
         if focused != play.grabbed {
             let grab = match focused {
@@ -298,66 +649,33 @@ impl Editor {
             }
             play.grabbed = focused;
         }
-        ctx.input(|i| {
-            for event in i.events.iter().filter(|_| focused) {
-                match event {
-                    // As the mouse reports it, not in points
-                    Event::MouseMoved(delta) => {
-                        play.aim += *delta * play.client.sensitivity / 100.0;
-                    }
-                    // Scripts only have a position.
-                    Event::PointerMoved(at) if cfg!(feature = "script") => {
-                        play.aim = *at - i.screen_rect().center();
-                    }
-                    _ => {}
-                }
+        let rests = play.menu || play.is_free || self.chat.is_open();
+        let tick = play.game.tick;
+        play.advance(client, rests);
+        if play.game.tick != tick || before != client.buttons() {
+            play.look_ahead(client);
+        }
+        let mut camera = play.position;
+        if !play.is_free {
+            if let Some(tee) = play.position(play.ids[client.active()]) {
+                play.position = tee;
             }
-        });
-        let length = play.aim.length();
-        if length > play.client.max_distance {
-            play.aim *= play.client.max_distance / length;
+            camera = play.position + camera_offset(client);
         }
-
-        if !menu && ctx.input(|i| i.key_pressed(Key::K)) {
-            play.game.kill(ID);
-        }
-        let wheel = crate::widgets::wheel(&ctx);
-        ctx.input(|i| {
-            let down = |key| focused && i.key_down(key);
-            let input = &mut play.input;
-            input.direction = down(Key::D) as i32 - down(Key::A) as i32;
-            input.jump = down(Key::Space);
-            input.hook = focused && i.pointer.secondary_down();
-            input.target = [play.aim.x as i32, play.aim.y as i32];
-            Play::press(&mut input.fire, focused && i.pointer.primary_down());
-            let weapons = [
-                (Key::Num1, Weapon::Hammer),
-                (Key::Num2, Weapon::Gun),
-                (Key::Num3, Weapon::Shotgun),
-                (Key::Num4, Weapon::Grenade),
-                (Key::Num5, Weapon::Laser),
-            ];
-            let wanted = weapons.into_iter().find(|(key, _)| down(*key));
-            input.wanted_weapon = wanted.map_or(0, |(_, weapon)| weapon as u8 + 1);
-            let steps = if focused { wheel.round() as i32 } else { 0 };
-            for _ in 0..steps.unsigned_abs() {
-                let counter = match steps > 0 {
-                    true => &mut input.previous_weapon,
-                    false => &mut input.next_weapon,
-                };
-                *counter = (*counter + 2) & 63;
-            }
-        });
-        play.advance();
-        if let Some(tee) = play.position(ID) {
-            play.position = tee;
-        }
-        self.doc.camera.position = play.position.into();
+        play.zoom = self.doc.camera.zoom;
+        self.doc.camera.position = camera.into();
         ctx.request_repaint();
     }
 
     fn toggle_entities(&mut self) {
-        self.settings.entities = if self.settings.entities == 0 { 100 } else { 0 };
+        let entities = if self.settings.entities == 0 { 100 } else { 0 };
+        self.set_entities_strength(entities);
+    }
+
+    fn set_entities_strength(&mut self, entities: i32) {
+        self.settings.entities = entities as _;
+        let variables = &mut self.ddnet().variables;
+        variables.set_number("cl_overlay_entities", entities);
     }
 
     /// The map as the player sees it, in the whole window
@@ -375,8 +693,12 @@ impl Editor {
         renderer.begin_frame();
         let painter = ui.painter_at(window);
         let entities = self.settings.entities;
-        let background = self.play.as_ref().map(|p| p.client.backgrounds);
-        let background = background.unwrap_or_default()[(entities > 0) as usize];
+        let background = match entities {
+            0 => "cl_background_color",
+            _ => "cl_background_entities_color",
+        };
+        let [r, g, b] = unpack(self.ddnet().variables.number(background) as u32);
+        let background = Color32::from_rgb(r, g, b);
         let map = self.doc.session.map();
         let game_group = map.game_group();
         // The physics layers depend on the entities here, not on what the editor shows.
@@ -419,7 +741,9 @@ impl Editor {
         renderer.end_frame();
         drop(renderer);
 
-        let Some(play) = &mut self.play else { return };
+        let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) else {
+            return;
+        };
         let seconds = play.drawn.elapsed().as_secs_f32();
         play.drawn = Instant::now();
         play.effects.update(seconds, &play.game.collision);
@@ -431,17 +755,20 @@ impl Editor {
             view: self.doc.camera.view(&group, aspect),
             window,
         };
-        play.draw(&painter, &t);
+        play.draw(&painter, &t, client);
         show(in_front);
         for order in [Order::Explosions, Order::General] {
             play.effects.draw(&painter, &t, &play.pictures, order);
         }
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
-        if !play.menu {
+        if !play.menu && !play.is_free && play.wheel.is_none() {
             let points = window.width() / crate::camera::screen_size(aspect)[0];
-            let at = window.center() + play.aim * points;
+            let at = window.center() + (Vec2::from(client.aim()) - camera_offset(client)) * points;
             let size = Vec2::splat(64.0) * points;
-            let weapon = play.game.tee(ID).map(|t| t.weapons.active);
+            let weapon = play
+                .game
+                .tee(play.ids[client.active()])
+                .map(|t| t.weapons.active);
             let part = match weapon {
                 Some(Weapon::Hammer) | None => [0, 0, 2, 2],
                 Some(Weapon::Gun) => [0, 4, 2, 2],
@@ -452,11 +779,15 @@ impl Editor {
             };
             play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
-        play.draw_time(&painter, window);
+        play.draw_time(&painter, window, client);
+        if let Some(wheel) = &play.wheel {
+            let has_eyes = client.variables.is_on("cl_eye_wheel");
+            wheel.draw(&painter, window, &play.pictures, has_eyes);
+        }
         if play.grabbed {
             ctx.set_cursor_icon(CursorIcon::None);
         }
-        let position = play.position + play.aim;
+        let position = play.cursor(client);
         self.canvas.cursor = Some(Cursor {
             position: position.into(),
             target: position.into(),
@@ -464,7 +795,9 @@ impl Editor {
             tool: Tool::Away,
             view: self.doc.camera.shared(None),
         });
-        if play.menu {
+        let menu = play.menu;
+        self.show_chat(ui, window);
+        if menu {
             self.play_menu(ui, window);
         }
     }
@@ -489,12 +822,20 @@ impl Editor {
         let resume = button(ui, bar.cut_left(100.0), "Continue");
         bar.cut_left(5.0);
         let respawn = button(ui, bar.cut_left(100.0), "Respawn");
+        bar.cut_left(5.0);
+        let has_dummy = self.play.as_ref().is_some_and(|p| p.has_dummy);
+        let text = match has_dummy {
+            true => "Disconnect dummy",
+            false => "Connect dummy",
+        };
+        let dummy = button(ui, bar.cut_left(120.0), text);
         bar.cut_left(15.0);
         let look = Look::selected(self.settings.entities > 0);
         let switch = Button::new("Entities", look, "").corners(Corners::Left);
         if switch.show(ui, bar.cut_left(60.0), "entities").clicked() {
             self.toggle_entities();
         }
+        let entities = self.settings.entities;
         let value = DragValue::new(&mut self.settings.entities)
             .range(0..=100)
             .suffix("%");
@@ -516,48 +857,72 @@ impl Editor {
         let slider = Slider::new(&mut self.settings.entities, 0..=100).show_value(false);
         ui.spacing_mut().slider_width = 140.0;
         ui.put(bar.cut_left(140.0), slider);
+        if self.settings.entities != entities {
+            self.set_entities_strength(self.settings.entities as i32);
+        }
         if button(ui, bar.cut_right(100.0), "Back to editor") {
             return self.stop_playing();
         }
-        let Some(play) = &mut self.play else { return };
         if respawn {
-            play.game.kill(ID);
+            self.play_command("kill");
         }
-        play.menu &= !(resume || respawn);
+        if dummy {
+            self.play_action(match has_dummy {
+                true => Action::DisconnectDummy,
+                false => Action::ConnectDummy,
+            });
+        }
+        if let Some(play) = &mut self.play {
+            play.menu &= !(resume || respawn || dummy);
+        }
     }
 }
 
 impl Play {
+    /// Where a tee looks, seen from it
+    fn aim(&self, client: &Client, id: usize) -> Vec2 {
+        let active = client.active();
+        let copies = client.variables.is_on("cl_dummy_copy_moves");
+        // The mouse is newer than what the game knows.
+        let aim: Vec2 = match self.own(id) {
+            Some(tee) if tee == active || copies => client.aim().into(),
+            _ => {
+                let target = self.shown_core(id).map(|c| c.input.target);
+                target.unwrap_or_default().map(|v| v as f32).into()
+            }
+        };
+        // Whole numbers are sent to the server.
+        match vec2(aim.x.trunc(), aim.y.trunc()) {
+            Vec2::ZERO => vec2(1.0, 0.0),
+            aim => aim,
+        }
+    }
+
     /// How a tee looks right now
-    fn look(&self, id: usize) -> Option<tee::Look> {
-        let (core, info) = (self.game.core(id)?, self.game.tee(id)?);
+    fn look(&self, client: &Client, id: usize) -> Option<tee::Look> {
+        let (old, core, progress) = self.between(id)?;
+        let info = self.game.tee(id)?;
         let tick = self.game.tick;
         let since_shot = info.weapons.shot_tick.map_or(i32::MAX / 2, |t| tick - t);
         // DDNet's server decides about the eyes.
+        let chosen = self.game.emotes(id).eyes.filter(|(_, until)| tick < *until);
         let eyes = if tick < info.pain_until || info.deep_frozen || info.live_frozen {
             Eyes::Pain
-        } else if info.freeze_ticks > 0 || since_shot.min(tick) % 250 > 245 {
+        } else if info.freeze_ticks > 0 {
+            Eyes::Blink
+        } else if let Some((eyes, _)) = chosen {
+            eyes
+        } else if since_shot.min(tick) % 250 > 245 {
             Eyes::Blink
         } else {
             Eyes::Normal
         };
-        let before = self.before(id);
-        let speed = before.map_or(core.velocity, |b| b.velocity);
-        let moved = before.map_or(core.velocity, |b| core.position - b.position);
-        // Whole numbers are sent to the server.
-        let aim = match id == ID {
-            true => vec2(self.aim.x.trunc(), self.aim.y.trunc()),
-            false => core.input.target.map(|v| v as f32).into(),
-        };
         let below = physics::vec2(core.position.x, core.position.y + 16.0);
         Some(tee::Look {
             position: self.position(id)?,
-            speed: speed.mix(core.velocity, self.progress()).x,
-            moved: to_egui(moved),
-            direction: match aim == Vec2::ZERO {
-                true => vec2(1.0, 0.0),
-                false => aim.normalized(),
-            },
+            speed: old.velocity.mix(core.velocity, progress).x,
+            moved: to_egui(core.position - old.position),
+            direction: self.aim(client, id).normalized(),
             frozen: info.freeze_ticks > 0 || info.deep_frozen,
             weapon: info.weapons.active,
             since_shot: since_shot as f32 - 1.0 + self.progress(),
@@ -568,8 +933,8 @@ impl Play {
     }
 
     /// The time of the race, and how long the tee stays frozen
-    fn draw_time(&self, painter: &Painter, window: Rect) {
-        let ticks = match self.game.tee(ID).map(|t| t.race) {
+    fn draw_time(&self, painter: &Painter, window: Rect, client: &Client) {
+        let ticks = match self.game.tee(self.ids[client.active()]).map(|t| t.race) {
             Some(Race::Started { tick }) => self.game.tick - tick,
             Some(Race::Finished { ticks }) => ticks,
             _ => return,
@@ -590,18 +955,28 @@ impl Play {
 mod tests {
     use super::*;
 
+    fn client(config: &'static str) -> Client {
+        let read = move |name: &str| (name == "settings_ddnet.cfg").then(|| config.to_owned());
+        Client::new(Box::new(read))
+    }
+
     #[test]
-    fn the_mouse_is_set_as_in_ddnet() {
-        let mouse =
-            Client::new("inp_mousesens 100\r\ncl_mouse_max_distance x\ninp_mousesens 150\n");
-        assert_eq!((mouse.sensitivity, mouse.max_distance), (150.0, 400.0));
+    fn the_mouse_stays_in_its_limits() {
+        let near = client("cl_mouse_max_distance 100\ncl_mouse_min_distance 10");
+        assert_eq!(limit_aim(&near, vec2(0.0, 500.0)), vec2(0.0, 100.0));
+        assert_eq!(limit_aim(&near, vec2(3.0, 0.0)), vec2(10.0, 0.0));
+        assert_eq!(limit_aim(&near, vec2(30.0, 0.0)), vec2(30.0, 0.0));
+        let mut follows = client("cl_mouse_followfactor 50\ncl_mouse_deadzone 100");
+        assert_eq!(limit_aim(&follows, vec2(900.0, 0.0)), vec2(400.0, 0.0));
+        follows.set_aim([300.0, 0.0]);
+        assert_eq!(camera_offset(&follows), vec2(100.0, 0.0));
     }
 
     #[test]
     fn colors_are_read_as_in_ddnet() {
-        assert_eq!(color(128), Color32::from_gray(128));
-        assert_eq!(color(0x00ff80), Color32::from_rgb(255, 1, 1));
-        assert_eq!(color(0x55ff80), Color32::from_rgb(1, 255, 1));
-        assert_eq!(color(0xaaff80), Color32::from_rgb(1, 1, 255));
+        assert_eq!(unpack(128), [128; 3]);
+        assert_eq!(unpack(0x00ff80), [255, 1, 1]);
+        assert_eq!(unpack(0x55ff80), [1, 255, 1]);
+        assert_eq!(unpack(0xaaff80), [1, 1, 255]);
     }
 }

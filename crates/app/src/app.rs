@@ -4,6 +4,7 @@ use crate::documents::Document;
 use crate::held_button::HeldButton;
 use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
+use crate::keys::Queue;
 use crate::map_sizes::MapSizes;
 use crate::render::Renderer;
 use crate::settings::{self, Settings};
@@ -151,6 +152,12 @@ pub struct Editor {
     pub quarter_turns: usize,
 
     pub play: Option<crate::play::Play>,
+    /// The commands and settings of DDNet's client, once they are needed
+    pub ddnet: Option<client::Client>,
+    pub console: crate::console::Console,
+    pub chat: coop::Chat,
+    /// Keys as DDNet knows them
+    pub keys: Queue,
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
     pub history: crate::history::State,
@@ -236,7 +243,7 @@ fn write_autosave(map: &Map, folder: &Path, name: &str, keep: usize) -> Result<(
 }
 
 impl Editor {
-    pub fn new(cc: &eframe::CreationContext, mut paths: Vec<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext, mut paths: Vec<PathBuf>, keys: Queue) -> Self {
         setup(&cc.egui_ctx);
         let state = cc
             .wgpu_render_state
@@ -300,6 +307,10 @@ impl Editor {
             grid_factor: 1,
             quarter_turns: 1,
             play: None,
+            ddnet: None,
+            console: Default::default(),
+            chat: Default::default(),
+            keys,
             coop: None,
             coop_form: Default::default(),
             history: Default::default(),
@@ -759,7 +770,8 @@ impl Editor {
             Bind::Redo => self.redo(),
             Bind::Prompt => self.open_prompt(),
             Bind::Search => self.start_search(),
-            Bind::Chat => self.open_chat(),
+            Bind::Chat => self.open_chat(""),
+            Bind::Console => self.toggle_console(),
             Bind::LayerUp => self.step_in_list(-1),
             Bind::LayerDown => self.step_in_list(1),
             Bind::ExtendUp | Bind::ExtendDown if self.mode == Mode::Layers => {
@@ -910,6 +922,8 @@ impl eframe::App for Editor {
         #[cfg(feature = "script")]
         if let Some(script) = &mut self.script {
             script.step(ctx, input);
+            // The real keys must not interfere.
+            *self.keys.lock().unwrap() = crate::keys::from_script(input);
         }
         self.held_mouse.update_input(ctx, input);
         self.held_button.update_input(ctx, input);
@@ -942,8 +956,12 @@ impl eframe::App for Editor {
         }
         match self.play.is_some() {
             true => self.update_play(),
-            false => self.shortcuts(),
+            false => {
+                self.keys.lock().unwrap().clear();
+                self.shortcuts();
+            }
         }
+        self.run_actions();
         self.update_lists();
         self.update_map_sizes();
         self.update_sound();
@@ -966,6 +984,7 @@ impl eframe::App for Editor {
         if self.is_loading() {
             Modal::new("loading".into()).show(ctx, |ui| ui.label("Opening the map..."));
         }
+        self.show_console(ctx);
         let mut background = (LayerId::background(), 0);
         CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))

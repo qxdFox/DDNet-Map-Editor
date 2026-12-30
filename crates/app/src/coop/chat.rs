@@ -49,6 +49,21 @@ impl Chat {
     pub fn note(&mut self, text: String) {
         self.add(None, format!("*** {text}"));
     }
+
+    /// Something that somebody known wrote
+    pub fn message(&mut self, author: Option<(String, Color32)>, text: &str) {
+        if let (Some(author), Some(text)) = (author, clean_chat(text)) {
+            self.add(Some(author), text);
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+    }
 }
 
 impl Line {
@@ -74,44 +89,48 @@ impl Line {
 }
 
 impl Coop {
-    pub(super) fn chat_message(&mut self, client: u32, text: &str) {
+    pub(super) fn author(&self, client: u32) -> Option<(String, Color32)> {
         let own = self.id == Some(client);
         let name = match self.peers.get(&client) {
             Some(peer) => peer.name.clone(),
             None if own => self.login.name.clone(),
-            None => return,
+            None => return None,
         };
-        if let Some(text) = clean_chat(text) {
-            self.chat.add(Some((name, peer_color(client))), text);
-        }
+        Some((name, peer_color(client)))
     }
 }
 
 impl Editor {
-    pub fn open_chat(&mut self) {
-        let Some(coop) = self.coop.as_mut().filter(|c| c.document.is_some()) else {
+    pub fn open_chat(&mut self, text: &str) {
+        let in_coop = self.coop.as_ref().is_some_and(|c| c.document.is_some());
+        if !in_coop && self.play.is_none() {
             return self.notify("The chat is there while you map together with others.".into());
-        };
-        (coop.chat.open, coop.chat.focus) = (true, true);
+        }
+        (self.chat.open, self.chat.focus) = (true, true);
+        if !text.is_empty() {
+            self.chat.draft = text.to_owned();
+        }
         // The key that opens it must not be written, or send a message right away.
         let is_key = |e: &Event| matches!(e, Event::Key { .. } | Event::Text(_));
         self.ctx.input_mut(|i| i.events.retain(|e| !is_key(e)));
     }
 
     pub fn show_chat(&mut self, ui: &Ui, area: Rect) {
-        let Some(coop) = &mut self.coop else { return };
+        if self.coop.is_none() && self.play.is_none() {
+            return;
+        }
         let width = WIDTH.min(area.width() - 2.0 * MARGIN);
         let corner = area.left_bottom() + vec2(MARGIN, -MARGIN);
-        if coop.chat.open {
-            let height = area.height() * 0.6;
-            if let Some(problem) = coop.write_chat(ui.ctx(), corner, vec2(width, height)) {
-                self.notify(problem.into());
+        if self.chat.open {
+            let size = vec2(width, area.height() * 0.6);
+            if let Some(text) = self.chat.write(ui.ctx(), corner, size) {
+                self.say(&text);
             }
             return;
         }
         let painter = ui.painter().with_clip_rect(area);
         let mut bottom = corner.y;
-        for line in coop.chat.lines.iter().rev() {
+        for line in self.chat.lines.iter().rev() {
             let strength = line.strength();
             if strength == 0.0 || bottom < area.center().y {
                 break;
@@ -132,12 +151,32 @@ impl Editor {
     }
 }
 
-impl Coop {
-    /// The open chat. Returns why a message could not be sent.
-    fn write_chat(&mut self, ctx: &Context, corner: Pos2, size: Vec2) -> Option<&'static str> {
-        let connected = self.is_connected();
-        let chat = &mut self.chat;
-        let mut problem = None;
+impl Editor {
+    /// Sends a message to the others. While testing a map, a slash starts a command.
+    pub fn say(&mut self, text: &str) {
+        let Some(text) = clean_chat(text) else { return };
+        if let Some(command) = text.strip_prefix('/').filter(|_| self.play.is_some()) {
+            return self.play_command(command);
+        }
+        match &mut self.coop {
+            Some(coop) if coop.is_connected() => coop.client.send(ToServer::Chat(text)),
+            Some(_) => {
+                let problem = "Coop: Not sent, as there is no connection right now.";
+                self.notify(problem.into());
+            }
+            None => {
+                let name = self.settings.coop_name.clone();
+                self.chat.message(Some((name, peer_color(0))), &text);
+            }
+        }
+    }
+}
+
+impl Chat {
+    /// The open chat. Returns what was sent.
+    fn write(&mut self, ctx: &Context, corner: Pos2, size: Vec2) -> Option<String> {
+        let chat = self;
+        let mut message = None;
         let window = Area::new("chat".into())
             .order(Order::Middle)
             .pivot(Align2::LEFT_BOTTOM)
@@ -175,18 +214,13 @@ impl Coop {
                 // It stays open while another window is in front.
                 chat.open = false;
                 let sent = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if sent && !connected {
-                    problem = Some("Coop: Not sent, as there is no connection right now.");
-                } else if sent {
-                    if let Some(text) = clean_chat(&chat.draft) {
-                        self.client.send(ToServer::Chat(text));
-                    }
-                    chat.draft.clear();
+                if sent {
+                    message = Some(std::mem::take(&mut chat.draft));
                 }
             }
             chat.draft = cut(&chat.draft, CHAT_BYTES);
         };
         window.show(ctx, |ui| frame.show(ui, show));
-        problem
+        message
     }
 }

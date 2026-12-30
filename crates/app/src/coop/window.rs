@@ -254,7 +254,7 @@ impl Editor {
         ui.add_space(3.0);
         let leave = button_row(ui, ROW, "end", &[leave]).is_some();
         match clicked {
-            Some(0) => self.open_chat(),
+            Some(0) => self.open_chat(""),
             Some(_) => self.history.open ^= true,
             None => {}
         }

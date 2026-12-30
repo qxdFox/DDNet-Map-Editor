@@ -1,0 +1,12 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "What DDNet's client does with keys: settings, commands, binds and the dummy"
+
+[dependencies]
+physics.workspace = true
+
+[lints]
+workspace = true
