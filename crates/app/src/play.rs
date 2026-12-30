@@ -1283,7 +1283,7 @@ impl Editor {
             let weapon = play
                 .state(play.ids[client.active()])
                 .map(|s| s.tee.weapons.active);
-            let part = spectator::crosshair(weapon);
+            let part = tee::crosshair(weapon);
             play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
         // The option of Entity Client for a crosshair in the middle of the free view

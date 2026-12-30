@@ -1582,6 +1582,18 @@ impl Premultiplied {
 }
 
 impl Mipmapped {
+    /// A part of a picture that is divided into squares: x, y, width and height
+    pub fn cut(&self, part: [u8; 4], squares: [usize; 2]) -> Self {
+        let [x, y, w, h] = part.map(usize::from);
+        let across = |v: usize| v * self.width / squares[0];
+        let down = |v: usize| v * self.height / squares[1];
+        let (left, right) = (across(x), across(x + w));
+        let rows = (down(y)..down(y + h)).map(|y| y * self.width);
+        let rows = rows.map(|row| &self.data[(row + left) * 4..(row + right) * 4]);
+        let data = rows.collect::<Vec<_>>().concat();
+        mipmapped(vec![data], right - left, down(y + h) - down(y))
+    }
+
     /// Gives it to egui, which has no smaller versions of its own pictures.
     pub fn show_in_egui(&self, state: &RenderState) -> eframe::egui::TextureId {
         let texture = upload(&state.device, &state.queue, self);
@@ -1697,6 +1709,30 @@ impl CallbackTrait for Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_of_pictures_have_nothing_of_what_is_next_to_them() {
+        // Four squares with 2 x 2 pixels, each in another color
+        let square = |x: usize, y: usize| (x / 2 + y / 2 * 2) as u8;
+        let pixels = (0..16).flat_map(|i| [square(i % 4, i / 4), 0, 0, 255]);
+        let data: Vec<u8> = pixels.collect();
+        let sheet = Premultiplied::new(4, 4, &data).picture();
+        let cut = sheet.cut([1, 0, 1, 1], [2, 2]);
+        assert_eq!((cut.width, cut.height), (2, 2));
+        // With the smaller version
+        assert_eq!(cut.data, [1, 0, 0, 255].repeat(5));
+        let cut = sheet.cut([0, 1, 2, 1], [2, 2]);
+        assert_eq!(
+            cut.data[..16],
+            [
+                [2, 0, 0, 255],
+                [2, 0, 0, 255],
+                [3, 0, 0, 255],
+                [3, 0, 0, 255]
+            ]
+            .concat()
+        );
+    }
 
     #[test]
     fn all_tiles_in_the_view_are_drawn() {

@@ -5,7 +5,7 @@
 use crate::app::Editor;
 use crate::assets::{self, Pixels};
 use crate::render::{Mipmapped, Premultiplied};
-use crate::tee::Pictures;
+use crate::tee::{Pictures, cut_parts};
 use client::Client;
 use eframe::egui::{Context, TextureId};
 use eframe::egui_wgpu::RenderState;
@@ -33,6 +33,8 @@ struct Chosen {
 
 struct Loaded {
     sheets: [Mipmapped; 5],
+    /// See [`cut_parts`]
+    cut: Vec<([u8; 4], Mipmapped)>,
     /// For the switch layer, and for all others
     entities: [Mipmapped; 2],
 }
@@ -117,8 +119,10 @@ impl Chosen {
             },
             || self.load_entities(),
         );
+        let sheets: [_; 5] = sheets.try_into().ok().expect("one for each");
         Loaded {
-            sheets: sheets.try_into().ok().expect("one for each"),
+            cut: cut_parts(&sheets[0]),
+            sheets,
             entities,
         }
     }
@@ -198,7 +202,11 @@ impl Editor {
         });
         if let Some(loaded) = loaded {
             state.loading = None;
-            state.shown = Some(Rc::new(Pictures::new(&self.render_state, &loaded.sheets)));
+            state.shown = Some(Rc::new(Pictures::new(
+                &self.render_state,
+                &loaded.sheets,
+                &loaded.cut,
+            )));
             let mut renderer = self.renderer.lock().unwrap();
             renderer.set_play_entities(&loaded.entities);
         }

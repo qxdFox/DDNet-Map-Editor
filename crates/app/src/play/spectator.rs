@@ -6,11 +6,11 @@ use super::{Play, mix};
 use crate::app::Editor;
 use crate::canvas::Transform;
 use crate::mouse_cursor::MouseCursor;
-use crate::tee::{Pictures, Sheet};
+use crate::tee::{Pictures, Sheet, crosshair};
 use client::Client;
 use eframe::egui::*;
 use eframe::emath::GuiRounding;
-use physics::{Eyes, Weapon};
+use physics::Eyes;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::time::Instant;
 
@@ -111,18 +111,6 @@ impl Menu {
         }
         let chosen = (0..players.len()).find(|i| layout.player(*i).contains(mouse))?;
         Some(Choice::Tee(players[chosen]))
-    }
-}
-
-/// The crosshair in game.png for a weapon
-pub fn crosshair(weapon: Option<Weapon>) -> [u8; 4] {
-    match weapon {
-        Some(Weapon::Hammer) | None => [0, 0, 2, 2],
-        Some(Weapon::Gun) => [0, 4, 2, 2],
-        Some(Weapon::Shotgun) => [0, 6, 2, 2],
-        Some(Weapon::Grenade) => [0, 8, 2, 2],
-        Some(Weapon::Laser) => [0, 12, 2, 2],
-        Some(Weapon::Ninja) => [0, 10, 2, 2],
     }
 }
 

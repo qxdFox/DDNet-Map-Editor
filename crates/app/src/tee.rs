@@ -7,6 +7,7 @@ use crate::render::Mipmapped;
 use eframe::egui::*;
 use eframe::egui_wgpu::RenderState;
 use physics::{Core, Eyes, HookState, Weapon};
+use rayon::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Time, x, y and angle in turns
@@ -133,6 +134,8 @@ pub struct Look {
 
 pub struct Pictures {
     game: Picture,
+    /// Those of [`cut_parts`]
+    cut: Vec<([u8; 4], Picture)>,
     skin: Picture,
     frozen: Picture,
     spectator: Picture,
@@ -210,6 +213,32 @@ pub const WEAPONS: [WeaponLook; 6] = [
 /// The size of a part of game.png whose diagonal has a length
 pub fn fit(part: [u8; 4], diagonal: f32) -> Vec2 {
     vec2(part[2] as f32, part[3] as f32).normalized() * diagonal
+}
+
+/// The crosshair in game.png for a weapon
+pub fn crosshair(weapon: Option<Weapon>) -> [u8; 4] {
+    match weapon {
+        Some(Weapon::Hammer) | None => [0, 0, 2, 2],
+        Some(Weapon::Gun) => [0, 4, 2, 2],
+        Some(Weapon::Shotgun) => [0, 6, 2, 2],
+        Some(Weapon::Grenade) => [0, 8, 2, 2],
+        Some(Weapon::Laser) => [0, 12, 2, 2],
+        Some(Weapon::Ninja) => [0, 10, 2, 2],
+    }
+}
+
+const HOOK: [u8; 4] = [3, 0, 2, 1];
+const CHAIN: [u8; 4] = [2, 0, 1, 1];
+const GAME_SQUARES: [usize; 2] = [32, 16];
+
+/// The parts of game.png that need a picture of their own, like all have in DDNet. Otherwise, what
+/// is next to them in game.png can be seen at their edges, depending on where they are.
+pub fn cut_parts(game: &Mipmapped) -> Vec<([u8; 4], Mipmapped)> {
+    let crosshairs = Weapon::ALL.map(|w| crosshair(Some(w)));
+    let parts = crosshairs.into_iter().chain(WEAPONS.map(|w| w.part));
+    let parts: Vec<_> = parts.chain([HOOK, CHAIN]).collect();
+    let cut = |part: [u8; 4]| (part, game.cut(part, GAME_SQUARES));
+    parts.into_par_iter().map(cut).collect()
 }
 
 /// Pictures that are divided into squares
@@ -298,12 +327,14 @@ fn add_sprite(
 
 impl Pictures {
     /// The sheets are the game, particles, extras, emoticons and the HUD.
-    pub fn new(state: &RenderState, sheets: &[Mipmapped; 5]) -> Self {
+    pub fn new(state: &RenderState, sheets: &[Mipmapped; 5], cut: &[([u8; 4], Mipmapped)]) -> Self {
         let load = |name| Picture::included(state, name);
         let [game, particles, extras, emoticons, hud] =
             sheets.each_ref().map(|sheet| Picture::new(state, sheet));
+        let cut = cut.iter().map(|(part, p)| (*part, Picture::new(state, p)));
         Self {
             game,
+            cut: cut.collect(),
             skin: load("skins/default"),
             frozen: load("skins/x_ninja"),
             spectator: load("skins/x_spec"),
@@ -327,15 +358,20 @@ impl Pictures {
         angle: f32,
         tint: Color32,
     ) {
-        let (picture, squares) = self.sheet(sheet);
+        let (picture, squares, part) = self.part(sheet, part);
         sprite(painter, picture, squares, part, at, size, angle, tint);
     }
 
     /// Draws a part of game.png, given in its 32 x 16 squares.
     pub fn game_sprite(&self, painter: &Painter, part: [u8; 4], at: Pos2, size: Vec2, angle: f32) {
-        let squares = [32.0, 16.0];
-        let white = Color32::WHITE;
-        sprite(painter, &self.game, squares, part, at, size, angle, white);
+        self.draw_flat(
+            painter,
+            (Sheet::Game, part),
+            at,
+            size,
+            angle,
+            Color32::WHITE,
+        );
     }
 
     /// Draws a part of a picture in the world.
@@ -350,16 +386,24 @@ impl Pictures {
         angle: f32,
         tint: Color32,
     ) {
-        let (picture, squares) = self.sheet(sheet);
         let at = t.screen(at.into());
-        let size = size / t.scale();
-        sprite(painter, picture, squares, part, at, size, angle, tint);
+        self.draw_flat(painter, (sheet, part), at, size / t.scale(), angle, tint);
+    }
+
+    /// Where a part is: a picture, how many squares that has, and which of them
+    fn part(&self, sheet: Sheet, part: [u8; 4]) -> (&Picture, [f32; 2], [u8; 4]) {
+        let is_it = |(p, _): &&([u8; 4], Picture)| sheet == Sheet::Game && *p == part;
+        if let Some((_, picture)) = self.cut.iter().find(is_it) {
+            return (picture, [1.0; 2], [0, 0, 1, 1]);
+        }
+        let (picture, squares) = self.sheet(sheet);
+        (picture, squares, part)
     }
 
     /// A picture and how many squares it has
     fn sheet(&self, sheet: Sheet) -> (&Picture, [f32; 2]) {
         match sheet {
-            Sheet::Game => (&self.game, [32.0, 16.0]),
+            Sheet::Game => (&self.game, GAME_SQUARES.map(|n| n as f32)),
             Sheet::Particles => (&self.particles, [8.0; 2]),
             Sheet::Extras => (&self.extras, [16.0; 2]),
             Sheet::Emoticons => (&self.emoticons, [4.0; 2]),
@@ -566,10 +610,10 @@ impl Pictures {
         let size = vec2(24.0, 16.0) / t.scale();
         let angle = way.angle() + PI;
         let at = |distance: f32| t.screen((hook + direction * distance).into());
-        self.game_sprite(painter, [3, 0, 2, 1], at(0.0), size, angle);
+        self.game_sprite(painter, HOOK, at(0.0), size, angle);
         let links = (way.length() / 24.0).ceil() as i32;
         for i in 1..links {
-            self.game_sprite(painter, [2, 0, 1, 1], at(i as f32 * 24.0), size, angle);
+            self.game_sprite(painter, CHAIN, at(i as f32 * 24.0), size, angle);
         }
 
         let turn = -FRAC_PI_2;
