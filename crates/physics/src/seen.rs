@@ -29,6 +29,8 @@ pub struct SeenTee {
     /// Where its hook is, if it is shown
     pub hook: Option<Vec2>,
     pub has_jumps: bool,
+    /// Whether it presses the key to jump
+    pub holds_jump: bool,
     pub in_air: bool,
     pub is_frozen: bool,
     pub weapon: Weapon,
@@ -119,6 +121,7 @@ impl Game {
             target: core.input.target,
             hook: (!hides).then(|| hooked.map_or(core.hook_position, |c| c.position)),
             has_jumps: core.jumped & 2 == 0,
+            holds_jump: core.jumped & 1 != 0,
             in_air: self.is_in_air(core),
             is_frozen: tee.freeze_ticks > 0 || tee.deep_frozen,
             weapon: tee.weapons.active,

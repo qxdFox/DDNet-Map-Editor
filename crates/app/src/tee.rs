@@ -133,6 +133,7 @@ pub struct Pictures {
     particles: TextureHandle,
     extras: TextureHandle,
     emoticons: TextureHandle,
+    arrow: TextureHandle,
 }
 
 /// The angle of the hammer and the ninja sword while swinging
@@ -294,6 +295,7 @@ impl Pictures {
             particles: load("particles"),
             extras: load("extras"),
             emoticons: load("emoticons"),
+            arrow: load("arrow"),
         }
     }
 
@@ -325,6 +327,21 @@ impl Pictures {
         let at = t.screen(at.into());
         let size = size / t.scale();
         sprite(painter, picture, squares, part, at, size, angle, tint);
+    }
+
+    pub fn draw_arrow(&self, painter: &Painter, t: &Transform, at: Vec2, size: f32, angle: f32) {
+        let (at, size) = (t.screen(at.into()), Vec2::splat(size / t.scale()));
+        let all = [0, 0, 1, 1];
+        sprite(
+            painter,
+            &self.arrow,
+            [1.0; 2],
+            all,
+            at,
+            size,
+            angle,
+            Color32::WHITE,
+        );
     }
 
     /// Draws many particles at once, which is a lot faster than one by one.

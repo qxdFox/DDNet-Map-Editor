@@ -34,6 +34,7 @@ mod map_check;
 mod map_sizes;
 mod more_settings;
 mod mouse_cursor;
+mod name_plate;
 mod numbers;
 mod pace;
 mod panels;

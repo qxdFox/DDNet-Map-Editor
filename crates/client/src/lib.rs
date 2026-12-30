@@ -210,6 +210,12 @@ impl Client {
         self.controls.aim[active] = aim;
     }
 
+    /// Where the keys of a tee tell it to go, and whether to jump
+    pub fn keys(&self, tee: usize) -> (i32, bool) {
+        let input = &self.controls.input[tee];
+        (input.direction, input.jump)
+    }
+
     /// Whether the line of the hook is wanted for a tee
     pub fn shows_hook_line(&self, tee: usize) -> bool {
         self.controls.shows_hook_line[tee]

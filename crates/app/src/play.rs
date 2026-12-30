@@ -14,6 +14,7 @@ use crate::effects::{Effects, Order};
 use crate::items::{self, Colors};
 use crate::keybinds::Bind;
 use crate::keys::Raw;
+use crate::name_plate::{self, Plates};
 use crate::render::{Paint, Scene, is_physics};
 use crate::tee::{self, Pictures};
 use crate::widgets::{Button, Corners, Cut, Look};
@@ -337,20 +338,22 @@ impl Play {
                 self.pictures.draw_hook(painter, t, core, &look, hook);
             }
         }
+        let plates = Plates::new(client);
         for id in tees {
             if let Some((core, look)) = look(id) {
                 self.pictures.draw_tee(painter, t, core, &look);
                 self.draw_emoticon(painter, t, id, look.position);
-                let name = names.iter().find(|n| n.0 == id && self.own(id).is_none());
-                if let Some((_, name)) = name {
-                    draw_name(
-                        painter,
-                        t.screen(look.position.into()),
-                        t,
-                        name,
-                        Color32::WHITE,
-                    );
-                }
+                let own = self.own(id);
+                let name = names.iter().find(|n| n.0 == id && own.is_none());
+                let name = name.map(|(_, name)| (name.as_str(), Color32::WHITE));
+                let (direction, jumps) = match own {
+                    Some(own) => client.keys(own),
+                    None => (core.direction, core.jumped & 1 != 0),
+                };
+                let keys = name_plate::keys(direction, jumps);
+                let is_own = own == Some(client.active());
+                let at = look.position;
+                plates.draw(painter, t, &self.pictures, at, name, keys, is_own);
             }
         }
         if self.shows_hitboxes {
@@ -379,22 +382,6 @@ impl Play {
         self.is_free = is_free;
         self.wheel.close();
     }
-}
-
-/// The name of somebody else above the tee
-pub fn draw_name(painter: &Painter, tee: Pos2, t: &Transform, name: &str, color: Color32) {
-    let font = FontId::proportional((18.0 / t.scale()).clamp(8.0, 40.0));
-    let at = tee - vec2(0.0, 38.0 / t.scale());
-    for shift in [
-        vec2(-1.0, 0.0),
-        vec2(1.0, 0.0),
-        vec2(0.0, -1.0),
-        vec2(0.0, 1.0),
-    ] {
-        let shade = Color32::from_black_alpha(100);
-        painter.text(at + shift, Align2::CENTER_BOTTOM, name, font.clone(), shade);
-    }
-    painter.text(at, Align2::CENTER_BOTTOM, name, font, color);
 }
 
 /// What is between two places, unless something was teleported

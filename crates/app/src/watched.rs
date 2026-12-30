@@ -5,7 +5,8 @@ use crate::app::Editor;
 use crate::canvas::Transform;
 use crate::coop::peer_color;
 use crate::items::{self, Colors};
-use crate::play::{draw_name, mix};
+use crate::name_plate::{self, Plates};
+use crate::play::mix;
 use crate::tee::{Look, Pictures};
 use eframe::egui::*;
 use physics::{Core, HookState, SEEN_INTERVAL, Seen, SeenTee, TICKS_PER_SECOND};
@@ -66,7 +67,7 @@ impl Moment<'_> {
         let mut core = Core::new(new.position);
         core.velocity = new.velocity;
         core.direction = new.direction as i32;
-        core.jumped = if new.has_jumps { 0 } else { 2 };
+        core.jumped = new.holds_jump as u8 | (!new.has_jumps as u8) << 1;
         if new.hook.is_some() {
             core.hook_state = HookState::Flying;
         }
@@ -159,7 +160,13 @@ impl Watched {
         moment(&self.frames, self.time(now)).filter(|_| !is_over)
     }
 
-    fn draw(&self, painter: &Painter, t: &Transform, names: &[(usize, String, Color32)]) {
+    fn draw(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        names: &[(usize, String, Color32)],
+        plates: Option<&Plates>,
+    ) {
         let Some(moment) = self.moment() else { return };
         for laser in &moment.new.lasers {
             let [from, to] = [laser.from, laser.to].map(|v| vec2(v.x, v.y));
@@ -191,8 +198,12 @@ impl Watched {
                 self.pictures
                     .draw_emoticon(painter, t, picture, age, look.position);
             }
-            if let Some((_, name, color)) = names.iter().find(|n| n.0 == tee.id as usize) {
-                draw_name(painter, t.screen(look.position.into()), t, name, *color);
+            if let Some(plates) = plates {
+                let name = names.iter().find(|n| n.0 == tee.id as usize);
+                let name = name.map(|(_, name, color)| (name.as_str(), *color));
+                let keys = name_plate::keys(core.direction, core.jumped & 1 != 0);
+                let pictures = &self.pictures;
+                plates.draw(painter, t, pictures, look.position, name, keys, false);
             }
         }
     }
@@ -238,7 +249,8 @@ impl Editor {
                 (id, name, peer_color(client.map_or(0, |c| c.1)))
             })
             .collect();
-        watched.draw(painter, t, &names);
+        let plates = self.ddnet.as_ref().map(Plates::new);
+        watched.draw(painter, t, &names, plates.as_ref());
         painter.ctx().request_repaint();
     }
 }
