@@ -201,12 +201,11 @@ impl Canvas<'_> {
             let place = self.t.screen(at.into());
             let is_near = self.painter.clip_rect().expand(radius).contains(place);
             if is_near && !self.is_off(pickup.switch) {
-                let line = Stroke::new(
-                    (2.0 / self.t.scale()).max(1.0),
-                    RANGE_COLOR.gamma_multiply(0.8),
-                );
-                self.painter
-                    .circle(place, radius, RANGE_COLOR.gamma_multiply(0.1), line);
+                let width = (2.0 / self.t.scale()).max(1.0).min(radius);
+                let line = Stroke::new(width, RANGE_COLOR.gamma_multiply(0.8));
+                // egui draws the line around the circle, but it ends where the range does.
+                let fill = RANGE_COLOR.gamma_multiply(0.1);
+                self.painter.circle(place, radius - width, fill, line);
             }
         }
     }
