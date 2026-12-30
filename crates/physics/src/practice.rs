@@ -4,13 +4,14 @@ use crate::game::Race;
 use crate::{
     Core, Game, HookState, PickupKind, SIZE, TICKS_PER_SECOND, Tee, Vec2, Weapon, tile, vec2,
 };
+use serde::{Deserialize, Serialize};
 
 /// How long the eyes and the picture above a tee stay
 const EMOTE_TICKS: i32 = 2 * TICKS_PER_SECOND;
 /// How far a tee can be from the map, in tiles
 const MARGIN: i32 = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Eyes {
     Normal,
     Pain,
@@ -37,7 +38,7 @@ impl Eyes {
 }
 
 /// What a player shows to the others
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Emotes {
     /// The number of the picture above the tee, and the tick in which it appeared
     pub picture: Option<(u8, i32)>,
@@ -66,7 +67,7 @@ const PICTURE_EYES: [Eyes; 16] = [
 ];
 
 /// A tee at an earlier time
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Saved {
     core: Core,
     tee: Tee,
@@ -74,7 +75,7 @@ struct Saved {
 }
 
 /// Where a player can go back to
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Rescue {
     /// The last safe place
     safe: Option<Box<Saved>>,
@@ -110,7 +111,7 @@ impl Game {
         player.map_or(Emotes::default(), |p| p.emotes)
     }
 
-    fn save(&self, id: usize) -> Option<Box<Saved>> {
+    fn save_tee(&self, id: usize) -> Option<Box<Saved>> {
         Some(Box::new(Saved {
             core: self.core(id)?.clone(),
             tee: self.tee(id)?.clone(),
@@ -161,7 +162,7 @@ impl Game {
     /// Remembers the last safe place of a tee. Belongs to every tick.
     pub(crate) fn save_safe_place(&mut self, id: usize) {
         if self.is_safe(id) {
-            let saved = self.save(id);
+            let saved = self.save_tee(id);
             if let Some(player) = &mut self.players[id] {
                 player.rescue.safe = saved;
             }
@@ -170,7 +171,7 @@ impl Game {
 
     fn rescue(&mut self, id: usize) -> Option<&'static str> {
         let is_safe = self.is_safe(id);
-        let saved = self.save(id);
+        let saved = self.save_tee(id);
         let rescue = &mut self.players[id].as_mut()?.rescue;
         if rescue.is_manual && is_safe {
             rescue.chosen = saved;
@@ -201,7 +202,7 @@ impl Game {
         tee.unfreeze();
         core.velocity = Vec2::ZERO;
         (core.jumped, core.jumped_total) = (0, 0);
-        let saved = self.save(id);
+        let saved = self.save_tee(id);
         if let Some(player) = &mut self.players[id] {
             player.rescue.teleported = saved;
         }

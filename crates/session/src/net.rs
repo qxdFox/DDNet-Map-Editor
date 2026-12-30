@@ -5,12 +5,15 @@
 //! They can also go through a relay, see `relay.rs`.
 
 use crate::Op;
+pub use crate::arena::Players;
+use crate::arena::{Arena, TICK};
 use crate::history::History;
 use crate::relay::{self, split_invite};
 use crate::relay_host::{RelayHost, RelayLogin, RelayStatus};
 use crate::secure::{Exchange, Opener, Sealer, read_exactly};
 use crate::session::{CLIENT_SHIFT, highest_id};
 use ddmap::{Id, Map, Tiles};
+use physics::{Act, Input, Step};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
@@ -19,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +32,7 @@ pub const NAME_BYTES: usize = 15;
 /// The most bytes of a chat message, also as in DDNet
 pub const CHAT_BYTES: usize = 255;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 15;
+const PROTOCOL: u32 = 16;
 /// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
 /// history contain both.
 pub(crate) const HISTORY_FORMAT: u32 = 13;
@@ -225,6 +228,22 @@ pub enum ToServer {
         resume: Resume,
     },
     Chat(String),
+    /// Takes part in the test of the map. The place is for maps without a spawn point.
+    PlayJoin {
+        at: [f32; 2],
+    },
+    PlayLeave,
+    /// What the player and the dummy do from this tick on
+    PlayInput {
+        tick: i32,
+        inputs: [Input; 2],
+    },
+    PlayAct {
+        is_dummy: bool,
+        act: Act,
+    },
+    /// The game has become different here.
+    PlayLost,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +312,15 @@ pub enum ToClient {
         client: u32,
         text: String,
     },
+    /// The game of those who test the map, see [`physics::Game::save`]
+    Game {
+        place: u8,
+        state: Vec<u8>,
+    },
+    /// What happens in the next tick of that game
+    Step(Step),
+    /// Who tests the map, for everybody
+    Testers(Players),
 }
 
 impl ToClient {
@@ -304,6 +332,7 @@ impl ToClient {
     fn is_valid(&self) -> bool {
         match self {
             Self::Cursor { cursor, .. } => cursor.is_valid(),
+            Self::Testers(testers) => testers.iter().all(|(p, _)| *p < 64),
             Self::Held { held, .. } => held.as_ref().is_none_or(Held::is_valid),
             Self::Welcome { peers, .. } => peers.iter().all(|p| {
                 p.cursor.as_ref().is_none_or(Cursor::is_valid)
@@ -424,6 +453,8 @@ enum Event {
     Left {
         client: u32,
     },
+    /// The next tick of the test is due.
+    Tick,
     /// From the host, like all of the following
     SetAccess {
         client: u32,
@@ -492,6 +523,7 @@ impl Server {
         let first_client = (highest_id(&map) >> CLIENT_SHIFT) as u32 + 1;
         let history = Arc::new(Mutex::new(History::new(map.clone())));
         let recorded = history.clone();
+        let ticks = events.clone();
         let room = std::thread::spawn(move || {
             Room {
                 map,
@@ -504,6 +536,8 @@ impl Server {
                 locked: false,
                 waiting: BTreeMap::new(),
                 host_token,
+                arena: None,
+                ticks,
             }
             .run(receiver)
         });
@@ -777,6 +811,21 @@ struct Room {
     locked: bool,
     waiting: BTreeMap<u32, Guest>,
     host_token: u64,
+    /// The game, while somebody tests the map
+    arena: Option<Arena>,
+    ticks: Sender<Event>,
+}
+
+/// Sends a tick again and again until nobody plays any more.
+fn keep_time(running: Weak<()>, events: Sender<Event>) {
+    let mut next = Instant::now();
+    while running.strong_count() > 0 {
+        next = (next + TICK).max(Instant::now());
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        if events.send(Event::Tick).is_err() {
+            return;
+        }
+    }
 }
 
 impl Room {
@@ -810,6 +859,9 @@ impl Room {
                             history.record(&mut self.map, client, time, &op);
                             drop(history);
                             self.broadcast(None, &ToClient::Op { client, seq, op });
+                            if let Some(arena) = &mut self.arena {
+                                arena.map_changed();
+                            }
                         }
                         ToServer::Cursor { time, cursor } if cursor.is_valid() => {
                             if let Some(member) = self.clients.get_mut(&client) {
@@ -839,6 +891,19 @@ impl Room {
                                 self.broadcast(None, &ToClient::Chat { client, text });
                             }
                         }
+                        ToServer::PlayJoin { at } => self.join_test(client, at),
+                        ToServer::PlayLeave => self.leave_test(client),
+                        ToServer::PlayInput { tick, inputs } => {
+                            if let Some(arena) = &mut self.arena {
+                                arena.input(client, tick, inputs);
+                            }
+                        }
+                        ToServer::PlayAct { is_dummy, act } => {
+                            if let Some(arena) = &mut self.arena {
+                                arena.act(client, is_dummy, act);
+                            }
+                        }
+                        ToServer::PlayLost => self.send_game(client),
                         ToServer::Hello { .. }
                         | ToServer::Resume { .. }
                         | ToServer::Cursor { .. }
@@ -847,6 +912,7 @@ impl Room {
                 }
                 Event::Message { .. } => {}
                 Event::Left { client } => self.leave(client),
+                Event::Tick => self.play(),
                 Event::SetAccess { client, can_edit } => self.set_access(client, can_edit),
                 Event::SetGuestAccess(can_edit) => self.guests_can_edit = can_edit,
                 Event::Remove { client } => self.remove(client),
@@ -1043,6 +1109,9 @@ impl Room {
                 origin,
             },
         );
+        if let Some(testers) = self.arena.as_ref().map(Arena::players) {
+            self.send(client, &ToClient::Testers(testers));
+        }
     }
 
     /// Tells the host who waits to be let in.
@@ -1068,8 +1137,71 @@ impl Room {
                 can_edit: member.can_edit,
             };
             self.departed.insert(client, departed);
+            self.leave_test(client);
             self.broadcast(None, &ToClient::Left { client });
         }
+    }
+
+    fn join_test(&mut self, client: u32, at: [f32; 2]) {
+        if self.arena.is_none() {
+            self.arena = Arena::new(&self.map, random_token(), at);
+            if let Some(arena) = &self.arena {
+                let (running, events) = (Arc::downgrade(&arena.running), self.ticks.clone());
+                std::thread::spawn(move || keep_time(running, events));
+            }
+        }
+        if let Some(arena) = &mut self.arena {
+            arena.join(client);
+        }
+        self.send_game(client);
+        self.send_testers();
+    }
+
+    fn leave_test(&mut self, client: u32) {
+        let left = self.arena.as_mut().is_some_and(|a| a.leave(client));
+        if self.arena.as_ref().is_some_and(Arena::is_empty) {
+            self.arena = None;
+        }
+        if left {
+            self.send_testers();
+        }
+    }
+
+    fn send_game(&mut self, client: u32) {
+        let state = self.arena.as_mut().and_then(|a| a.state(client));
+        if let Some(state) = state {
+            self.send(client, &state);
+        }
+    }
+
+    fn send_testers(&mut self) {
+        let testers = self.arena.as_ref().map(Arena::players);
+        self.broadcast(None, &ToClient::Testers(testers.unwrap_or_default()));
+    }
+
+    /// Runs the ticks that are due and sends them to those who play.
+    fn play(&mut self) {
+        let Some(arena) = &mut self.arena else { return };
+        let clients: Vec<_> = arena.clients().collect();
+        let Ok(steps) = arena.advance(&self.map) else {
+            self.arena = None;
+            return self.send_testers();
+        };
+        let mut lost = vec![];
+        for step in steps {
+            let Ok(frame) = encode(&ToClient::Step(step)).map(Arc::new) else {
+                continue;
+            };
+            for client in &clients {
+                let member = self.clients.get(client);
+                let sent = member.map(|m| m.queue.try_send(Frame::Encoded(frame.clone())));
+                if sent.is_none_or(|s| s.is_err()) {
+                    lost.push(*client);
+                }
+            }
+        }
+        // They can come back with the whole game.
+        lost.into_iter().for_each(|client| self.leave(client));
     }
 
     fn set_access(&mut self, client: u32, can_edit: bool) {
@@ -1093,6 +1225,7 @@ impl Room {
         if let Some(member) = self.clients.remove(&client) {
             self.removed.insert(member.origin);
             close_later(member.queue, member.stream);
+            self.leave_test(client);
             self.broadcast(None, &ToClient::Left { client });
         }
     }

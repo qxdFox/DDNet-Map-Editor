@@ -2,6 +2,7 @@ use crate::math::{pow, round, saturated_add};
 use crate::{
     Collision, MAX_PLAYERS, Prng, Restrictions, TICKS_PER_SECOND, Tuning, Vec2, tile, vec2,
 };
+use serde::{Deserialize, Serialize};
 
 /// Width and height of a tee
 pub const SIZE: f32 = 28.0;
@@ -11,7 +12,7 @@ pub const TEAM_SUPER: usize = MAX_PLAYERS;
 pub const TEAMS: usize = TEAM_SUPER + 1;
 
 /// What a player holds down
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     /// -1, 0 or 1
     pub direction: i32,
@@ -43,7 +44,7 @@ impl Default for Input {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookState {
     /// Gone, until the button is released
     Retracted,
@@ -56,7 +57,7 @@ pub enum HookState {
 }
 
 /// What happened in the last tick, for sounds and effects
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Triggered {
     pub ground_jump: bool,
     pub air_jump: bool,
@@ -68,7 +69,7 @@ pub struct Triggered {
 }
 
 /// The part of a tee that moves
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Core {
     pub position: Vec2,
     pub velocity: Vec2,
@@ -507,13 +508,14 @@ impl Core {
 }
 
 /// Whether the doors and entities with one number are active, for each team
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Switcher {
+    #[serde(with = "crate::shared::teams")]
     pub active: [bool; TEAMS],
 }
 
 /// Everything the movement of tees depends on, except for the map
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct World {
     /// By the id of the player
     pub cores: Vec<Option<Core>>,

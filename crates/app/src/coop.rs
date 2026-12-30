@@ -147,6 +147,10 @@ impl Coop {
             .is_some_and(|own| leads_back(own, id, |id| self.followed_by(id)))
     }
 
+    pub fn own_id(&self) -> Option<u32> {
+        self.id
+    }
+
     pub fn is_connected(&self) -> bool {
         self.id.is_some()
     }
@@ -337,6 +341,7 @@ impl Editor {
     }
 
     pub fn leave_coop(&mut self) {
+        self.end_together();
         self.apply_edits(f64::INFINITY);
         let document = self.coop.take().and_then(|c| c.document);
         if let Some(document) = document.and_then(|id| self.document_mut(id)) {
@@ -389,6 +394,7 @@ impl Editor {
                 Err(Ended::Lost(reason)) if coop.resume.is_some() => {
                     let first = coop.is_connected();
                     coop.connection_lost();
+                    self.end_together();
                     if first {
                         self.notify(format!("Coop: {reason} Reconnecting..."));
                     }
@@ -496,6 +502,9 @@ impl Editor {
                         self.notify(format!("Coop: {name} wants to join"));
                     }
                 }
+                Ok(ToClient::Game { place, state }) => self.receive_game(place, &state),
+                Ok(ToClient::Step(step)) => self.receive_step(&step),
+                Ok(ToClient::Testers(testers)) => self.receive_testers(testers),
                 Ok(ToClient::Chat { client, text }) => {
                     let author = coop.author(client);
                     self.chat.message(author, &text);

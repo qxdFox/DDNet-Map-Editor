@@ -109,6 +109,17 @@ Measured on one Windows computer at 1280x720 without vsync, average time per fra
 DDNet's editor has not been measured the same way, so these are not a comparison. Opening Abyss
 still blocks the window for about 1.6 seconds, while its tiles are copied to the GPU.
 
+## Testing a map together
+
+The server plays the game itself, 50 ticks per second ([arena.rs](../crates/session/src/arena.rs)). It sends what
+decides about each tick, which are the changed inputs and the commands, and everybody computes the same game from
+that. Those who join get the whole game once. Every second, a checksum tells whether a copy is still the same, and
+otherwise it is sent again. This also covers edits, which get into the game at slightly different times.
+
+Inputs are sent for a tick in the future, early enough to arrive in time. Until then, each editor tries out what will
+happen with them, so the own tee reacts at once ([together.rs](../crates/app/src/play/together.rs)). Fast input
+does the same for a few ticks more.
+
 ## Testing the window
 
 With the feature `script`, the editor plays back mouse and keyboard input from a file and saves

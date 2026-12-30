@@ -1,5 +1,6 @@
 /// The random numbers of DDNet's server (PCG-XSH-RR), which pick one of several teleporter exits
-#[derive(Debug, Clone)]
+use serde::{Deserialize, Serialize};
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prng {
     state: u64,
     increment: u64,

@@ -3,8 +3,11 @@
 use crate::entities::{Event, Projectile};
 use crate::math::truncate;
 use crate::{Game, Input, SIZE, TICKS_PER_SECOND, Tuning, Vec2, tile, vec2};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Weapon {
     #[default]
     Hammer,
@@ -41,7 +44,7 @@ const NINJA_TICKS: i32 = 15 * TICKS_PER_SECOND;
 const NINJA_MOVE_TICKS: i32 = TICKS_PER_SECOND / 5;
 const NINJA_SPEED: f32 = 50.0;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ninja {
     pub direction: Vec2,
     pub since: i32,
@@ -52,7 +55,7 @@ pub struct Ninja {
 }
 
 /// The weapons of a tee and everything that has to do with them
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Weapons {
     pub active: Weapon,
     /// By the order of [`Weapon::ALL`]

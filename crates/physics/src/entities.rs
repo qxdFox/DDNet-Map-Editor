@@ -3,6 +3,7 @@
 //! DDNet keeps lists for each kind, in which the newest is the first to do something. Here it is the
 //! last one of the list, so they are gone through backwards.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
@@ -23,7 +24,7 @@ pub enum Event {
     Gone(usize, Vec2),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Layer {
     Game,
     Front,
@@ -31,7 +32,7 @@ enum Layer {
 }
 
 /// Where the map has an entity, or nothing for the ones that appear while playing
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Origin {
     layer: Layer,
     tile: [i32; 2],
@@ -43,7 +44,7 @@ trait Placed: Clone + PartialEq {
 }
 
 /// A bullet or grenade, or what bounces around in the map as a crazy shotgun
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Projectile {
     /// Where it started
     pub start: Vec2,
@@ -62,7 +63,7 @@ pub struct Projectile {
     gone: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Bounces {
     No,
     Horizontally,
@@ -112,7 +113,7 @@ impl Projectile {
 }
 
 /// Everything that DDNet treats as a laser
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     pub position: Vec2,
     pub kind: Kind,
@@ -123,7 +124,7 @@ pub struct Entity {
     gone: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     /// A shot of a laser or shotgun
     Shot(Shot),
@@ -135,7 +136,7 @@ pub enum Kind {
     Plasma(Plasma),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shot {
     pub from: Vec2,
     pub tick: i32,
@@ -156,7 +157,7 @@ pub struct Shot {
 }
 
 /// Whom a shot can hit. This stays the same after the player left.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Reach {
     team: usize,
     solo: bool,
@@ -164,7 +165,7 @@ struct Reach {
     misses_self: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Light {
     pub to: Vec2,
     rotation: f32,
@@ -175,7 +176,7 @@ pub struct Light {
     growth: i32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dragger {
     pub strength: f32,
     pub ignores_walls: bool,
@@ -184,7 +185,7 @@ pub struct Dragger {
     beams: Vec<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Beam {
     dragger: Option<Origin>,
     pub strength: f32,
@@ -192,7 +193,7 @@ pub struct Beam {
     pub target: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Turret {
     pub freezes: bool,
     pub explodes: bool,
@@ -201,7 +202,7 @@ pub struct Turret {
     last_solo_shots: Vec<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plasma {
     pub freezes: bool,
     pub explodes: bool,
@@ -215,7 +216,7 @@ impl Placed for Entity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pickup {
     pub position: Vec2,
     pub kind: PickupKind,
@@ -226,7 +227,7 @@ pub struct Pickup {
     origin: Option<Origin>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PickupKind {
     Freeze,
     Give(Weapon),
@@ -242,14 +243,14 @@ impl Placed for Pickup {
 }
 
 /// A closed door
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Door {
     pub from: Vec2,
     pub to: Vec2,
     pub number: u8,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Entities {
     pub projectiles: Vec<Projectile>,
     pub lasers: Vec<Entity>,

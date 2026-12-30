@@ -3,10 +3,11 @@ use crate::math::{cos, round, sin, truncate};
 use crate::tile::{self, ROTATION_0, ROTATION_90, ROTATION_180, ROTATION_270};
 use crate::{Vec2, vec2};
 use ddmap::{Cell, LayerContent, Map, TILEFLAG_ROTATE, TILEFLAG_YFLIP, TilesKind};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Directions in which a tee cannot move
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Restrictions(u8);
 
 impl Restrictions {

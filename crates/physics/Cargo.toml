@@ -7,6 +7,8 @@ description = "The physics of DDNet, to test maps without the game"
 
 [dependencies]
 ddmap.workspace = true
+serde.workspace = true
+postcard = { version = "1", features = ["use-std"] }
 
 [lints]
 workspace = true

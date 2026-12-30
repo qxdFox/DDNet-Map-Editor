@@ -4,6 +4,7 @@
 
 mod emotes;
 mod hook_lines;
+mod together;
 
 use crate::app::Editor;
 use crate::camera::Camera;
@@ -18,8 +19,9 @@ use crate::widgets::{Button, Corners, Cut, Look};
 use client::{Action, Client, TEES, unpack};
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
-use physics::{Core, Eyes, Game, Input, Race, TICKS_PER_SECOND, Weapon};
-use session::net::{Cursor, Tool};
+use physics::{Act, Core, Eyes, Game, Input, Race, TICKS_PER_SECOND, Weapon};
+use session::Session;
+use session::net::{Cursor, ToServer, Tool};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND as u64);
@@ -45,8 +47,15 @@ pub struct Play {
     before: Cores,
     /// How it will probably be in the next ticks, for fast input
     ahead: Vec<Cores>,
+    /// Shows the others as far ahead as the own tee, as DDNet's antiping does
+    predicts_others: bool,
     /// How far the own tees and the others are ahead of the game
     fast_input: [f32; 2],
+    corrections: together::Corrections,
+    /// What was tried out is not up to date.
+    is_outdated: bool,
+    /// The connection to the others, when testing together
+    together: Option<together::Together>,
     effects: Effects,
     /// When the effects were moved for the last time
     drawn: Instant,
@@ -140,13 +149,21 @@ impl Play {
     }
 
     fn tick(&mut self, client: &mut Client, inputs: [Input; TEES]) {
+        let ids = self.ids;
+        self.is_outdated = true;
+        self.run_tick(client, |game| {
+            for (id, input) in ids.into_iter().zip(inputs) {
+                game.set_input(id, input);
+            }
+            game.tick();
+        });
+    }
+
+    fn run_tick(&mut self, client: &mut Client, play: impl FnOnce(&mut Game)) {
         self.before.clone_from(&self.game.world.cores);
         let weapons = |game: &Game, id| game.tee(id).map(|t| t.weapons.got);
         let had = self.ids.map(|id| weapons(&self.game, id));
-        for (id, input) in self.ids.into_iter().zip(inputs) {
-            self.game.set_input(id, input);
-        }
-        self.game.tick();
+        play(&mut self.game);
         for (tee, id) in self.ids.into_iter().enumerate() {
             let Some((had, has)) = had[tee].zip(weapons(&self.game, id)) else {
                 continue;
@@ -165,12 +182,16 @@ impl Play {
     /// Tries out what happens next with the keys that are held now.
     fn look_ahead(&mut self, client: &Client) {
         self.fast_input = client.fast_input();
+        let is_on = |name| client.variables.is_on(name);
+        self.predicts_others = is_on("cl_antiping") && is_on("cl_antiping_players");
+        self.is_outdated = false;
         let ticks = self.fast_input[0].max(self.fast_input[1]).ceil() as usize;
         self.ahead.clear();
-        if ticks == 0 {
+        if ticks == 0 && self.together.is_none() {
             return;
         }
         let mut game = self.game.clone();
+        self.catch_up(&mut game);
         for inputs in client.predict(ticks, self.own_positions(), self.has_dummy) {
             for (id, input) in self.ids.into_iter().zip(inputs) {
                 game.set_input(id, input);
@@ -180,8 +201,23 @@ impl Play {
         }
     }
 
+    /// Follows edits, and not too often as that takes longer for huge maps.
+    fn update_map(&mut self, session: &Session, at_once: bool) {
+        let (revision, start) = (session.revision(), Instant::now());
+        if self.revision.0 != revision && (at_once || self.revision.1 < start) {
+            self.game.change_map(session.map());
+            let wait = RELOAD.max(start.elapsed() * 20);
+            self.revision = (revision, start + wait);
+            self.is_outdated = true;
+        }
+    }
+
     /// How much of the time between the last two ticks is over
     fn progress(&self) -> f32 {
+        self.times()[0].min(1.0)
+    }
+
+    fn local_progress(&self) -> f32 {
         let left = self.next.saturating_duration_since(Instant::now());
         1.0 - (left.as_secs_f32() / TICK.as_secs_f32()).min(1.0)
     }
@@ -204,7 +240,10 @@ impl Play {
     /// The two states of a tee between which it is shown, and how much of the time between them
     /// is over
     fn between(&self, id: usize) -> Option<(&Core, &Core, f32)> {
-        let time = self.progress() + self.fast_input[self.own(id).is_none() as usize];
+        let other = self.own(id).is_none() as usize;
+        let [others, own] = self.times();
+        let time = [own, if self.predicts_others { own } else { others }][other];
+        let time = time + self.fast_input[other];
         let core = |i| self.cores(i)?.get(id)?.as_ref();
         let first = time as usize;
         // It may die in the next ticks, which is not certain yet.
@@ -222,6 +261,10 @@ impl Play {
 
     /// Where a tee is drawn
     fn position(&self, id: usize) -> Option<Vec2> {
+        Some(self.exact_position(id)? + self.corrections.get(id))
+    }
+
+    fn exact_position(&self, id: usize) -> Option<Vec2> {
         let (old, new, progress) = self.between(id)?;
         let speed = new.velocity.length().max(old.velocity.length());
         let limit = speed * 1.5 + 32.0;
@@ -248,7 +291,7 @@ impl Play {
     }
 
     /// Everything of the game that is between the background and the foreground of the map
-    fn draw(&self, painter: &Painter, t: &Transform, client: &Client) {
+    fn draw(&self, painter: &Painter, t: &Transform, client: &Client, names: &[(usize, String)]) {
         self.effects.draw(painter, t, &self.pictures, Order::Trails);
         let canvas = items::Canvas {
             painter,
@@ -279,22 +322,19 @@ impl Play {
             if let Some((core, look)) = look(id) {
                 self.pictures.draw_tee(painter, t, core, &look);
                 self.draw_emoticon(painter, t, id, look.position);
+                let name = names.iter().find(|n| n.0 == id && self.own(id).is_none());
+                if let Some((_, name)) = name {
+                    draw_name(painter, t.screen(look.position.into()), t, name);
+                }
             }
         }
     }
 
-    fn connect_dummy(&mut self, client: &mut Client, connected: bool) {
-        if connected == self.has_dummy {
-            return;
-        }
-        self.has_dummy = connected;
+    fn dummy_changed(&mut self, client: &mut Client, connected: bool) {
+        (self.has_dummy, self.is_outdated) = (connected, true);
         client.new_dummy();
-        match connected {
-            true => self.game.join(self.ids[1]),
-            false => {
-                self.game.leave(self.ids[1]);
-                client.variables.set_number("cl_dummy", 0);
-            }
+        if !connected {
+            client.variables.set_number("cl_dummy", 0);
         }
     }
 
@@ -313,6 +353,22 @@ impl Play {
     }
 }
 
+/// The name of somebody else above the tee
+fn draw_name(painter: &Painter, tee: Pos2, t: &Transform, name: &str) {
+    let font = FontId::proportional((18.0 / t.scale()).clamp(8.0, 40.0));
+    let at = tee - vec2(0.0, 38.0 / t.scale());
+    for shift in [
+        vec2(-1.0, 0.0),
+        vec2(1.0, 0.0),
+        vec2(0.0, -1.0),
+        vec2(0.0, 1.0),
+    ] {
+        let shade = Color32::from_black_alpha(100);
+        painter.text(at + shift, Align2::CENTER_BOTTOM, name, font.clone(), shade);
+    }
+    painter.text(at, Align2::CENTER_BOTTOM, name, font, Color32::WHITE);
+}
+
 /// What is between two places, unless something was teleported
 fn mix(old: physics::Vec2, new: physics::Vec2, amount: f32, limit: f32) -> Vec2 {
     let (old, new) = (to_egui(old), to_egui(new));
@@ -327,6 +383,18 @@ impl Editor {
         if self.play.is_some() {
             return self.stop_playing();
         }
+        let shown = self.shown_coop();
+        if shown.is_some_and(crate::coop::Coop::is_connected) {
+            // Pressing it again before the game has arrived calls it off.
+            if std::mem::take(&mut self.wants_test) {
+                return self.send_play(ToServer::PlayLeave);
+            }
+            return self.join_test();
+        }
+        self.start_play();
+    }
+
+    fn start_play(&mut self) {
         let Some(mut game) = Game::new(self.doc.session.map(), seed()) else {
             return self.notify("The map has no game layer.".into());
         };
@@ -350,7 +418,11 @@ impl Editor {
             has_dummy: false,
             before: vec![],
             ahead: vec![],
+            predicts_others: false,
             fast_input: [0.0; 2],
+            corrections: Default::default(),
+            is_outdated: true,
+            together: None,
             effects: Effects::new(),
             drawn: Instant::now(),
             next: Instant::now(),
@@ -369,6 +441,10 @@ impl Editor {
 
     pub fn stop_playing(&mut self) {
         if let Some(play) = self.play.take() {
+            if play.together.is_some() {
+                self.wants_test = false;
+                self.send_play(ToServer::PlayLeave);
+            }
             if self.doc.id == play.document {
                 self.doc.camera = play.editor_camera;
             }
@@ -383,14 +459,25 @@ impl Editor {
     /// Does something for the player that is played, or for the dummy. Without a slash.
     fn player_command(&mut self, tee: usize, text: &str) {
         let Some(play) = &mut self.play else { return };
-        if let Some(answer) = play.game.command(play.ids[tee], text) {
-            self.chat.note(answer.clone());
-            self.ddnet().print(answer);
+        if play.together.is_some() {
+            let act = Act::Command(text.to_owned());
+            let is_dummy = tee == 1;
+            return self.send_play(ToServer::PlayAct { is_dummy, act });
         }
+        play.is_outdated = true;
+        if let Some(answer) = play.game.command(play.ids[tee], text) {
+            self.answer(answer);
+        }
+    }
+
+    fn answer(&mut self, answer: String) {
+        self.chat.note(answer.clone());
+        self.ddnet().print(answer);
     }
 
     /// A command of the server, for the tee that is played
     pub fn play_command(&mut self, text: &str) {
+        let names = self.tee_names();
         let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) else {
             return;
         };
@@ -407,7 +494,11 @@ impl Editor {
                 match rest.trim() {
                     "" => text = format!("tc {} {}", to.x, to.y),
                     "dummy" => text = format!("tc #{}", play.ids[1 - active]),
-                    _ => {}
+                    name => {
+                        if let Some(id) = together::find_player(&names, name) {
+                            text = format!("tc #{id}");
+                        }
+                    }
                 }
                 play.set_free(false);
             }
@@ -424,8 +515,19 @@ impl Editor {
         let active = client.active();
         match action {
             Action::Kill => self.play_command("kill"),
-            Action::ConnectDummy => play.connect_dummy(client, true),
-            Action::DisconnectDummy => play.connect_dummy(client, false),
+            Action::ConnectDummy | Action::DisconnectDummy => {
+                let connects = action == Action::ConnectDummy;
+                if connects == play.has_dummy {
+                    return;
+                }
+                let act = if connects { Act::Join } else { Act::Leave };
+                if play.together.is_none() {
+                    play.game.act(play.ids[1], &act);
+                    return play.dummy_changed(client, connects);
+                }
+                let is_dummy = true;
+                self.send_play(ToServer::PlayAct { is_dummy, act });
+            }
             Action::Zoom(steps) => {
                 let factor = ZOOM_STEP.powf(steps.clamp(-100.0, 100.0));
                 self.doc.camera.zoom_by(factor, [0.5; 2]);
@@ -626,14 +728,7 @@ impl Editor {
         };
         self.settings.entities = client.variables.number("cl_overlay_entities") as _;
 
-        let revision = self.doc.session.revision();
-        let start = Instant::now();
-        if play.revision.0 != revision && play.revision.1 < start {
-            play.game.change_map(self.doc.session.map());
-            // Huge maps take longer, and would stutter all the time.
-            let wait = RELOAD.max(start.elapsed() * 20);
-            play.revision = (revision, start + wait);
-        }
+        play.update_map(&self.doc.session, false);
 
         // In the menu, the keys and the mouse do not control the tee.
         let focused = ctx.input(|i| i.focused) && !play.menu && !writes;
@@ -650,11 +745,19 @@ impl Editor {
             play.grabbed = focused;
         }
         let rests = play.menu || play.is_free || self.chat.is_open();
-        let tick = play.game.tick;
-        play.advance(client, rests);
-        if play.game.tick != tick || before != client.buttons() {
+        let mut messages = vec![];
+        match play.together {
+            Some(_) => {
+                let latency = self.coop.as_ref().and_then(|c| c.client.latency());
+                messages = play.control(client, rests, latency);
+                play.is_outdated |= !messages.is_empty();
+            }
+            None => play.advance(client, rests),
+        }
+        if play.is_outdated || play.is_short() || before != client.buttons() {
             play.look_ahead(client);
         }
+        play.correct(before != client.buttons());
         let mut camera = play.position;
         if !play.is_free {
             if let Some(tee) = play.position(play.ids[client.active()]) {
@@ -664,6 +767,9 @@ impl Editor {
         }
         play.zoom = self.doc.camera.zoom;
         self.doc.camera.position = camera.into();
+        for message in messages {
+            self.send_play(message);
+        }
         ctx.request_repaint();
     }
 
@@ -741,6 +847,7 @@ impl Editor {
         renderer.end_frame();
         drop(renderer);
 
+        let names = self.tee_names();
         let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) else {
             return;
         };
@@ -755,7 +862,7 @@ impl Editor {
             view: self.doc.camera.view(&group, aspect),
             window,
         };
-        play.draw(&painter, &t, client);
+        play.draw(&painter, &t, client, &names);
         show(in_front);
         for order in [Order::Explosions, Order::General] {
             play.effects.draw(&painter, &t, &play.pictures, order);

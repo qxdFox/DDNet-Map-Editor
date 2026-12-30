@@ -166,8 +166,11 @@ commands and settings that change how you play are there. Fast input works as in
 Under Settings, **More settings**, there are keys for testing without any command, like teleporting yourself or the dummy
 to the cursor, invincibility, and endless hook. You choose the keys, as none are set at first. They come before your DDNet binds.
 
-Movement, weapons, and entities like lasers and draggers work exactly like in DDNet. In coop, what others change gets
-into your test as well.
+Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
+
+In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
+chat. Others can go on mapping meanwhile, and what they change gets into the test. It uses the same connection as
+mapping, so nobody has to forward another port. If the connection is lost, your test goes on alone.
 
 ## Mapping together
 

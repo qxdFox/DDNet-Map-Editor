@@ -1,4 +1,5 @@
 /// Rounds like DDNet, which stores all values as hundredths.
+use serde::{Deserialize, Serialize};
 const fn hundredths(value: f32) -> f32 {
     let fixed = value * 100.0;
     // Too big values become the lowest one.
@@ -14,7 +15,7 @@ const fn hundredths(value: f32) -> f32 {
 macro_rules! tuning {
     ($($(#[$doc:meta])* $name:ident = $value:expr,)*) => {
         /// The numbers that maps can change with `tune` and `tune_zone`
-        #[derive(Debug, Clone, PartialEq)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         pub struct Tuning {
             $($(#[$doc])* pub $name: f32,)*
         }

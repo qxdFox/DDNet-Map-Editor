@@ -4,6 +4,7 @@
 //! others gives coop editing. [`Session`] ties both together.
 
 pub mod append;
+mod arena;
 pub mod automap;
 pub mod brush;
 pub mod check;

@@ -7,7 +7,7 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 Playing the map that is being edited, without starting DDNet: editor, local server and client in one,
 with DDNet's physics but without its network protocol.
 
-Done, for playing alone:
+Done:
 
 - `crates/physics`: everything a map can do to tees, with all weapons and entities. It is a port of
   DDNet's own code with exactly the same results. Teero's fast physics cannot be used as they have
@@ -16,17 +16,14 @@ Done, for playing alone:
   dummy and fast input
 - `crates/app/src/play.rs`: tees, the hook line, emotes, a free camera and keys for testing. The
   console is in `console.rs` and also works while editing.
+- `crates/session/src/arena.rs` and `crates/app/src/play/together.rs`: testing together in coop
 
 Still missing:
 
-- Playing together in coop is required: everybody in a session can join a test and plays on the
-  current map. The host's editor runs the physics for all of them.
 - Showing hitboxes, which can be turned on and off: an outlined, mostly transparent circle around tees,
   pickups, projectiles and other entities, with the sizes that the physics use
-- Alone, inputs go straight into the physics without any network. In coop they need a small UDP
-  channel next to the TCP connection for editing, where one lost packet would hold up all others.
-  Only the host has to forward it, with the same port number as for TCP.
-  It should also work through the relay.
+- Perhaps a UDP channel for testing in coop. One lost packet of the TCP connection holds up all others,
+  which only matters for bad connections. The host would have to forward the port for UDP as well.
 
 Not needed: skins, scoreboard, kill messages and other things that only make the game look nicer.
 

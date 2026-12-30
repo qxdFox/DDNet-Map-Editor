@@ -2626,6 +2626,8 @@ name = "physics"
 version = "0.1.0"
 dependencies = [
  "ddmap",
+ "postcard",
+ "serde",
 ]
 
 [[package]]
@@ -3086,6 +3088,7 @@ dependencies = [
  "ddmap",
  "flate2",
  "hkdf",
+ "physics",
  "postcard",
  "serde",
  "sha2",

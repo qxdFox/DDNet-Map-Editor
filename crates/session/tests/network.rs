@@ -827,3 +827,139 @@ fn everybody_gets_chat_messages_in_the_same_order() {
     assert_eq!(chat(&a), long);
     assert_eq!(chat(&b), long);
 }
+
+/// Plays everything that arrives until a tick, and returns what is checked in between.
+fn follow(client: &Client, game: &mut physics::Game, until: i32) -> usize {
+    let mut checks = 0;
+    while game.tick < until {
+        match next(client).unwrap() {
+            ToClient::Step(step) => {
+                game.step(&step);
+                if let Some(check) = step.check {
+                    assert_eq!(check, game.check(), "tick {}", step.tick);
+                    checks += 1;
+                }
+            }
+            ToClient::Game { state, .. } => assert!(game.load(&state)),
+            _ => {}
+        }
+    }
+    checks
+}
+
+fn join_test(client: &Client) -> u8 {
+    let at = [300.0; 2];
+    client.send(ToServer::PlayJoin { at });
+    loop {
+        if let ToClient::Game { place, .. } = next(client).unwrap() {
+            return place;
+        }
+    }
+}
+
+#[test]
+fn everybody_computes_the_same_test_of_the_map() {
+    use physics::{Act, Game, Input};
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, a_session) = join(&server, "a");
+    let (b, _, b_session) = join(&server, "b");
+    let create = |session: &Session| Game::new(session.map(), [0; 2]).unwrap();
+    let mut a_game = create(&a_session);
+    let mut b_game = create(&b_session);
+    a.send(ToServer::PlayJoin { at: [300.0; 2] });
+    let act = Act::Join;
+    let is_dummy = true;
+    a.send(ToServer::PlayAct { is_dummy, act });
+    let walk = Input {
+        direction: 1,
+        hook: true,
+        target: [100, -100],
+        ..Input::default()
+    };
+    let stand = Input::default();
+    let (tick, inputs) = (5, [walk, stand]);
+    a.send(ToServer::PlayInput { tick, inputs });
+    follow(&a, &mut a_game, 30);
+    // Somebody joins later and gets the game as it is.
+    b.send(ToServer::PlayJoin { at: [0.0; 2] });
+    let act = Act::Command("emoticon 3".into());
+    let is_dummy = false;
+    a.send(ToServer::PlayAct { is_dummy, act });
+    let (tick, inputs) = (0, [Input { jump: true, ..walk }, walk]);
+    b.send(ToServer::PlayInput { tick, inputs });
+    assert!(follow(&a, &mut a_game, 160) >= 2);
+    assert!(follow(&b, &mut b_game, 160) >= 1);
+    assert_eq!(a_game.tick, b_game.tick);
+    assert_eq!(a_game.check(), b_game.check());
+    assert_eq!(a_game.world.cores.len(), 3);
+    assert!(a_game.core(0).unwrap().position.x > 310.0);
+    assert_eq!(a_game.emotes(0).picture.unwrap().0, 3);
+
+    // Those who leave the session are not in the game any more.
+    drop(b);
+    let tick = a_game.tick;
+    follow(&a, &mut a_game, tick + 30);
+    assert!(a_game.core(2).is_none() && a_game.core(0).is_some());
+}
+
+#[test]
+fn a_test_ends_with_the_last_player_and_can_start_again() {
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, a_id, _) = join(&server, "a");
+    let (b, b_id, _) = join(&server, "b");
+    assert_eq!((join_test(&a), join_test(&b)), (0, 1));
+    a.send(ToServer::PlayLeave);
+    let testers = |client: &Client, wanted: Players| loop {
+        if let ToClient::Testers(testers) = next(client).unwrap() {
+            if testers == wanted {
+                return;
+            }
+        }
+    };
+    // Everybody can see who plays, also those who do not.
+    testers(&a, vec![(0, a_id), (1, b_id)]);
+    testers(&a, vec![(1, b_id)]);
+    b.send(ToServer::PlayLeave);
+    testers(&a, vec![]);
+    assert_eq!(join_test(&a), 0);
+}
+
+#[test]
+fn edits_get_into_a_running_test_for_everybody() {
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, a_id, mut session) = join(&server, "a");
+    let mut game = physics::Game::new(session.map(), [0; 2]).unwrap();
+    a.send(ToServer::PlayJoin { at: [300.0; 2] });
+    follow(&a, &mut game, 10);
+    // A new pickup is something that has to be the same as well.
+    let armor = physics::tile::ENTITY_OFFSET + 6;
+    paint(&mut session, &a, 3, armor);
+    let mut lost = 0;
+    let mut same_since = 0;
+    let end = game.tick + 250;
+    while game.tick < end && same_since < 2 {
+        match next(&a).unwrap() {
+            ToClient::Op { client, seq, .. } if client == a_id => {
+                session.acknowledge(seq);
+                game.change_map(session.map());
+            }
+            ToClient::Step(step) => {
+                game.step(&step);
+                match step.check {
+                    Some(check) if check == game.check() => same_since += 1,
+                    Some(_) => {
+                        (lost, same_since) = (lost + 1, 0);
+                        a.send(ToServer::PlayLost);
+                    }
+                    None => {}
+                }
+            }
+            ToClient::Game { state, .. } => assert!(game.load(&state)),
+            _ => {}
+        }
+    }
+    assert_eq!((game.entities.pickups.len(), same_since), (1, 2), "{lost}");
+}

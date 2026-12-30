@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 use crate::entities::{Entities, Event};
@@ -11,7 +12,7 @@ use ddmap::Map;
 use std::sync::Arc;
 
 /// How far a tee got in the race
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Race {
     #[default]
     Waiting,
@@ -24,7 +25,7 @@ pub enum Race {
 }
 
 /// Everything about a tee that is alive, except for its [`Core`]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tee {
     /// Where it was after the last tick. Teleporters only move the core at first.
     pub position: Vec2,
@@ -53,7 +54,7 @@ pub struct Tee {
     cannot_finish: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Player {
     pub(crate) input: Input,
     team: usize,
@@ -68,9 +69,9 @@ pub(crate) struct Player {
 }
 
 /// What a switch with a timer changes to when the time is over
-#[derive(Debug, Clone, Copy)]
-struct Timer {
-    number: u8,
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Timer {
+    pub(crate) number: u8,
     team: usize,
     end: i32,
     active: bool,
@@ -92,8 +93,8 @@ pub struct Game {
     /// Who is alive, in the order in which they move: the last to spawn is the first.
     pub(crate) order: Vec<usize>,
     /// For the default, red and blue team
-    spawns: [Vec<Vec2>; 3],
-    timers: Vec<Timer>,
+    pub(crate) spawns: [Vec<Vec2>; 3],
+    pub(crate) timers: Vec<Timer>,
 }
 
 impl Game {

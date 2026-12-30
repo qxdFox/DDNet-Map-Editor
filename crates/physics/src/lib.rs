@@ -16,6 +16,7 @@ mod math;
 mod practice;
 mod prng;
 mod settings;
+mod shared;
 #[cfg(test)]
 mod test_map;
 pub mod tile;
@@ -36,6 +37,7 @@ pub use math::{Vec2, vec2};
 pub use practice::{Emotes, Eyes};
 pub use prng::Prng;
 pub use settings::Settings;
+pub use shared::{Act, Step};
 pub use tuning::Tuning;
 pub use weapons::{Ninja, Weapon, Weapons};
 
