@@ -208,6 +208,8 @@ impl Watched {
                 direction: core.direction,
                 mirrored: look.direction.x < 0.0,
                 is_frozen: look.frozen,
+                is_live_frozen: tee.is_live_frozen,
+                is_invincible: tee.is_invincible,
                 is_ninja: look.weapon == Weapon::Ninja,
                 in_air: look.in_air,
             });
@@ -225,7 +227,7 @@ impl Watched {
         let shown = &mut *self.effects.borrow_mut();
         self.update_effects(shown, &moment, t);
         let effects = |order| shown.effects.draw(painter, t, &self.pictures, order);
-        effects(Order::Trails);
+        Order::BEHIND.into_iter().for_each(effects);
         for laser in &moment.new.lasers {
             let [from, to] = [laser.from, laser.to].map(|v| vec2(v.x, v.y));
             let age = moment.age(laser.age);
@@ -316,6 +318,8 @@ impl Editor {
             .collect();
         let client = self.ddnet.as_ref();
         let settings = client.map(|c| (Plates::new(c), FreezeBars::new(c)));
+        let shows = client.is_some_and(|c| c.variables.is_on("cl_freeze_stars"));
+        watched.effects.borrow_mut().effects.shows_freezing = shows;
         watched.draw(painter, t, &names, settings);
         painter.ctx().request_repaint();
     }

@@ -87,6 +87,7 @@ fn set_of(event: &Event) -> Option<(Set, physics::Vec2)> {
         Event::HammerHit(_) => Set::HammerHit,
         Event::Spawn(_) => Set::Spawn,
         Event::Finish(_) | Event::Explosion(_) | Event::Gone(..) => return None,
+        Event::BulletHit(..) | Event::Freezing(..) => return None,
         Event::Sound(sound, _) => match sound {
             Sound::Fire(weapon) => Set::Fire(*weapon),
             Sound::Explosion => Set::Explosion,

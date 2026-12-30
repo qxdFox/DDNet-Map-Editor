@@ -103,6 +103,7 @@ impl Play {
         let [x, y, w, h] = t.view;
         let view = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let collision = Some(&self.game.collision);
+        self.effects.shows_freezing = client.variables.is_on("cl_freeze_stars");
         self.effects.update(seconds, collision.map(|c| &**c), view);
         for id in self.ids {
             if let Some(doing) = self.doing(client, id) {
@@ -110,7 +111,7 @@ impl Play {
             }
         }
         let draw = |order| self.effects.draw(painter, t, &self.pictures, order);
-        draw(Order::Trails);
+        Order::BEHIND.into_iter().for_each(draw);
         let bars = FreezeBars::new(client);
         for id in self.tees(client) {
             let core = self.shown_core(id).cloned();

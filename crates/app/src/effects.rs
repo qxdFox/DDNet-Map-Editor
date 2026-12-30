@@ -15,6 +15,11 @@ const AIR_JUMP: Part = [2, 2, 2, 2];
 const HIT: Part = [4, 1, 2, 2];
 /// In the picture with the extras
 const SNOWFLAKE: Part = [0, 0, 2, 2];
+const SPARKLE: Part = [2, 0, 2, 2];
+/// In the picture of the game
+const STAR: Part = [15, 0, 2, 2];
+/// How long a star is there, how long it flies at first, and how long it disappears
+const STAR_TIMES: [f32; 3] = [0.75, 0.15, 0.1];
 const CONFETTI: [Color32; 6] = [
     Color32::from_rgb(255, 102, 102),
     Color32::from_rgb(102, 255, 102),
@@ -44,8 +49,8 @@ struct Particle {
     life: f32,
     /// At the start and at the end
     size: [f32; 2],
-    /// Whether it disappears slowly
-    fades: bool,
+    /// How much of it can still be seen at the end
+    fades_to: f32,
     /// Whether walls stop it
     collides: bool,
     angle: f32,
@@ -55,20 +60,32 @@ struct Particle {
     tint: Color32,
 }
 
+/// Many of them show that something was hit.
+struct Star {
+    from: Vec2,
+    way: Vec2,
+    age: f32,
+    angle: f32,
+}
+
 /// When particles are drawn
 #[derive(Clone, Copy, PartialEq)]
 pub enum Order {
     /// Behind bullets and tees
     Trails,
+    /// Also behind them, from the picture with the extras
+    Sparkles,
     Explosions,
     /// Those that are in the picture with the extras
     Extra,
     General,
+    Stars,
 }
 
 impl Order {
+    pub const BEHIND: [Self; 2] = [Self::Trails, Self::Sparkles];
     /// Everything that is in front of tees
-    pub const FRONT: [Self; 3] = [Self::Explosions, Self::Extra, Self::General];
+    pub const FRONT: [Self; 4] = [Self::Explosions, Self::Extra, Self::General, Self::Stars];
 }
 
 /// What a tee does that makes particles
@@ -81,6 +98,8 @@ pub struct Doing {
     /// Whether it looks to the left
     pub mirrored: bool,
     pub is_frozen: bool,
+    pub is_live_frozen: bool,
+    pub is_invincible: bool,
     pub is_ninja: bool,
     pub in_air: bool,
 }
@@ -95,7 +114,10 @@ const SHINE: usize = 2;
 const FLAKES: usize = 3;
 
 pub struct Effects {
-    particles: [Vec<Particle>; 4],
+    particles: [Vec<Particle>; 6],
+    stars: Vec<Star>,
+    /// Whether tees that stay frozen have stars, as `cl_freeze_stars`
+    pub shows_freezing: bool,
     random: Prng,
     /// How much of a step of the friction is over
     rest: f32,
@@ -110,6 +132,8 @@ impl Effects {
     pub fn new() -> Self {
         Self {
             particles: Default::default(),
+            stars: vec![],
+            shows_freezing: false,
             random: Prng::new([1, 2]),
             rest: 0.0,
             area: Rect::EVERYTHING,
@@ -142,7 +166,7 @@ impl Effects {
             age: 0.0,
             life,
             size: [size, 0.0],
-            fades: false,
+            fades_to: 1.0,
             collides: true,
             angle: self.between(0.0, TAU),
             rotation: 0.0,
@@ -169,6 +193,15 @@ impl Effects {
                         ..self.still(AIR_JUMP, vec2(at.x + side, at.y + 16.0), 0.5, 48.0)
                     };
                     self.add(Order::General, puff);
+                }
+            }
+            Event::BulletHit(at, way) => {
+                self.add_stars(vec2(at.x, at.y), way.y.atan2(way.x), 10, 11);
+            }
+            Event::Freezing(at, seconds) => {
+                if self.shows_freezing {
+                    let count = seconds.clamp(0, 60) as usize;
+                    self.add_stars(vec2(at.x, at.y), TAU / 4.0, count, count + 1);
                 }
             }
             Event::Finish(at) => {
@@ -254,6 +287,22 @@ impl Effects {
         }
     }
 
+    /// They fly apart by up to 60 degrees to both sides of the way.
+    fn add_stars(&mut self, from: Vec2, way: f32, count: usize, steps: usize) {
+        for i in 1..=count {
+            let side = i as f32 / steps as f32 * 2.0 - 1.0;
+            let star = Star {
+                from,
+                way: Vec2::angled(way + side * TAU / 6.0),
+                age: 0.0,
+                angle: self.between(0.0, TAU),
+            };
+            if self.stars.len() < MAX {
+                self.stars.push(star);
+            }
+        }
+    }
+
     fn shine(&mut self, at: Vec2, size: Vec2) {
         let place = vec2(self.between(-0.5, 0.5), self.between(-0.5, 0.5));
         let slice = Particle {
@@ -293,17 +342,29 @@ impl Effects {
             let x = if tee.mirrored { 32.0 - offset.x } else { -32.0 };
             self.shine(tee.at + vec2(x, offset.y), vec2(32.0, 12.0));
         }
-        if self.is_due[FLAKES] && tee.is_frozen {
+        let body = tee.at - vec2(0.0, 4.0);
+        if self.is_due[SHINE] && tee.is_invincible {
+            let place = self.somewhere() * self.between(0.0, 40.0);
+            let sparkle = Particle {
+                size: [0.0, self.between(20.0, 30.0)],
+                fades_to: 0.2,
+                collides: false,
+                angle: 0.0,
+                ..self.still(SPARKLE, body + place, 0.5, 0.0)
+            };
+            self.add(Order::Sparkles, sparkle);
+        }
+        if self.is_due[FLAKES] && (tee.is_frozen || tee.is_live_frozen) {
             let place = vec2(self.between(-16.0, 16.0), self.between(-16.0, 16.0));
             let size = self.between(8.0, 24.0);
             let flake = Particle {
                 size: [size, size / 2.0],
-                fades: true,
+                fades_to: 0.0,
                 collides: false,
                 rotation: TAU / 2.0,
                 gravity: self.between(0.0, 250.0),
                 friction: 0.9,
-                ..self.still(SNOWFLAKE, tee.at + place, 1.5, 0.0)
+                ..self.still(SNOWFLAKE, body + place, 1.5, 0.0)
             };
             self.add(Order::Extra, flake);
         }
@@ -370,6 +431,10 @@ impl Effects {
         if seconds <= 0.0 {
             return;
         }
+        for star in &mut self.stars {
+            star.age += seconds;
+        }
+        self.stars.retain(|s| s.age < STAR_TIMES[0]);
         self.rest += seconds;
         let steps = (self.rest / FRICTION).floor();
         self.rest -= steps * FRICTION;
@@ -396,21 +461,26 @@ impl Effects {
     }
 
     pub fn draw(&self, painter: &Painter, t: &Transform, pictures: &Pictures, order: Order) {
+        if order == Order::Stars {
+            let [all, flight, end] = STAR_TIMES;
+            let stars = self.stars.iter().map(|star| {
+                let left = all - star.age;
+                let at = star.from + star.way * 75.0 * (star.age / flight).min(1.0);
+                let tint = Color32::WHITE.gamma_multiply((left / end).clamp(0.0, 1.0));
+                (STAR, at, 48.0 / 2f32.sqrt(), star.angle + left * 2.0, tint)
+            });
+            return pictures.draw_particles(painter, t, Sheet::Game, stars);
+        }
         let particles = self.particles[order as usize].iter().rev();
         let particles = particles.map(|p| {
             let time = p.age / p.life;
             let size = p.size[0] + (p.size[1] - p.size[0]) * time;
-            let tint = if p.fades {
-                p.tint.gamma_multiply(1.0 - time)
-            } else {
-                p.tint
-            };
+            let tint = p.tint.gamma_multiply(1.0 + (p.fades_to - 1.0) * time);
             (p.part, p.at, size, p.angle, tint)
         });
-        let sheet = if order == Order::Extra {
-            Sheet::Extras
-        } else {
-            Sheet::Particles
+        let sheet = match order {
+            Order::Extra | Order::Sparkles => Sheet::Extras,
+            _ => Sheet::Particles,
         };
         pictures.draw_particles(painter, t, sheet, particles);
     }

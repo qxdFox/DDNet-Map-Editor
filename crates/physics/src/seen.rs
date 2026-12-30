@@ -44,6 +44,8 @@ pub struct SeenTee {
     pub keys: (i8, bool),
     pub in_air: bool,
     pub is_frozen: bool,
+    pub is_live_frozen: bool,
+    pub is_invincible: bool,
     /// Unless it is only in deep freeze, which does not end
     pub freeze: Option<Freeze>,
     pub weapon: Weapon,
@@ -80,7 +82,10 @@ impl Seen {
             [t.position, t.velocity].iter().chain(&t.hook).all(finite)
                 && t.emote.is_none_or(|(picture, _)| picture < 16)
         };
-        let events = self.events.iter().map(Event::position);
+        let events = self.events.iter().flat_map(|e| match e {
+            Event::BulletHit(at, way) => [*at, *way],
+            _ => [e.position(); 2],
+        });
         let bullets = self.bullets.iter().map(|b| [b.from, b.to]);
         let lasers = self.lasers.iter().map(|l| [l.from, l.to]);
         self.tees.iter().all(tee)
@@ -169,6 +174,8 @@ impl Game {
             keys: self.keys(id),
             in_air: self.is_in_air(core),
             is_frozen: tee.freeze_ticks > 0 || tee.deep_frozen,
+            is_live_frozen: tee.live_frozen,
+            is_invincible: tee.invincible,
             freeze: self.frozen_for(id),
             weapon: tee.weapons.active,
             shot_age: self.shot_age(id).min(LONG_AGO),

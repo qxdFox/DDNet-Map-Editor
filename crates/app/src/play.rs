@@ -324,7 +324,9 @@ impl Play {
 
     /// Everything of the game that is between the background and the foreground of the map
     fn draw(&self, painter: &Painter, t: &Transform, client: &Client, names: &[(usize, String)]) {
-        self.effects.draw(painter, t, &self.pictures, Order::Trails);
+        for order in Order::BEHIND {
+            self.effects.draw(painter, t, &self.pictures, order);
+        }
         let colors = Colors::new(client);
         let canvas = |game, progress| items::Canvas {
             painter,
@@ -1076,6 +1078,7 @@ impl Editor {
         };
         let [x, y, w, h] = t.view;
         let view = Rect::from_min_size(pos2(x, y), vec2(w, h));
+        play.effects.shows_freezing = client.variables.is_on("cl_freeze_stars");
         play.effects
             .update(seconds, Some(&play.game.collision), view);
         let progress = play.progress();
@@ -1281,12 +1284,15 @@ impl Play {
     fn doing(&self, client: &Client, id: usize) -> Option<Doing> {
         let look = self.look(client, id)?;
         let core = self.shown_core(id)?;
+        let tee = self.state(id)?.tee;
         Some(Doing {
             at: look.position,
             speed: to_egui(core.velocity),
             direction: core.direction,
             mirrored: look.direction.x < 0.0,
             is_frozen: look.frozen,
+            is_live_frozen: tee.live_frozen,
+            is_invincible: tee.invincible,
             is_ninja: look.weapon == Weapon::Ninja,
             in_air: look.in_air,
         })

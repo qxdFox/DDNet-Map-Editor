@@ -428,6 +428,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Event;
     use crate::Input;
 
     /// A long floor with a spawn above it
@@ -438,6 +439,45 @@ mod tests {
         game.join(0);
         (0..5).for_each(|_| game.tick());
         game
+    }
+
+    /// The events of the next ticks that are not sounds
+    fn events(game: &mut Game, ticks: i32) -> Vec<Event> {
+        let next = |_| {
+            game.tick();
+            game.events.clone()
+        };
+        let events = (0..ticks).flat_map(next);
+        events.filter(|e| !matches!(e, Event::Sound(..))).collect()
+    }
+
+    #[test]
+    fn it_can_be_seen_what_a_bullet_hits() {
+        let mut game = game();
+        let down = Input {
+            target: [0, 100],
+            fire: 1,
+            ..Input::default()
+        };
+        game.set_input(0, down);
+        let at = match events(&mut game, 20)[..] {
+            [Event::BulletHit(at, way)] if way.y > 0.99 => at,
+            ref events => panic!("{events:?}"),
+        };
+        // It is where the tick ends, which can be behind the surface of the floor.
+        assert!((288.0..288.0 + 60.0).contains(&at.y), "{at:?}");
+    }
+
+    #[test]
+    fn the_seconds_in_freeze_are_counted() {
+        let mut game = game();
+        game.freeze(0);
+        let events = events(&mut game, 200).into_iter();
+        let seconds = events.map(|e| match e {
+            Event::Freezing(_, seconds) => seconds,
+            _ => 0,
+        });
+        assert_eq!(seconds.collect::<Vec<_>>(), [3, 2, 1]);
     }
 
     #[test]

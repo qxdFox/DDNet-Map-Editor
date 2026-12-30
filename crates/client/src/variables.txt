@@ -69,6 +69,7 @@ int	ec_antiping_improved	0	0	1	Different antiping smoothing algorithm, not compa
 int	ec_antiping_negative_buffer	0	0	1	Helps in gores. Allows internal certainty value to be negative which causes more conservative prediction
 int	ec_antiping_stable_direction	1	0	1	Predicts optimistically along the tees stable axis to reduce delay in gaining overall stability
 int	ec_antiping_uncertainty_scale	150	25	400	Determines uncertainty duration as a factor of ping, 100 = 1.0
+int	cl_freeze_stars	0	0	1	Show old star particles for frozen tees
 int	cl_show_freeze_bars	1	0	1	Whether to show a freeze bar under frozen players to indicate the thaw time
 int	cl_freezebars_alpha_inside_freeze	0	0	100	Opacity of freeze bars inside freeze (0 invisible, 100 fully visible)
 int	cl_showhud	1	0	1	Show ingame HUD

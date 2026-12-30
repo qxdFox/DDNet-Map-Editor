@@ -363,6 +363,10 @@ impl Game {
             input.jump = false;
         }
         if tee.freeze_ticks > 0 {
+            if tee.freeze_ticks % TICKS_PER_SECOND == TICKS_PER_SECOND - 1 {
+                let seconds = (tee.freeze_ticks + 1) / TICKS_PER_SECOND;
+                self.events.push(Event::Freezing(tee.position, seconds));
+            }
             tee.freeze_ticks -= 1;
             input = Input {
                 target: input.target,

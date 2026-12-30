@@ -49,6 +49,10 @@ pub enum Event {
     Spawn(Vec2),
     /// A tee is gone from here, by dying or by a teleport gun.
     Gone(usize, Vec2),
+    /// A bullet of a gun hit something while it went this way.
+    BulletHit(Vec2, Vec2),
+    /// A tee stays frozen for this many seconds.
+    Freezing(Vec2, i32),
 }
 
 impl Event {
@@ -60,6 +64,8 @@ impl Event {
             | Self::Explosion(at)
             | Self::HammerHit(at)
             | Self::Spawn(at)
+            | Self::BulletHit(at, _)
+            | Self::Freezing(at, _)
             | Self::Gone(_, at) => *at,
         }
     }
@@ -827,6 +833,9 @@ impl Game {
                 }
                 p.start += p.direction;
             } else if p.weapon == Weapon::Gun || !p.freezes || is_outside {
+                if p.weapon == Weapon::Gun {
+                    self.events.push(Event::BulletHit(current, p.direction));
+                }
                 p.gone = true;
                 return;
             }
