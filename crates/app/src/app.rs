@@ -1,6 +1,7 @@
 //! State of the editor, files, shortcuts and the overall layout.
 
 use crate::documents::Document;
+use crate::held_button::HeldButton;
 use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
 use crate::map_sizes::MapSizes;
@@ -119,6 +120,7 @@ pub struct Editor {
     /// The animation waits while its time is being edited.
     pub hold_time: bool,
     held_mouse: HeldMouse,
+    held_button: HeldButton,
     pub map_sizes: MapSizes,
     /// What is still being saved in the background, and tells when it is done
     pub exports: Vec<Receiver<String>>,
@@ -270,6 +272,7 @@ impl Editor {
             picker_pinned: false,
             hold_time: false,
             held_mouse: HeldMouse::default(),
+            held_button: HeldButton::default(),
             map_sizes: MapSizes::default(),
             exports: vec![],
             mode: Mode::Layers,
@@ -880,6 +883,7 @@ impl eframe::App for Editor {
             script.step(ctx, input);
         }
         self.held_mouse.update_input(ctx, input);
+        self.held_button.update_input(ctx, input);
         // Tab would also select a button for the keyboard, which then gets the next keys.
         if ctx.wants_keyboard_input() {
             return;

@@ -119,6 +119,7 @@ impl Editor {
         let tooltip = "Click to select, with shift all layers. Double click to collapse, right click for options.";
         let button = Button::new(&group.label, Look::selected(active), tooltip)
             .margin(5.0)
+            .movable()
             .corners(Corners::Right);
         let response = button.show(ui, rect, ("group", id));
         if group.collapsed && active && self.reveal_selected {
@@ -173,6 +174,7 @@ impl Editor {
         let tooltip = "Select layer. Hold shift to select multiple, also from other groups. Right click for options.";
         let button = Button::new(&label, look, tooltip)
             .margin(5.0)
+            .movable()
             .corners(Corners::Right);
         let response = button.show(ui, rect, ("layer", id));
         self.mark_peers(ui, rect, &response, &[id]);

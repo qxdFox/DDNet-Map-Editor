@@ -1293,7 +1293,7 @@ impl Editor {
     pub fn show_status(&mut self, ui: &mut Ui, bar: Rect) {
         self.panel_background(ui, bar);
         let mut bar = bar.shrink(2.0);
-        for (panel, text, tooltip) in [
+        let buttons = [
             (Panel::Log, "Log", "Toggle the list of messages."),
             (Panel::History, "History", "Toggle the editor history."),
             (Panel::Envelopes, "Envelopes", "Toggle the envelope editor."),
@@ -1302,10 +1302,21 @@ impl Editor {
                 "Server settings",
                 "Toggle the server settings editor.",
             ),
-        ] {
+        ];
+        let width = |text: &str| {
+            let font = FontId::proportional(10.0);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+            galley.size().x
+        };
+        // All as wide as the longest one needs, with some space around its text
+        let longest = buttons.iter().map(|b| width(b.1)).fold(0.0, f32::max);
+        let width = (longest + 24.0).ceil();
+        for (panel, text, tooltip) in buttons {
             let look = Look::selected(self.panel == panel);
             if Button::new(text, look, tooltip)
-                .show(ui, bar.cut_right(80.0), text)
+                .show(ui, bar.cut_right(width), text)
                 .clicked()
             {
                 self.toggle_panel(panel);
@@ -1354,7 +1365,7 @@ impl Editor {
         } else if !self.brush.is_empty() {
             "Left mouse button paints, with Shift it fills an area. Right click clears the brush."
         } else {
-            "Drag with the left mouse button to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer."
+            "Drag to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer."
         };
         let painter = ui.painter().with_clip_rect(bar);
         let lay_out = |size| {

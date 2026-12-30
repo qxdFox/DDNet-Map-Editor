@@ -148,6 +148,8 @@ pub struct Button<'a> {
     pub corners: Corners,
     /// Kept free on the left and right of the text
     pub margin: f32,
+    /// Whether it can be dragged to another place
+    pub movable: bool,
 }
 
 impl<'a> Button<'a> {
@@ -160,6 +162,7 @@ impl<'a> Button<'a> {
             left_aligned: false,
             corners: Corners::All,
             margin: 1.0,
+            movable: false,
         }
     }
 
@@ -171,12 +174,22 @@ impl<'a> Button<'a> {
         Self { margin, ..self }
     }
 
+    pub fn movable(self) -> Self {
+        Self {
+            movable: true,
+            ..self
+        }
+    }
+
     pub fn size(self, size: f32) -> Self {
         Self { size, ..self }
     }
 
     pub fn show(self, ui: &Ui, rect: Rect, id: impl std::hash::Hash) -> Response {
         let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
+        if !self.movable {
+            crate::held_button::is_only_clicked(&response);
+        }
         let painter = ui.painter();
         painter.rect_filled(
             rect,

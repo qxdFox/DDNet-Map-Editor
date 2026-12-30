@@ -15,7 +15,11 @@ network protocol.
 - All dummy features: switching, copying moves, hammerfly, deepfly and so on
 - A console like in DDNet, which also works while editing
 - Hookline, and switching between the entities and the default view
-- Playing together in coop
+- Playing together in coop is required: everybody in a session can join a test and plays on the
+  current map. The host's editor runs the physics for all of them.
+- Alone, inputs go straight into the physics without any network. In coop they need a small UDP
+  channel next to the TCP connection for editing, where one lost packet would hold up all others.
+  Only the host has to forward it, with the same port number as for TCP.
 - A simple chat in coop, at the bottom left of the map or opened
 
 Not needed: skins, scoreboard, kill messages and other things that only make the game look nicer.
