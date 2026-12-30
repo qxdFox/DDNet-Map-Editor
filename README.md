@@ -33,6 +33,7 @@ Only Windows has been tested so far.
 | Ctrl + A | Add everything of another map |
 | Ctrl + U | Allow tiles that DDNet does not use in the physics layers |
 | Alt (hold) | Move the brush in a straight line |
+| F1 | Open the DDNet Wiki page about mapping |
 | Ctrl + T | Show the values of new tele, switch, tune and speedup tiles |
 | Shift + Ctrl + I | Tile numbers in hexadecimal |
 | Shift + Ctrl + C | Pick a color from the screen; Shift + left click on a color button inserts it, Shift + right click copies its color |
@@ -53,6 +54,10 @@ Right click groups and layers for their options. Right click an eye to show only
 
 Ctrl + T on a tile layer with the image of a font starts text mode, where the keyboard writes with its tiles
 until Escape is pressed. A click moves the cursor, and Ctrl + V inserts copied text.
+
+**Settings > Preview quad envelopes** shows the ways of moving quads when their layer is selected. Their points
+can be dragged on the map, and with Ctrl they are rotated. **Show ingame entities** draws weapons, shields, flags
+and doors as they look in the game.
 
 On quads layers:
 
