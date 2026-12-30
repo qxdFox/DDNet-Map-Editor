@@ -126,6 +126,7 @@ their options.
 
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
+**File > Autosaves** lists them. They open in a new tab and have to be saved as a file of their own.
 
 **Settings > More settings** has dark mode, the size of the interface, how fast the view zooms and moves,
 whether it zooms to the cursor or into the middle of the screen (as in DDNet),

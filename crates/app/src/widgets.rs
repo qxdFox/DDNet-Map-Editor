@@ -316,6 +316,30 @@ pub fn list_separator(ui: &mut Ui) {
     ui.painter().rect_filled(line, 0.0, Color32::WHITE);
 }
 
+/// A row of a list with text in several colors, cut off where it does not fit
+pub fn list_row(ui: &mut Ui, height: f32, chosen: bool, parts: &[(&str, Color32)]) -> Response {
+    let size = vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = match chosen {
+        true => Some(chosen_color()),
+        false if response.hovered() => Some(ui.visuals().widgets.hovered.weak_bg_fill),
+        false => None,
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, 3.0, fill);
+    }
+    let mut text = text::LayoutJob::default();
+    for (part, color) in parts {
+        let format = TextFormat::simple(FontId::proportional(10.0), *color);
+        text.append(&part.replace(['\n', '\r'], " "), 0.0, format);
+    }
+    text.wrap = text::TextWrapping::truncate_at_width(size.x - 6.0);
+    let text = ui.fonts(|f| f.layout_job(text));
+    let at = rect.left_center() + vec2(3.0, -text.size().y / 2.0);
+    ui.painter().galley(at, text, Color32::WHITE);
+    response
+}
+
 /// Whether a row of a list has to be shown. Long lists are mostly scrolled out of view, but a row has
 /// to stay as long as its popup is open. A few more rows on both sides are there before they come into
 /// view.

@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod audio;
 mod automap;
+mod autosaves;
 mod camera;
 mod canvas;
 mod color_picker;

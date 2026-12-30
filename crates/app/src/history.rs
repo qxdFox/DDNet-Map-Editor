@@ -5,7 +5,7 @@ use crate::app::Editor;
 use crate::assets;
 use crate::coop::peer_color;
 use crate::documents::Document;
-use crate::widgets::{Look, button_row};
+use crate::widgets::{Look, button_row, list_row};
 use ddmap::Map;
 use eframe::egui::*;
 use session::diff::diff;
@@ -356,35 +356,21 @@ impl Shown {
                 for row in rows {
                     let step = steps.len().checked_sub(row + 1).map(|i| &steps[i]);
                     let end = step.map_or(0, |s| s.end);
-                    let mut text = text::LayoutJob::default();
-                    let mut add = |part: &str, color| {
-                        let format = TextFormat::simple(FontId::proportional(10.0), color);
-                        text.append(part, 0.0, format);
-                    };
-                    let color = ui.visuals().text_color();
-                    match step {
-                        Some(step) => {
-                            add(&clock(step.time), ui.visuals().weak_text_color());
-                            let name = format!("  {}  ", history.name(step.person));
-                            add(&name, peer_color(step.person));
-                            add(&step.text().replace(['\n', '\r'], " "), color);
-                        }
-                        None => add("Start of the session", color),
-                    }
-                    let size = vec2(ui.available_width(), ROW);
-                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                    text.wrap = text::TextWrapping::truncate_at_width(size.x - 6.0);
                     let chosen = self.selected == Some(end);
-                    if chosen || response.hovered() {
-                        let fill = match chosen {
-                            true => crate::widgets::chosen_color(),
-                            false => ui.visuals().widgets.hovered.weak_bg_fill,
-                        };
-                        ui.painter().rect_filled(rect, 3.0, fill);
-                    }
-                    let text = ui.fonts(|f| f.layout_job(text));
-                    let at = rect.left_center() + vec2(3.0, -text.size().y / 2.0);
-                    ui.painter().galley(at, text, color);
+                    let color = ui.visuals().text_color();
+                    let response = match step {
+                        Some(step) => {
+                            let time = clock(step.time);
+                            let name = format!("  {}  ", history.name(step.person));
+                            let parts = [
+                                (time.as_str(), ui.visuals().weak_text_color()),
+                                (name.as_str(), peer_color(step.person)),
+                                (&step.text(), color),
+                            ];
+                            list_row(ui, ROW, chosen, &parts)
+                        }
+                        None => list_row(ui, ROW, chosen, &[("Start of the session", color)]),
+                    };
                     if response.hovered() {
                         let tooltip = "Show the map as it was after that, in a tab of its own.";
                         crate::widgets::set_tooltip(ui.ctx(), tooltip);

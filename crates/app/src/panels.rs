@@ -83,6 +83,9 @@ impl Editor {
             if item(ui, "Open", Bind::Open) {
                 self.choose_maps();
             }
+            if ui.button("Autosaves").clicked() {
+                self.show_autosaves();
+            }
             if item(ui, "Append", Bind::Append) {
                 self.choose_map_to_append();
             }

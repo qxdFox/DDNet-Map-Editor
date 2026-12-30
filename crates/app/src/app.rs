@@ -93,7 +93,7 @@ pub struct Editor {
     /// The file, and the map that it is added to instead of opening it
     loading: Option<(PathBuf, Option<u64>, Receiver<Loaded>)>,
     /// Maps to open after that one
-    load_next: VecDeque<(PathBuf, Option<u64>)>,
+    pub load_next: VecDeque<(PathBuf, Option<u64>)>,
     autosaved: Instant,
 
     pub renderer: Arc<Mutex<Renderer>>,
@@ -153,6 +153,7 @@ pub struct Editor {
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
     pub history: crate::history::State,
+    pub autosaves: crate::autosaves::State,
     confirm: Option<Action>,
     pub dialog: Option<crate::tools::Dialog>,
     pub prompt: Option<crate::prompt::Prompt>,
@@ -299,6 +300,7 @@ impl Editor {
             coop: None,
             coop_form: Default::default(),
             history: Default::default(),
+            autosaves: Default::default(),
             confirm: None,
             dialog: None,
             prompt: None,
@@ -406,7 +408,18 @@ impl Editor {
             Ok((map, warnings)) => {
                 match append_to {
                     Some(document) => self.append(document, map, &path),
-                    None => self.open(Document::new(Session::new(map), Some(path))),
+                    None => {
+                        let mut document = Document::new(Session::new(map), None);
+                        match crate::autosaves::title(&path) {
+                            // It has to be saved somewhere else to be kept.
+                            Some(title) => {
+                                document.title = Some(title);
+                                document.saved_revision = u64::MAX;
+                            }
+                            None => document.path = Some(path),
+                        }
+                        self.open(document);
+                    }
                 }
                 if !warnings.is_empty() {
                     let text = format!(
@@ -987,6 +1000,7 @@ impl eframe::App for Editor {
         self.source_menu();
         self.coop_window();
         self.history_window();
+        self.autosaves_window();
         self.show_more_settings();
         self.show_prompt();
         self.show_pipette();
