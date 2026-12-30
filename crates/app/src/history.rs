@@ -5,6 +5,7 @@ use crate::app::Editor;
 use crate::assets;
 use crate::coop::peer_color;
 use crate::documents::Document;
+use crate::widgets::{Look, button_row};
 use ddmap::Map;
 use eframe::egui::*;
 use session::diff::diff;
@@ -314,10 +315,10 @@ impl Editor {
         ui.horizontal(|ui| {
             match &self.history.shown {
                 Some(shown) => ui.strong(&shown.name),
-                None => ui.weak("Nothing was hosted yet."),
+                None => ui.label("No session yet"),
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                choose = ui.small_button("Open an older session").clicked();
+                choose = ui.small_button("Open older").clicked();
             });
         });
         if let Some(mut shown) = self.history.shown.take() {
@@ -325,7 +326,7 @@ impl Editor {
             shown.show(ui, current.map(|d| d.session.map()));
             self.history.shown = Some(shown);
         } else {
-            ui.small("While you host a map in coop, every change is recorded here.");
+            ui.weak("Changes are recorded while you host.");
         }
         if self.history.loading.is_some() {
             ui.label("Opening...");
@@ -384,26 +385,32 @@ impl Shown {
                     let text = ui.fonts(|f| f.layout_job(text));
                     let at = rect.left_center() + vec2(3.0, -text.size().y / 2.0);
                     ui.painter().galley(at, text, color);
+                    if response.hovered() {
+                        let tooltip = "Show the map as it was after that, in a tab of its own.";
+                        crate::widgets::set_tooltip(ui.ctx(), tooltip);
+                    }
                     if response.clicked() {
                         self.selected = Some(end);
                         self.clicked = true;
                     }
                 }
             });
-        ui.separator();
-        let Some(selected) = self.selected else {
-            ui.small("Click a line to see the map as it was after that, in a tab of its own.");
-            return;
-        };
-        let Some(current) = current else {
-            ui.small("You can copy from the tab with the brush, or save it with File > Save as.");
-            return;
-        };
-        let step = steps.iter().find(|s| s.end == selected);
+        ui.add_space(3.0);
+        let selected = self.selected;
+        let step = steps.iter().find(|s| Some(s.end) == selected);
         let moment = step.map_or("the start".into(), |s| clock(s.time));
-        let idle = self.task.is_none();
-        let button = Button::new(format!("Restore the map as it was at {moment}"));
-        if ui.add_enabled(idle, button).clicked() {
+        let ready = self.task.is_none() && selected.is_some() && current.is_some();
+        let tooltip = match (selected, current) {
+            (_, None) => "Copy from the tab with the brush, or save it as a map.".into(),
+            (None, _) => "Choose a moment first.".into(),
+            _ => format!("Makes the map as it was at {moment}, for everybody."),
+        };
+        let button = ("Restore", Look::enabled(ready), tooltip.as_str());
+        let restore = button_row(ui, ROW, "restore", &[button]).is_some();
+        let (Some(selected), Some(current), true) = (selected, current, ready) else {
+            return;
+        };
+        if restore {
             let (replay, current) = (history.state(selected), current.clone());
             let text = format!("Restored the map from {moment}");
             self.start(ui.ctx(), move || {
@@ -411,24 +418,26 @@ impl Shown {
             });
         }
         let people = history.people_since(selected);
-        if people.is_empty() {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Or revert only what was done since by");
-            for (person, name) in people {
-                let label = RichText::new(&name).color(peer_color(person));
-                let button = Button::new(label).small();
-                if ui.add_enabled(idle, button).clicked() {
-                    let (replay, current) = (history.since(selected), current.clone());
-                    let text = format!("Reverted what {name} has done since {moment}");
-                    self.start(ui.ctx(), move || {
-                        let without = replay.without(person, current.clone());
-                        Done::Restore(diff(&current, &without), text)
-                    });
-                }
+        for people in people.chunks(3) {
+            let texts = people.iter().map(|(_, name)| {
+                let tooltip = format!("Reverts only what {name} has done since {moment}.");
+                (format!("Revert {name}"), tooltip)
+            });
+            let texts: Vec<_> = texts.collect();
+            let buttons = texts.iter().map(|(t, tip)| (&**t, Look::Normal, &**tip));
+            let buttons: Vec<_> = buttons.collect();
+            let id = format!("revert {}", people[0].0);
+            if let Some(i) = button_row(ui, ROW, &id, &buttons) {
+                let (person, name) = &people[i];
+                let person = *person;
+                let (replay, current) = (history.since(selected), current.clone());
+                let text = format!("Reverted what {name} has done since {moment}");
+                self.start(ui.ctx(), move || {
+                    let without = replay.without(person, current.clone());
+                    Done::Restore(diff(&current, &without), text)
+                });
             }
-        });
+        }
     }
 }
 

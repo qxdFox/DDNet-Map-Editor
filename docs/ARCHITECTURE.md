@@ -73,8 +73,8 @@ differences. These are done like any other edit, so the others and undo need not
 `Map` have to be added to `diff` as well. The files contain operations as they are sent, so they depend on
 their own version number, `HISTORY_FORMAT`.
 
-To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
-ping. It delays both directions, unevenly, and only affects the own connection.
+To see how all this feels on a slow connection, set a fake ping under
+**Debug** in the settings while connected. It delays both directions, unevenly, and only affects the own connection.
 
 Messages are compressed `postcard` structures over TCP
 ([net.rs](../crates/session/src/net.rs)). Equal tiles in a row are sent

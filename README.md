@@ -148,32 +148,33 @@ somebody else has painted since.
   work on your other maps meanwhile, which nobody else sees. Joining opens the map in a new tab.
 - You see the cursors of the others, their brush, what they select, and the tiles they have just
   changed. Dots in the layer list show who works on which layer.
-- **Follow** in the Coop window shows you what somebody else sees, until you move or zoom the view yourself.
-- Set a password when hosting: whoever can connect can edit everything, unless you turn off **Guests can
-  edit**. The host can also change this for each person in the Coop window. Those who only watch can still
+- Click a name in the Coop window to go there. The eye next to it follows somebody, so you see the same
+  until you move or zoom the view yourself.
+- Set a password when hosting: whoever can connect can edit everything, unless you turn off **Guests
+  edit**. The pencil next to a name changes this for one person. Those who only watch can still
   save the map for themselves.
-- The host can lock the session. Whoever is new has to wait then until the host lets them in, and gets
+- The host can lock the session with **Locked**. Whoever is new has to wait then until the host lets them in, and gets
   nothing of the map before. **[!2]** in the Coop button means that two people are waiting. Unlocking lets
   in everybody who waits. Those who only lost the connection do not have to ask again.
-- The host can remove somebody. Nobody can join from that address then, until the host allows it again
+- The host can remove somebody with the X next to the name. Nobody can join from that address then, until the host allows it again
   or stops hosting. The same happens to those who are declined.
 - Connections are encrypted, and the password is never sent. Without a password, nobody can listen in
   either, but anyone can join, and somebody who controls the network in between could pretend to be the
   host.
-- If nobody can forward a port, or you do not want to share your IP address, turn on **Host through a
-  relay**. This needs the address and password of a [relay](docs/RELAY.md) that somebody runs. **Copy
+- If nobody can forward a port, or you do not want to share your IP address, choose **Relay** when
+  hosting. This needs the address and password (**Relay key**) of a [relay](docs/RELAY.md) that somebody runs. **Copy
   invite** then copies what the others enter to join. They need the password of your session, but not the
   one of the relay. Hosting through a relay always needs a password, so that the relay cannot read the map.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
 - When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the
   others get those changes afterwards. Where both have changed the same tiles, yours replace theirs.
-- The host's editor records every change. **Session history** in the Coop window lists who has changed what
+- The host's editor records every change. **History** in the Coop window lists who has changed what
   and when. Click a line to see the map as it was then, in a tab of its own. The host can restore the whole
   map from there, or revert only what one person has done since. Both can be undone. To bring back just one
   area, copy it from that tab with the brush.
 - The history is also written to a file while you host, so it is still there after a crash. The newest 20 are
-  kept in the folder `history` next to the autosaves. **Open an older session** shows them, but only in the
+  kept in the folder `history` next to the autosaves. **Open older** shows them, but only in the
   version of the editor that made them, or one that still works together with it.
 
 ## Development

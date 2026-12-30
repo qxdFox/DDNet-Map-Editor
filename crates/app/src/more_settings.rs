@@ -207,6 +207,13 @@ impl Editor {
                 tip(response, "The window, graphics card, size of the map and coop.");
             });
         });
+        if let Some(coop) = &mut self.coop {
+            ui.horizontal(|ui| {
+                ui.label("Fake ping");
+                let text = "Makes your own coop connection slower, for testing.";
+                tip(coop.fake_ping_field(ui), text);
+            });
+        }
         ui.separator();
 
         ui.strong("Coop");

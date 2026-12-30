@@ -214,6 +214,38 @@ impl<'a> Button<'a> {
     }
 }
 
+/// Buttons of the same width that touch each other and fill the row. Returns which one was clicked.
+pub fn button_row(
+    ui: &mut Ui,
+    height: f32,
+    id: &str,
+    buttons: &[(&str, Look, &str)],
+) -> Option<usize> {
+    let size = vec2(ui.available_width(), height);
+    let mut rest = ui.allocate_space(size).1;
+    let width = size.x / buttons.len() as f32;
+    let last = buttons.len().saturating_sub(1);
+    let mut clicked = None;
+    for (i, (text, look, tooltip)) in buttons.iter().enumerate() {
+        let corners = match i {
+            _ if last == 0 => Corners::All,
+            0 => Corners::Left,
+            _ if i == last => Corners::Right,
+            _ => Corners::None,
+        };
+        let rect = if i == last {
+            rest
+        } else {
+            rest.cut_left(width)
+        };
+        let button = Button::new(text, *look, tooltip).corners(corners);
+        if button.show(ui, rect, (id, i)).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
 /// Whether the mouse is over a widget and not used by another one, such as an edge that is dragged
 pub fn is_free(response: &Response) -> bool {
     response.contains_pointer() && response.hovered()

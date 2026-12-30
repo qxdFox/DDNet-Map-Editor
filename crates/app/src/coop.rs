@@ -2,18 +2,17 @@
 
 use crate::app::Editor;
 use crate::documents::Document;
-use crate::settings::{ADDRESS_LENGTH, NAME_LENGTH};
 use crate::smooth::{INTERVAL, Track};
-use crate::widgets::checkbox;
 use ddmap::Id;
 use eframe::egui::*;
 use session::net::*;
-use session::relay::{is_code, pretty_code};
 use session::relay_host::RelayLogin;
 use session::{Op, Session};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
+
+mod window;
 
 /// How long tiles light up after somebody else has changed them
 const HIGHLIGHT: Duration = Duration::from_millis(900);
@@ -178,6 +177,8 @@ impl Coop {
 
 pub struct Form {
     pub open: bool,
+    /// Which part of the window is shown
+    joining: bool,
     address: String,
     password: String,
     /// Not remembered, as the settings are not a safe place for it
@@ -192,6 +193,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             open: false,
+            joining: false,
             address: String::new(),
             password: String::new(),
             relay_password: String::new(),
@@ -199,11 +201,6 @@ impl Default for Form {
             locked: false,
         }
     }
-}
-
-fn lock_checkbox(ui: &mut Ui, locked: &mut bool) -> Response {
-    checkbox(ui, locked, "Lock session")
-        .on_hover_text("New people have to wait until you let them in.")
 }
 
 pub fn peer_color(id: u32) -> Color32 {
@@ -539,293 +536,6 @@ impl Editor {
             let time = coop.client.millis();
             coop.client.send(ToServer::Cursor { time, cursor });
             coop.last_cursor = Some(cursor);
-        }
-    }
-
-    pub fn coop_window(&mut self) {
-        if !self.coop_form.open {
-            return;
-        }
-        let mut open = true;
-        let ctx = self.ctx.clone();
-        Window::new("Coop")
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .default_width(210.0)
-            .default_pos([110.0, 80.0])
-            .show(&ctx, |ui| match &self.coop {
-                Some(_) => self.coop_status(ui),
-                None => self.coop_login(ui),
-            });
-        self.coop_form.open &= open;
-    }
-
-    fn coop_login(&mut self, ui: &mut Ui) {
-        let (mut host, mut join) = (false, false);
-        let mut settings = self.settings.clone();
-        let form = &mut self.coop_form;
-        Grid::new("login").num_columns(2).show(ui, |ui| {
-            ui.label("Your name");
-            ui.add(TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_LENGTH));
-            ui.end_row();
-            ui.label("Password");
-            ui.add(
-                TextEdit::singleline(&mut form.password)
-                    .password(true)
-                    .char_limit(128),
-            );
-            ui.end_row();
-        });
-        ui.separator();
-        checkbox(ui, &mut settings.use_relay, "Host through a relay");
-        if settings.use_relay {
-            Grid::new("relay").num_columns(2).show(ui, |ui| {
-                ui.label("Relay address");
-                ui.add(
-                    TextEdit::singleline(&mut settings.relay_address)
-                        .hint_text("address:port")
-                        .char_limit(ADDRESS_LENGTH),
-                );
-                ui.end_row();
-                ui.label("Relay password");
-                ui.add(
-                    TextEdit::singleline(&mut form.relay_password)
-                        .password(true)
-                        .char_limit(128),
-                );
-                ui.end_row();
-            });
-        }
-        let ready = !settings.use_relay
-            || [
-                &settings.relay_address,
-                &form.relay_password,
-                &form.password,
-            ]
-            .iter()
-            .all(|t| !t.trim().is_empty());
-        ui.horizontal(|ui| {
-            if !settings.use_relay {
-                ui.label("Port");
-                ui.add(DragValue::new(&mut settings.coop_port).range(1024..=65535));
-            }
-            let button = eframe::egui::Button::new("Host this map");
-            host = ui.add_enabled(ready, button).clicked();
-        });
-        checkbox(ui, &mut form.guests_can_edit, "Guests can edit");
-        lock_checkbox(ui, &mut form.locked);
-        ui.small("Only this map is shared, not the ones in other tabs.");
-        ui.small(match settings.use_relay {
-            true => "Everybody connects to the relay, so no port has to be forwarded and nobody in the session sees your IP address. Others need the code you get and the password at the top, but not the one of the relay.",
-            false => "Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone who has it can join, and it protects the connection.",
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut form.address)
-                    .hint_text("address:port or invite")
-                    .desired_width(140.0),
-            );
-            let ready = !form.address.trim().is_empty();
-            join = ui
-                .add_enabled(ready, eframe::egui::Button::new("Join"))
-                .clicked();
-        });
-        ui.small("Connections are encrypted. The password itself is never sent.");
-        ui.separator();
-        self.history.open ^= ui.button("Session history").clicked();
-        if settings != self.settings {
-            self.change_settings(settings);
-        }
-        if host {
-            self.host();
-        }
-        if join {
-            let address = self.coop_form.address.trim();
-            let relay = self.settings.relay_address.trim();
-            let address = match is_code(address) && !relay.is_empty() {
-                true => format!("{relay}/{address}"),
-                false => address.to_owned(),
-            };
-            self.connect(address, None);
-        }
-    }
-
-    fn coop_status(&mut self, ui: &mut Ui) {
-        let shared = self.coop.as_ref().and_then(|c| c.document);
-        let tab = self.documents().position(|d| Some(d.id) == shared);
-        let shown = tab == Some(self.tab);
-        let name = tab.map(|tab| self.tab_names().swap_remove(tab));
-        let mut show = false;
-        let Some(coop) = &mut self.coop else { return };
-        let relayed = coop.server.as_ref().and_then(Server::relay_status);
-        match (&coop.server, coop.id) {
-            (_, None) if coop.resume.is_some() => {
-                ui.label("Connection lost. Reconnecting...");
-                ui.small("You can go on. The others get your changes once the connection is back.")
-            }
-            (_, None) if coop.waiting => {
-                ui.label("The session is locked. Waiting for the host to let you in...")
-            }
-            (_, None) => ui.label("Connecting..."),
-            (Some(_), _) if relayed.is_some() => ui.label("Hosting through a relay"),
-            (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
-            (None, _) if !coop.can_edit => ui.label("Connected. You can only watch."),
-            (None, _) => ui.label("Connected"),
-        };
-        if let (Some(status), Some(relay)) = (relayed, &coop.relay) {
-            match &status.code {
-                Some(code) => {
-                    let code = pretty_code(code);
-                    ui.horizontal(|ui| {
-                        ui.label("Code:");
-                        ui.strong(&code);
-                        if ui.small_button("Copy invite").clicked() {
-                            ui.ctx().copy_text(format!("{relay}/{code}"));
-                        }
-                    });
-                    ui.small("The invite is what others enter to join. They also need the password of the session.");
-                }
-                None => drop(ui.label("Connecting to the relay...")),
-            }
-            if let Some(problem) = &status.problem {
-                let again = if status.has_failed {
-                    ""
-                } else {
-                    " Trying again..."
-                };
-                ui.colored_label(ui.visuals().warn_fg_color, format!("{problem}{again}"));
-            }
-        }
-        if let Some(name) = name {
-            ui.horizontal(|ui| {
-                ui.label(format!("Shared map: {name}"));
-                show = !shown && ui.small_button("Show").clicked();
-            });
-        }
-        if let Some(latency) = coop.client.latency().filter(|_| coop.is_connected()) {
-            ui.weak(format!("Your ping: {latency} ms"));
-        }
-        if let Some(server) = &coop.server {
-            for (id, name) in &coop.requests {
-                ui.horizontal(|ui| {
-                    ui.strong(name);
-                    ui.label("wants to join");
-                    if ui.small_button("Let in").clicked() {
-                        server.answer(*id, true);
-                    }
-                    if ui.small_button("Decline").clicked() {
-                        server.answer(*id, false);
-                        coop.removed += 1;
-                    }
-                });
-            }
-        }
-        let mut jump = None;
-        let mut remove = None;
-        let followed = coop.following.map(|f| f.0);
-        let mut follow = None;
-        for (id, peer) in &coop.peers {
-            ui.horizontal(|ui| {
-                let server = coop.server.as_ref().filter(|_| coop.id.is_some());
-                ui.colored_label(peer_color(*id), &peer.name);
-                if let Some(latency) = peer.latency {
-                    ui.weak(format!("{latency} ms"));
-                }
-                if let Some(cursor) = peer.track.latest() {
-                    jump = ui
-                        .small_button("Go to")
-                        .clicked()
-                        .then_some(cursor.position)
-                        .or(jump);
-                    let own = coop.id.is_some() && cursor.view.following == coop.id;
-                    let mut look = Button::new("Follow").small();
-                    if followed == Some(*id) {
-                        look = look.fill(crate::widgets::chosen_color());
-                    }
-                    // Nobody would decide where to look if both followed each other.
-                    if ui.add_enabled(!coop.leads_back(*id), look).clicked() {
-                        follow = Some(*id);
-                    }
-                    if own {
-                        ui.weak("follows you");
-                    }
-                }
-                if let Some(server) = server {
-                    let mut can_edit = peer.can_edit;
-                    if checkbox(ui, &mut can_edit, "Edit").changed() {
-                        server.set_access(*id, can_edit);
-                    }
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(*id);
-                    }
-                } else if !peer.can_edit {
-                    ui.weak("watches");
-                }
-            });
-        }
-        if let Some(server) = &coop.server {
-            if let Some(id) = remove {
-                server.remove(id);
-                coop.removed += 1;
-            }
-            if checkbox(
-                ui,
-                &mut self.coop_form.guests_can_edit,
-                "New guests can edit",
-            )
-            .changed()
-            {
-                server.set_guest_access(self.coop_form.guests_can_edit);
-            }
-            if lock_checkbox(ui, &mut self.coop_form.locked).changed() {
-                server.set_locked(self.coop_form.locked);
-            }
-            if coop.removed > 0 {
-                let button = ui.small_button("Let removed people join again");
-                if button.clicked() {
-                    server.forget_removed();
-                    coop.removed = 0;
-                }
-            }
-        }
-        if let Some(id) = follow {
-            coop.following = match followed == Some(id) {
-                true => None,
-                false => Some((id, None)),
-            };
-            show |= coop.following.is_some();
-        }
-        if coop.peers.is_empty() && coop.is_connected() {
-            ui.weak("Nobody else is here yet.");
-        }
-        ui.collapsing("Testing", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Fake ping");
-                let value = DragValue::new(&mut coop.fake_ping).range(0..=1000);
-                if ui.add(value.speed(2.0).suffix(" ms")).changed() {
-                    coop.client.set_fake_ping(coop.fake_ping);
-                }
-            });
-            ui.small("Added to your own connection only.");
-        });
-        let text = if coop.server.is_some() {
-            "Stop hosting"
-        } else {
-            "Leave"
-        };
-        if coop.server.is_some() && ui.button("Session history").clicked() {
-            self.history.open ^= true;
-        }
-        if ui.button(text).clicked() {
-            self.leave_coop();
-        }
-        if let Some(tab) = tab.filter(|_| show || jump.is_some()) {
-            self.select_tab(tab);
-        }
-        if let Some(position) = jump {
-            self.doc.camera.position = position;
         }
     }
 
