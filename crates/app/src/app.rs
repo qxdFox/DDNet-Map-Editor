@@ -114,6 +114,8 @@ pub struct Editor {
     pub mode: Mode,
     /// The list has to scroll to what is selected.
     pub reveal_selected: bool,
+    /// The next frame continues in the search bar.
+    pub focus_search: bool,
     pub panel: Panel,
     pub toolbox_width: f32,
     pub panel_height: f32,
@@ -243,6 +245,7 @@ impl Editor {
             picker_pinned: false,
             mode: Mode::Layers,
             reveal_selected: false,
+            focus_search: false,
             panel: Panel::None,
             toolbox_width: 100.0,
             panel_height: 250.0,
@@ -741,7 +744,11 @@ impl Editor {
             self.toggle_unused();
         }
         if free_numbers {
-            self.use_free_numbers();
+            // The same key as in DDNet, where numbers also need a brush or the popup.
+            match self.has_numbered_brush() || Popup::is_any_open(&self.ctx) {
+                true => self.use_free_numbers(),
+                false => self.start_search(),
+            }
         }
         if layer_step != 0 {
             self.step_in_list(layer_step);

@@ -3,6 +3,8 @@
 use crate::app::{Editor, Mode};
 use crate::widgets::{Button, Corners, Cut, Look, icon, set_tooltip};
 use ddmap::*;
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
     Align2, Color32, FontFamily, FontId, Id as WidgetId, Key, Margin, Modifiers, Rect, TextEdit, Ui,
 };
@@ -24,6 +26,12 @@ impl Editor {
     pub fn clear_search(&mut self, mode: Mode) {
         self.doc.filters[mode as usize].clear();
         self.reveal_selected = true;
+    }
+
+    /// Continues in the search bar, with its text selected so that typing replaces it.
+    pub fn start_search(&mut self) {
+        self.show_interface = true;
+        self.focus_search = true;
     }
 
     /// Everything a layer can be found by: its name, its type, and its image or sound
@@ -75,7 +83,9 @@ impl Editor {
         let filter = &mut self.doc.filters[mode as usize];
         let old = filter.clone();
         let (mut step, mut clear) = (0, false);
+        let mut focus = std::mem::take(&mut self.focus_search);
         if ui.memory(|m| m.has_focus(id)) {
+            focus |= ui.input(|i| i.modifiers.command_only() && i.key_pressed(Key::F));
             // The text field would use these keys itself.
             ui.input_mut(|i| {
                 let mut count = |key| i.count_and_consume_key(Modifiers::NONE, key) as i32;
@@ -86,6 +96,14 @@ impl Editor {
             let button = Button::new(icon::XMARK, Look::Normal, "Clear the search.");
             let button = button.size(8.0).corners(Corners::Right);
             clear |= button.show(ui, rect.cut_right(14.0), "clear").clicked();
+        }
+        if focus {
+            ui.memory_mut(|m| m.request_focus(id));
+            let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let end = CCursor::new(filter.chars().count());
+            let all = CCursorRange::two(CCursor::new(0), end);
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), id);
         }
         let field = TextEdit::singleline(filter)
             .id(id)
@@ -109,9 +127,9 @@ impl Editor {
         if response.hovered() {
             let text = match mode {
                 Mode::Layers => {
-                    "Search for groups, and for layers by name, type, image or sound. Up and down select a result."
+                    "[Ctrl+F] Search for groups, and for layers by name, type, image or sound. Up and down select a result."
                 }
-                _ => "Search by name. Up and down select a result.",
+                _ => "[Ctrl+F] Search by name. Up and down select a result.",
             };
             set_tooltip(ui.ctx(), text);
         }

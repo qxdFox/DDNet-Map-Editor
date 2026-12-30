@@ -384,6 +384,12 @@ impl Editor {
         );
         add(
             true,
+            "Search in list",
+            "[Ctrl+F] Search for layers, images or sounds in the list that is open.",
+            Box::new(|e| e.start_search()),
+        );
+        add(
+            true,
             "Pipette",
             "[Ctrl+Shift+C] Pick a color from the screen by clicking on it.",
             Box::new(|e| e.toggle_pipette()),

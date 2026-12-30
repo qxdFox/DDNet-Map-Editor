@@ -122,6 +122,12 @@ impl Editor {
         }
     }
 
+    pub fn has_numbered_brush(&self) -> bool {
+        let numbered = [TilesKind::Tele, TilesKind::Switch, TilesKind::Tune];
+        let mut brushes = self.brush.iter();
+        brushes.any(|b| numbered.contains(&b.tiles.kind))
+    }
+
     /// Gives the tiles of the brush, and those picked from now on, numbers nobody uses.
     pub fn use_free_numbers(&mut self) {
         let mut kinds: Vec<TilesKind> = self.brush.iter().map(|b| b.tiles.kind).collect();

@@ -39,7 +39,7 @@ Only Windows has been tested so far.
 | Shift + Ctrl + C | Pick a color from the screen; Shift + left click on a color button inserts it, Shift + right click copies its color |
 | Ctrl + P | Find an action by typing a part of its name |
 | Ctrl + Space | Keep the tile picker open |
-| Ctrl + F | Give the tele, switch and tune tiles of the brush numbers that are not used yet |
+| Ctrl + F | Search in the list of layers, images or sounds. With a brush of tele, switch or tune tiles: give them numbers that are not used yet |
 | Ctrl + Z, Ctrl + Y | Undo, redo |
 | Ctrl + S, Shift + Ctrl + S, Ctrl + O, Ctrl + N | Save, save as, open, new |
 | Shift + Ctrl + Alt + S | Save a copy, and keep working on the old file |
