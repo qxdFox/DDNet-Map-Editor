@@ -127,7 +127,11 @@ somebody else has painted since.
   work on your other maps meanwhile, which nobody else sees. Joining opens the map in a new tab.
 - You see the cursors of the others, their brush, what they select, and the tiles they have just
   changed. Dots in the layer list show who works on which layer.
-- Set a password when hosting: whoever can connect can edit everything.
+- Set a password when hosting: whoever can connect can edit everything, unless you turn off **Guests can
+  edit**. The host can also change this for each person in the Coop window. Those who only watch can still
+  save the map for themselves.
+- The host can remove somebody. Nobody can join from that address then, until the host allows it again
+  or stops hosting.
 - Connections are **not encrypted**. Do not reuse an important password.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.

@@ -85,6 +85,9 @@ pub struct Session {
     /// How many edits each part of the current drag consists of
     drag_size: usize,
     online: bool,
+    read_only: bool,
+    /// Something was not done as the session is read-only.
+    refused: bool,
     next_seq: u64,
     next_id: u64,
     changes: Vec<Change>,
@@ -104,6 +107,8 @@ impl Session {
             drag_sent: Instant::now(),
             drag_size: 1,
             online: false,
+            read_only: false,
+            refused: false,
             next_seq: 1,
             next_id,
             changes: vec![Change::Map],
@@ -144,14 +149,33 @@ impl Session {
     /// Reverts what was done since [`Self::begin_group`], as if it had never happened.
     pub fn cancel_group(&mut self) {
         if std::mem::take(&mut self.group_open) {
-            if let Some(transaction) = self.undo.pop() {
+            // Without the right to edit, the server refuses what was done.
+            if let Some(transaction) = self.undo.pop().filter(|_| !self.read_only) {
                 self.revert(transaction);
             }
         }
     }
 
+    /// While it is set, only the edits of others change the map.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    fn refuses(&mut self) -> bool {
+        self.refused |= self.read_only;
+        self.read_only
+    }
+
+    /// Whether something was not done since the last call, as the session is read-only
+    pub fn take_refused(&mut self) -> bool {
+        std::mem::take(&mut self.refused)
+    }
+
     /// Applies a local edit. Returns whether it was possible.
     pub fn edit(&mut self, label: &str, op: Op) -> bool {
+        if self.refuses() {
+            return false;
+        }
         self.drag_size = 1;
         // Dragging makes hundreds of edits per second, of which only the last one matters.
         let continued = self.undo.last().and_then(|t| {
@@ -200,6 +224,9 @@ impl Session {
     /// Doing the same again continues the last one, like for a single edit.
     pub fn edit_all(&mut self, label: &str, ops: Vec<Op>) {
         let count = ops.len();
+        if count > 0 && self.refuses() {
+            return;
+        }
         if self.continue_all(label, &ops) {
             self.drag_size = count;
             return;
@@ -332,6 +359,9 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.refuses() {
+            return false;
+        }
         self.end_group();
         let Some(transaction) = self.undo.pop() else {
             return false;
@@ -342,6 +372,9 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.refuses() {
+            return false;
+        }
         self.end_group();
         let Some(transaction) = self.redo.pop() else {
             return false;
@@ -399,6 +432,7 @@ impl Session {
     /// Continues alone with the current map.
     pub fn go_offline(&mut self) {
         self.online = false;
+        self.read_only = false;
         self.pending.clear();
         self.outbox.clear();
     }
@@ -461,14 +495,38 @@ impl Session {
 
     /// Applies an operation of someone else.
     pub fn receive(&mut self, op: &Op) {
+        let pending = self.take_back();
+        self.apply(op);
+        self.reapply(pending);
+    }
+
+    /// The server has not accepted a local edit, so it is reverted and forgotten.
+    pub fn deny(&mut self, seq: u64) {
+        let mut pending = self.take_back();
+        pending.retain(|p| p.seq != seq);
+        self.reapply(pending);
+        let group = self.group_open.then(|| self.undo.pop()).flatten();
+        for list in [&mut self.undo, &mut self.redo] {
+            for transaction in list.iter_mut() {
+                transaction.steps.retain(|s| s.seq != seq);
+            }
+            list.retain(|t| !t.steps.is_empty());
+        }
+        if let Some(mut group) = group {
+            group.steps.retain(|s| s.seq != seq);
+            self.undo.push(group);
+        }
+    }
+
+    /// Reverts all local edits that the server has not confirmed yet.
+    fn take_back(&mut self) -> VecDeque<Pending> {
         let mut pending = std::mem::take(&mut self.pending);
         for p in pending.iter_mut().rev() {
             if let Some(inverse) = p.inverse.take() {
                 self.apply(&inverse);
             }
         }
-        self.apply(op);
-        self.reapply(pending);
+        pending
     }
 
     /// Applies local edits again, on top of a map that has changed.

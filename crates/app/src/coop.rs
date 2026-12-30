@@ -3,6 +3,7 @@
 use crate::app::Editor;
 use crate::documents::Document;
 use crate::smooth::{INTERVAL, Track};
+use crate::widgets::checkbox;
 use ddmap::Id;
 use eframe::egui::*;
 use session::net::*;
@@ -20,16 +21,18 @@ pub struct Peer {
     /// What they are doing right now, moved smoothly
     pub cursor: Option<Cursor>,
     pub held: Option<Held>,
+    can_edit: bool,
     latency: Option<u32>,
     track: Track,
 }
 
 impl Peer {
-    fn new(name: String, cursor: Option<Cursor>, held: Option<Held>) -> Self {
+    fn new(name: String, can_edit: bool, cursor: Option<Cursor>, held: Option<Held>) -> Self {
         Self {
             name,
             cursor,
             held,
+            can_edit,
             latency: None,
             track: Track::new(cursor),
         }
@@ -91,6 +94,10 @@ pub struct Coop {
     server: Option<Server>,
     /// Own client number, while connected
     id: Option<u32>,
+    /// Otherwise the host only lets this one watch.
+    can_edit: bool,
+    /// How many people were removed by this host
+    removed: usize,
     pub peers: BTreeMap<u32, Peer>,
     pub highlights: Vec<Highlight>,
     last_cursor: Option<Cursor>,
@@ -140,6 +147,8 @@ pub struct Form {
     address: String,
     port: u16,
     password: String,
+    /// Whether new guests can edit when hosting
+    guests_can_edit: bool,
 }
 
 impl Default for Form {
@@ -153,6 +162,7 @@ impl Default for Form {
             // Scripted test runs must not get in the way of a real session.
             port: DEFAULT_PORT + if cfg!(feature = "script") { 95 } else { 0 },
             password: String::new(),
+            guests_can_edit: true,
         }
     }
 }
@@ -182,6 +192,8 @@ impl Editor {
             failed: 0,
             server: host,
             id: None,
+            can_edit: true,
+            removed: 0,
             peers: BTreeMap::new(),
             highlights: vec![],
             last_cursor: None,
@@ -208,6 +220,7 @@ impl Editor {
             form.password.clone(),
         ) {
             Ok(server) => {
+                server.set_guest_access(self.coop_form.guests_can_edit);
                 let address = format!("127.0.0.1:{}", server.port());
                 // From here on, edits are collected for the server.
                 self.doc.session.go_online();
@@ -261,20 +274,26 @@ impl Editor {
                     client,
                     token,
                     applied,
+                    can_edit,
                     map,
                     peers,
                 }) => {
                     coop.id = Some(client);
                     let returned = coop.resume.replace(Resume { client, token }).is_some();
                     coop.failed = 0;
+                    coop.can_edit = can_edit;
                     // The others have to hear about them again.
                     (coop.last_cursor, coop.last_held) = (None, None);
-                    let peer = |p: PeerInfo| (p.client, Peer::new(p.name, p.cursor, p.held));
+                    let peer = |p: PeerInfo| {
+                        let peer = Peer::new(p.name, p.can_edit, p.cursor, p.held);
+                        (p.client, peer)
+                    };
                     coop.peers = peers.into_iter().map(peer).collect();
                     if let Some(map) = map {
                         if returned {
                             if let Some(session) = self.shared_session() {
                                 session.rejoin(*map, client, applied);
+                                session.set_read_only(!can_edit);
                             }
                             self.notify("Coop: connected again".into());
                             continue;
@@ -287,8 +306,12 @@ impl Editor {
                     }
                     if let Some(session) = self.shared_session() {
                         session.set_client(client);
+                        session.set_read_only(!can_edit);
                     }
-                    self.notify("Coop: connected".into());
+                    self.notify(match can_edit {
+                        true => "Coop: connected".into(),
+                        false => "Coop: connected. You can only watch.".into(),
+                    });
                 }
                 Ok(ToClient::Op { client, seq, op }) => {
                     if coop.id == Some(client) {
@@ -333,10 +356,35 @@ impl Editor {
                         peer.latency = Some(millis);
                     }
                 }
-                Ok(ToClient::Joined { client, name }) => {
+                Ok(ToClient::Joined {
+                    client,
+                    name,
+                    can_edit,
+                }) => {
                     self.log.push(format!("Coop: {name} joined"));
                     self.message = Some((format!("{name} joined"), Instant::now()));
-                    coop.peers.insert(client, Peer::new(name, None, None));
+                    coop.peers
+                        .insert(client, Peer::new(name, can_edit, None, None));
+                }
+                Ok(ToClient::Access { client, can_edit }) => {
+                    if let Some(peer) = coop.peers.get_mut(&client) {
+                        peer.can_edit = can_edit;
+                    }
+                    if coop.id == Some(client) && coop.can_edit != can_edit {
+                        coop.can_edit = can_edit;
+                        if let Some(session) = self.shared_session() {
+                            session.set_read_only(!can_edit);
+                        }
+                        self.notify(match can_edit {
+                            true => "Coop: The host lets you edit now.".into(),
+                            false => "Coop: The host only lets you watch now.".into(),
+                        });
+                    }
+                }
+                Ok(ToClient::Denied { seq }) => {
+                    if let Some(session) = self.shared_session() {
+                        session.deny(seq);
+                    }
                 }
                 Ok(ToClient::Left { client }) => {
                     if let Some(peer) = coop.peers.remove(&client) {
@@ -346,6 +394,15 @@ impl Editor {
                 Ok(
                     ToClient::Rejected(_) | ToClient::Closed | ToClient::Ping | ToClient::Pong(_),
                 ) => {}
+            }
+        }
+        if self.shared_session().is_some_and(Session::take_refused) {
+            let text = "Coop: You can only watch. The host can let you edit.";
+            let again = |(old, time): &(String, Instant)| {
+                old == text && time.elapsed() < Duration::from_secs(3)
+            };
+            if !self.message.as_ref().is_some_and(again) {
+                self.notify(text.into());
             }
         }
         if let Some(coop) = &mut self.coop {
@@ -438,8 +495,9 @@ impl Editor {
             ui.add(DragValue::new(&mut form.port).range(1024..=65535));
             host = ui.button("Host this map").clicked();
         });
+        checkbox(ui, &mut form.guests_can_edit, "Guests can edit");
         ui.small("Only this map is shared, not the ones in other tabs.");
-        ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone with it can edit.");
+        ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone with it can join.");
         ui.separator();
         ui.horizontal(|ui| {
             ui.add(
@@ -475,6 +533,7 @@ impl Editor {
             }
             (_, None) => ui.label("Connecting..."),
             (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
+            (None, _) if !coop.can_edit => ui.label("Connected. You can only watch."),
             (None, _) => ui.label("Connected"),
         };
         if let Some(name) = name {
@@ -487,8 +546,10 @@ impl Editor {
             ui.weak(format!("Your ping: {latency} ms"));
         }
         let mut jump = None;
+        let mut remove = None;
         for (id, peer) in &coop.peers {
             ui.horizontal(|ui| {
+                let server = coop.server.as_ref().filter(|_| coop.id.is_some());
                 ui.colored_label(peer_color(*id), &peer.name);
                 if let Some(latency) = peer.latency {
                     ui.weak(format!("{latency} ms"));
@@ -500,7 +561,40 @@ impl Editor {
                         .then_some(cursor.position)
                         .or(jump);
                 }
+                if let Some(server) = server {
+                    let mut can_edit = peer.can_edit;
+                    if checkbox(ui, &mut can_edit, "Edit").changed() {
+                        server.set_access(*id, can_edit);
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(*id);
+                    }
+                } else if !peer.can_edit {
+                    ui.weak("watches");
+                }
             });
+        }
+        if let Some(server) = &coop.server {
+            if let Some(id) = remove {
+                server.remove(id);
+                coop.removed += 1;
+            }
+            if checkbox(
+                ui,
+                &mut self.coop_form.guests_can_edit,
+                "New guests can edit",
+            )
+            .changed()
+            {
+                server.set_guest_access(self.coop_form.guests_can_edit);
+            }
+            if coop.removed > 0 {
+                let button = ui.small_button("Let removed people join again");
+                if button.clicked() {
+                    server.forget_removed();
+                    coop.removed = 0;
+                }
+            }
         }
         if coop.peers.is_empty() && coop.is_connected() {
             ui.weak("Nobody else is here yet.");

@@ -7,9 +7,9 @@ use crate::Op;
 use crate::session::{CLIENT_SHIFT, highest_id};
 use ddmap::{Id, Map, Tiles};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 9;
+const PROTOCOL: u32 = 10;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -50,8 +50,10 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// After how much silence a client that has the map gives up a connection, to make a new one
 const SILENCE: Duration = Duration::from_secs(15);
-/// How long stopping waits for the others to hear about it
+/// How long the others have to hear that the session is over, or that they were removed
 const GOODBYE: Duration = Duration::from_secs(1);
+
+const REMOVED: &str = "The host has removed you from the session.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -160,6 +162,7 @@ pub struct PeerInfo {
     pub name: String,
     pub cursor: Option<Cursor>,
     pub held: Option<Held>,
+    pub can_edit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +202,8 @@ pub enum ToClient {
         token: u64,
         /// The last edit from before the connection was lost that is part of the map
         applied: u64,
+        /// Otherwise this client can only watch.
+        can_edit: bool,
         /// Missing for the host, who already has it
         map: Option<Box<Map>>,
         peers: Vec<PeerInfo>,
@@ -226,6 +231,7 @@ pub enum ToClient {
     Joined {
         client: u32,
         name: String,
+        can_edit: bool,
     },
     Left {
         client: u32,
@@ -236,6 +242,15 @@ pub enum ToClient {
     Pong(u32),
     /// The session is over.
     Closed,
+    /// The host has decided whether somebody can edit, which can also be the receiver.
+    Access {
+        client: u32,
+        can_edit: bool,
+    },
+    /// An edit was not accepted, as this client can only watch.
+    Denied {
+        seq: u64,
+    },
 }
 
 impl ToClient {
@@ -325,6 +340,16 @@ enum Event {
     Left {
         client: u32,
     },
+    /// From the host, like all of the following
+    SetAccess {
+        client: u32,
+        can_edit: bool,
+    },
+    SetGuestAccess(bool),
+    Remove {
+        client: u32,
+    },
+    ForgetRemoved,
     Stop,
 }
 
@@ -356,6 +381,9 @@ impl Server {
                 map,
                 clients: HashMap::new(),
                 departed: HashMap::new(),
+                guests_can_edit: true,
+                watching: HashSet::new(),
+                removed: HashSet::new(),
                 host_token,
             }
             .run(receiver)
@@ -382,6 +410,26 @@ impl Server {
 
     pub fn host_token(&self) -> u64 {
         self.host_token
+    }
+
+    /// Lets somebody edit, or only watch. The latter also applies when they join again.
+    pub fn set_access(&self, client: u32, can_edit: bool) {
+        let _ = self.events.send(Event::SetAccess { client, can_edit });
+    }
+
+    /// Whether those who join from now on can edit, which they can by default
+    pub fn set_guest_access(&self, can_edit: bool) {
+        let _ = self.events.send(Event::SetGuestAccess(can_edit));
+    }
+
+    /// Ends somebody's connection and lets nobody join from their address any more.
+    pub fn remove(&self, client: u32) {
+        let _ = self.events.send(Event::Remove { client });
+    }
+
+    /// Lets those who were removed join again.
+    pub fn forget_removed(&self) {
+        let _ = self.events.send(Event::ForgetRemoved);
     }
 }
 
@@ -508,14 +556,28 @@ struct Member {
     token: u64,
     /// Number of the last edit that has arrived
     applied: u64,
+    can_edit: bool,
+    is_host: bool,
+    address: IpAddr,
+}
+
+/// Somebody who has left, but may come back
+struct Departed {
+    token: u64,
+    applied: u64,
+    can_edit: bool,
 }
 
 /// The thread that owns the map. Handling one event after the other is what orders the edits.
 struct Room {
     map: Map,
     clients: HashMap<u32, Member>,
-    /// Token and last edit of those who have left, as they may come back
-    departed: HashMap<u32, (u64, u64)>,
+    departed: HashMap<u32, Departed>,
+    guests_can_edit: bool,
+    /// Addresses of those who can only watch, even if they join as somebody new
+    watching: HashSet<IpAddr>,
+    /// Addresses of those who may not join any more
+    removed: HashSet<IpAddr>,
     host_token: u64,
 }
 
@@ -532,12 +594,17 @@ impl Room {
                 Event::Message { client, message } if self.clients.contains_key(&client) => {
                     match message {
                         ToServer::Op { seq, op } => {
+                            let Some(member) = self.clients.get_mut(&client) else {
+                                continue;
+                            };
+                            member.applied = seq;
+                            if !member.can_edit {
+                                self.send(client, &ToClient::Denied { seq });
+                                continue;
+                            }
                             // Impossible operations are passed on as well. They have no effect
                             // anywhere, but the sender has to learn that they are done.
                             op.apply(&mut self.map);
-                            if let Some(member) = self.clients.get_mut(&client) {
-                                member.applied = seq;
-                            }
                             self.broadcast(None, &ToClient::Op { client, seq, op });
                         }
                         ToServer::Cursor { time, cursor } if cursor.is_valid() => {
@@ -558,7 +625,7 @@ impl Room {
                             self.broadcast(Some(client), &ToClient::Held { client, held });
                         }
                         ToServer::Ping { time, latency } => {
-                            self.answer_ping(client, time);
+                            self.send(client, &ToClient::Pong(time));
                             if let Some(millis) = latency {
                                 self.broadcast(Some(client), &ToClient::Latency { client, millis });
                             }
@@ -571,6 +638,10 @@ impl Room {
                 }
                 Event::Message { .. } => {}
                 Event::Left { client } => self.leave(client),
+                Event::SetAccess { client, can_edit } => self.set_access(client, can_edit),
+                Event::SetGuestAccess(can_edit) => self.guests_can_edit = can_edit,
+                Event::Remove { client } => self.remove(client),
+                Event::ForgetRemoved => self.removed.clear(),
                 Event::Stop => break,
             }
         }
@@ -600,7 +671,11 @@ impl Room {
     }
 
     fn join(&mut self, client: u32, login: Login, resume: Option<Resume>, stream: TcpStream) {
-        let mut applied = Some(0);
+        let is_host = login.host_token == Some(self.host_token);
+        let address = stream
+            .peer_addr()
+            .map_or(Ipv4Addr::UNSPECIFIED.into(), |a| a.ip());
+        let mut known = None;
         if let Some(old) = resume {
             // The end of the old connection may not have been noticed yet. Nothing that still
             // arrives through it counts from now on.
@@ -608,12 +683,14 @@ impl Room {
             if self.clients.get(&old.client).is_some_and(is_same) {
                 self.leave(old.client);
             }
-            let known = self.departed.get(&old.client);
-            applied = known.filter(|d| d.0 == old.token).map(|d| d.1);
+            let departed = self.departed.get(&old.client);
+            known = departed.filter(|d| d.token == old.token);
         }
         let problem = if self.clients.len() >= MAX_CLIENTS {
             Some("The session is full.")
-        } else if applied.is_none() {
+        } else if known.is_none() && !is_host && self.removed.contains(&address) {
+            Some(REMOVED)
+        } else if known.is_none() && resume.is_some() {
             Some("The host has started a new session.")
         } else {
             None
@@ -622,7 +699,9 @@ impl Room {
             std::thread::spawn(move || reject(stream, problem));
             return;
         }
-        let applied = applied.unwrap_or_default();
+        let applied = known.map_or(0, |d| d.applied);
+        let by_default = self.guests_can_edit && !self.watching.contains(&address);
+        let can_edit = is_host || known.map_or(by_default, |d| d.can_edit);
         let token = random_token();
         let name: String = login
             .name
@@ -635,11 +714,11 @@ impl Room {
         } else {
             name
         };
-        let is_host = login.host_token == Some(self.host_token);
         let welcome = ToClient::Welcome {
             client,
             token,
             applied,
+            can_edit,
             map: (!is_host || resume.is_some()).then(|| Box::new(self.map.clone())),
             peers: self
                 .clients
@@ -649,6 +728,7 @@ impl Room {
                     name: m.name.clone(),
                     cursor: m.cursor,
                     held: m.held.clone(),
+                    can_edit: m.can_edit,
                 })
                 .collect(),
         };
@@ -679,6 +759,7 @@ impl Room {
             &ToClient::Joined {
                 client,
                 name: name.clone(),
+                can_edit,
             },
         );
         self.clients.insert(
@@ -692,6 +773,9 @@ impl Room {
                 stream,
                 token,
                 applied,
+                can_edit,
+                is_host,
+                address,
             },
         );
     }
@@ -699,16 +783,57 @@ impl Room {
     fn leave(&mut self, client: u32) {
         if let Some(member) = self.clients.remove(&client) {
             let _ = member.stream.shutdown(Shutdown::Both);
-            self.departed.insert(client, (member.token, member.applied));
+            let departed = Departed {
+                token: member.token,
+                applied: member.applied,
+                can_edit: member.can_edit,
+            };
+            self.departed.insert(client, departed);
             self.broadcast(None, &ToClient::Left { client });
         }
     }
 
-    fn answer_ping(&mut self, client: u32, time: u32) {
-        if let (Some(member), Ok(frame)) =
-            (self.clients.get(&client), encode(&ToClient::Pong(time)))
-        {
-            let _ = member.queue.try_send(Arc::new(frame));
+    fn set_access(&mut self, client: u32, can_edit: bool) {
+        let Some(member) = self.clients.get_mut(&client).filter(|m| !m.is_host) else {
+            return;
+        };
+        member.can_edit = can_edit;
+        match can_edit {
+            true => self.watching.remove(&member.address),
+            false => self.watching.insert(member.address),
+        };
+        self.broadcast(None, &ToClient::Access { client, can_edit });
+    }
+
+    /// In contrast to those who leave, they cannot come back.
+    fn remove(&mut self, client: u32) {
+        if self.clients.get(&client).is_none_or(|m| m.is_host) {
+            return;
+        }
+        self.send(client, &ToClient::Rejected(REMOVED.into()));
+        if let Some(member) = self.clients.remove(&client) {
+            self.removed.insert(member.address);
+            // They normally close the connection when they get the message.
+            std::thread::spawn(move || {
+                let stream = member.stream;
+                drop(member.queue);
+                std::thread::sleep(GOODBYE);
+                let _ = stream.shutdown(Shutdown::Both);
+            });
+            self.broadcast(None, &ToClient::Left { client });
+        }
+    }
+
+    /// Sends something to a single client.
+    fn send(&mut self, client: u32, message: &ToClient) {
+        let Some(member) = self.clients.get(&client) else {
+            return;
+        };
+        let Ok(frame) = encode(message) else { return };
+        let sent = member.queue.try_send(Arc::new(frame)).is_ok();
+        // Without the answer to an edit, their map would stay different.
+        if !sent && matches!(message, ToClient::Denied { .. }) {
+            self.leave(client);
         }
     }
 

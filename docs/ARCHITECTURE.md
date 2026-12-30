@@ -47,6 +47,10 @@ the number of the last edit it got from everybody who left, and sends it togethe
 the pending edits after it are applied again and sent, so none is lost or done twice. A server that is
 stopped says so, and then nobody tries to come back.
 
+The server decides who can edit. It answers edits of those who can only watch with a refusal, and their
+editor takes them back. Only the hosting editor can change this or remove somebody, as it calls the
+server directly. There are no messages for it that others could send.
+
 To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
 ping. It delays both directions, unevenly, and only affects the own connection.
 

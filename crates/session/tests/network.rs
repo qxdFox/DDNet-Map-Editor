@@ -520,3 +520,120 @@ fn coming_back_needs_the_same_session() {
     let (_b, ..) = join(&server, "b");
     while !matches!(next(&a).unwrap(), ToClient::Joined { name, .. } if name == "b") {}
 }
+
+#[test]
+fn guests_who_only_watch_cannot_change_anything() {
+    let map = Map::default_map();
+    let localhost = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(map.clone(), localhost, 0, "secret".into()).unwrap();
+    let (a, a_id, mut a_session) = join(&server, "a");
+    let (b, b_id, mut b_session) = join(&server, "b");
+    paint(&mut a_session, &a, 1, 1);
+    sync(&a, a_id, &mut a_session, 1);
+    sync(&b, b_id, &mut b_session, 1);
+    server.set_access(a_id, false);
+    // Edits from before the message has arrived are reverted, also if somebody ignores it.
+    for x in 1..20 {
+        paint(&mut a_session, &a, x, 9);
+    }
+    let mut denied = 0;
+    while denied < 19 {
+        match next(&a).unwrap() {
+            ToClient::Access { client, can_edit } => {
+                assert_eq!((client, can_edit), (a_id, false));
+                a_session.set_read_only(true);
+            }
+            ToClient::Denied { seq } => {
+                a_session.deny(seq);
+                denied += 1;
+            }
+            ToClient::Op { .. } => panic!("was accepted"),
+            _ => {}
+        }
+    }
+    assert!(a_session.map() == b_session.map());
+    // Only the first one is left to be undone, which is not possible either.
+    assert_eq!(a_session.history().0.count(), 1);
+    assert!(!a_session.undo() && a_session.take_refused());
+    assert!(a_session.take_outbox().is_empty());
+    // Those who join as somebody new cannot get around it.
+    let c = Client::connect(
+        format!("127.0.0.1:{}", server.port()),
+        login("c", "secret"),
+        None,
+        || {},
+    );
+    let welcome = next(&c);
+    assert!(matches!(
+        welcome,
+        Ok(ToClient::Welcome {
+            can_edit: false,
+            ..
+        })
+    ));
+    // The others can still edit, and it can be allowed again.
+    paint(&mut b_session, &b, 2, 5);
+    sync(&a, a_id, &mut a_session, 1);
+    server.set_access(a_id, true);
+    while !matches!(next(&a).unwrap(), ToClient::Access { can_edit: true, .. }) {}
+    a_session.set_read_only(false);
+    paint(&mut a_session, &a, 3, 6);
+    sync(&a, a_id, &mut a_session, 1);
+    sync(&b, b_id, &mut b_session, 2);
+    assert!(a_session.map() == b_session.map());
+    assert!(a_session.undo());
+}
+
+#[test]
+fn removed_people_stay_out() {
+    let map = Map::default_map();
+    let localhost = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(map, localhost, 0, "secret".into()).unwrap();
+    let connect = |host_token, resume| {
+        let login = Login {
+            host_token,
+            ..login("x", "secret")
+        };
+        let address = format!("127.0.0.1:{}", server.port());
+        Client::connect(address, login, resume, || {})
+    };
+    let host = connect(Some(server.host_token()), None);
+    let Ok(ToClient::Welcome {
+        client: host_id, ..
+    }) = next(&host)
+    else {
+        panic!("not welcome")
+    };
+    let a = connect(None, None);
+    let Ok(ToClient::Welcome { client, token, .. }) = next(&a) else {
+        panic!("not welcome")
+    };
+    server.remove(host_id);
+    server.set_access(host_id, false);
+    server.remove(client);
+    let ended = |client: &Client| {
+        loop {
+            match next(client) {
+                Ok(message) => assert!(!matches!(message, ToClient::Welcome { .. })),
+                Err(ended) => break ended,
+            }
+        }
+    };
+    let refused = Ended::Refused("The host has removed you from the session.".into());
+    assert_eq!(ended(&a), refused);
+    for resume in [None, Some(Resume { client, token })] {
+        assert_eq!(ended(&connect(None, resume)), refused);
+    }
+    // The host cannot be removed.
+    while !matches!(next(&host).unwrap(), ToClient::Left { client: left } if left == client) {}
+    server.forget_removed();
+    server.set_guest_access(false);
+    let welcome = next(&connect(None, None));
+    assert!(matches!(
+        welcome,
+        Ok(ToClient::Welcome {
+            can_edit: false,
+            ..
+        })
+    ));
+}
