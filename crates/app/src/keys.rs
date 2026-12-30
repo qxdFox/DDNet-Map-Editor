@@ -4,6 +4,7 @@
 use eframe::UserEvent;
 use eframe::egui::{Vec2, vec2};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
@@ -32,6 +33,7 @@ pub type Queue = Arc<Mutex<Vec<Raw>>>;
 pub struct Listener<'a> {
     pub inner: eframe::EframeWinitApplication<'a>,
     pub queue: Queue,
+    pub limit: crate::pace::Limit,
 }
 
 impl Listener<'_> {
@@ -91,6 +93,7 @@ impl ApplicationHandler<UserEvent> for Listener<'_> {
                 self.click(name, steps.x);
             }
             WindowEvent::Focused(false) => self.add(Raw::Away),
+            WindowEvent::RedrawRequested if !self.limit.allows(Instant::now()) => return,
             _ => {}
         }
         self.inner.window_event(event_loop, id, event);
@@ -116,6 +119,7 @@ impl ApplicationHandler<UserEvent> for Listener<'_> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        crate::pace::noticed();
         self.inner.user_event(event_loop, event);
     }
 

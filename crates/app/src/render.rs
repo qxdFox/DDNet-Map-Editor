@@ -19,6 +19,10 @@ use wgpu::util::DeviceExt;
 
 /// Tile layers are drawn in parts of this size, as positions in bigger ones would be inaccurate.
 const CHUNK: u32 = 4096;
+/// Tiles next to each other of which is known whether there are any
+const PART: u32 = 8;
+/// With more of these in the view, looking for empty ones would take too long.
+const MANY_PARTS: usize = 1024;
 /// Blocks of tiles next to each other in a texture, also in `shader.wgsl`
 const PAGE: u32 = 16;
 const PAGE_BLOCKS: u32 = PAGE * PAGE;
@@ -70,6 +74,8 @@ struct TileBuffer {
     /// How many blocks are in `cells`, and how many fit
     used: u32,
     capacity: u32,
+    /// Which parts of each used block have tiles, with a bit for each 8x8 of them
+    filled: Vec<u64>,
 }
 
 /// The size of a texture for some blocks
@@ -233,6 +239,63 @@ impl Scene<'_> {
 
 pub fn is_physics(layer: &Layer) -> bool {
     layer.tiles().is_some_and(|t| t.kind.is_physics())
+}
+
+/// Which of the 8x8 parts of a block have tiles
+fn filled_parts(cells: &[Cell]) -> u64 {
+    let mut filled = 0;
+    for (i, cell) in cells.iter().enumerate() {
+        if *cell != Cell::default() {
+            let [x, y] = [i as u32 % BLOCK, i as u32 / BLOCK].map(|v| v / PART);
+            filled |= 1 << (y * (BLOCK / PART) + x);
+        }
+    }
+    filled
+}
+
+/// Where the tiles of a layer are
+struct Filled<'a> {
+    size: [u32; 2],
+    /// See `TileBuffer`
+    places: &'a [u32],
+    parts: &'a [u64],
+}
+
+impl Filled<'_> {
+    /// The smallest area, from the first tile to the one after the last, that has all tiles in the
+    /// view. Its left and right side and its top and bottom are given in tiles of the layer.
+    fn visible_part(&self, view: [[f32; 2]; 2]) -> Option<[[u32; 2]; 2]> {
+        const SIDE: u32 = BLOCK / PART;
+        let columns = self.size[0].div_ceil(BLOCK);
+        let range = |i: usize| {
+            let [start, end] = view[i].map(|v| v.max(0.0) / PART as f32);
+            start as u32..(end.ceil() as u32).min(self.size[i].div_ceil(PART))
+        };
+        let (xs, ys) = (range(0), range(1));
+        let mut area: Option<[[u32; 2]; 2]> = None;
+        if xs.len() * ys.len() > MANY_PARTS {
+            area = Some([[xs.start, ys.start], [xs.end, ys.end]]);
+        } else {
+            for [x, y] in ys.flat_map(|y| xs.clone().map(move |x| [x, y])) {
+                let place = self.places[(y / SIDE * columns + x / SIDE) as usize];
+                let Some(used) = place.checked_sub(1) else {
+                    continue;
+                };
+                let bit = y % SIDE * SIDE + x % SIDE;
+                if self.parts[used as usize] >> bit & 1 == 0 {
+                    continue;
+                }
+                let [min, max] = area.unwrap_or([[x, y], [x + 1, y + 1]]);
+                area = Some([
+                    [min[0].min(x), min[1].min(y)],
+                    [max[0].max(x + 1), max[1].max(y + 1)],
+                ]);
+            }
+        }
+        let [min, max] = area?;
+        let max = [0, 1].map(|i| (max[i] * PART).min(self.size[i]));
+        Some([min.map(|v| v * PART), max])
+    }
 }
 
 fn cell_bytes(kind: TilesKind, cell: Cell) -> [u8; 4] {
@@ -614,6 +677,7 @@ impl Renderer {
         });
         buffer.places = places;
         buffer.used = count;
+        buffer.filled = vec![0; count as usize];
         let whole = wgpu::Extent3d {
             width: columns,
             height: rows,
@@ -628,9 +692,11 @@ impl Renderer {
             let mut data = vec![0; row * (whole.height * whole.depth_or_array_layers) as usize];
             data.par_chunks_exact_mut(row_of_blocks)
                 .zip(used.par_chunks(PAGE as usize))
-                .for_each(|(out, blocks)| {
+                .zip(buffer.filled.par_chunks_mut(PAGE as usize))
+                .for_each(|((out, blocks), filled)| {
                     for (i, block) in blocks.iter().enumerate() {
                         let cells = tiles.read_block(*block);
+                        filled[i] = filled_parts(&cells);
                         let rows = cells.chunks_exact(BLOCK as usize);
                         for (y, cells) in rows.enumerate() {
                             let start = y * row + i * BLOCK as usize * 4;
@@ -690,6 +756,7 @@ impl Renderer {
             bind,
             used: 0,
             capacity,
+            filled: vec![],
         }
     }
 
@@ -722,6 +789,7 @@ impl Renderer {
                     return self.upload_blocks(id, tiles, true);
                 }
                 buffer.used += 1;
+                buffer.filled.push(0);
                 *place = buffer.used;
                 let at = [block[0], block[1], 0];
                 let place = place.to_ne_bytes();
@@ -730,6 +798,7 @@ impl Renderer {
             let cells = tiles.read_block(block);
             let data: Vec<_> = cells.iter().map(|c| cell_bytes(tiles.kind, *c)).collect();
             let n = *place - 1;
+            buffer.filled[n as usize] = filled_parts(&cells);
             let at = [n % PAGE * BLOCK, n / PAGE % PAGE * BLOCK, n / PAGE_BLOCKS];
             let data = data.as_flattened();
             write_texture(&self.queue, &buffer.cells, at, data, single(BLOCK));
@@ -1052,38 +1121,46 @@ impl Renderer {
         let Some(buffer) = self.map.tiles.get(&id).filter(|b| b.used > 0) else {
             return start..start;
         };
-        let [width, height] = buffer.size;
+        // Layers without tiles in the view would take as long to draw as full ones.
+        let tiles = [0, 1].map(|i| {
+            let start = view[i] / 32.0 - position[i];
+            [start, start + view[i + 2] / 32.0]
+        });
+        let filled = Filled {
+            size: buffer.size,
+            places: &buffer.places,
+            parts: &buffer.filled,
+        };
+        let Some([min, max]) = filled.visible_part(tiles) else {
+            return start..start;
+        };
         let firsts = || {
-            let rows = (0..height).step_by(CHUNK as usize);
-            rows.flat_map(|y| (0..width).step_by(CHUNK as usize).map(move |x| [x, y]))
+            let rows = (min[1]..max[1]).step_by(CHUNK as usize);
+            rows.flat_map(|y| {
+                (min[0]..max[0])
+                    .step_by(CHUNK as usize)
+                    .map(move |x| [x, y])
+            })
         };
         let mut draws = vec![];
         for (texture, arrows) in passes {
             for first in firsts() {
-                let origin = [0, 1].map(|i| first[i] as f32 + position[i]);
-                let size = [0, 1].map(|i| (buffer.size[i] - first[i]).min(CHUNK) as f32);
-                let outside = (0..2).any(|i| {
-                    origin[i] * 32.0 > view[i] + view[i + 2]
-                        || (origin[i] + size[i]) * 32.0 < view[i]
-                });
-                if !outside {
-                    let uniform = DrawUniform {
-                        view,
-                        color,
-                        origin,
-                        size,
-                        arrows,
-                        first: first.map(|v| v as f32),
-                        ..Zeroable::zeroed()
-                    };
-                    draws.push((
-                        Item::Tiles {
-                            texture: texture.clone(),
-                            cells: buffer.bind.clone(),
-                        },
-                        uniform,
-                    ));
-                }
+                let uniform = DrawUniform {
+                    view,
+                    color,
+                    origin: [0, 1].map(|i| first[i] as f32 + position[i]),
+                    size: [0, 1].map(|i| (max[i] - first[i]).min(CHUNK) as f32),
+                    arrows,
+                    first: first.map(|v| v as f32),
+                    ..Zeroable::zeroed()
+                };
+                draws.push((
+                    Item::Tiles {
+                        texture: texture.clone(),
+                        cells: buffer.bind.clone(),
+                    },
+                    uniform,
+                ));
             }
         }
         draws
@@ -1417,5 +1494,53 @@ impl CallbackTrait for Paint {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_tiles_in_the_view_are_drawn() {
+        let mut tiles = Tiles::new(TilesKind::Tiles, 150, 100);
+        let places = [[3u32, 5], [60, 5], [70, 90], [149, 99], [100, 40]];
+        let cell = Cell {
+            index: 1,
+            ..Cell::default()
+        };
+        for [x, y] in places {
+            tiles.set(x as i32, y as i32, cell);
+        }
+        let [columns, rows] = tiles.block_counts();
+        let (mut order, mut parts) = (vec![], vec![]);
+        for block in (0..rows).flat_map(|y| (0..columns).map(move |x| [x, y])) {
+            if tiles.is_block_empty(block) {
+                order.push(0);
+            } else {
+                parts.push(filled_parts(&tiles.read_block(block)));
+                order.push(parts.len() as u32);
+            }
+        }
+        let filled = Filled {
+            size: [150, 100],
+            places: &order,
+            parts: &parts,
+        };
+        for (x, y) in (-40..160).flat_map(|x| (-30..110).map(move |y| (x, y))) {
+            let view = [[x as f32, x as f32 + 33.5], [y as f32, y as f32 + 20.5]];
+            let area = filled.visible_part(view);
+            for tile in places {
+                let sees = (0..2).all(|i| {
+                    let start = tile[i] as f32;
+                    start < view[i][1] && start + 1.0 > view[i][0]
+                });
+                let drawn = area
+                    .is_some_and(|[min, max]| (0..2).all(|i| (min[i]..max[i]).contains(&tile[i])));
+                assert!(drawn || !sees, "{tile:?} in {view:?}");
+            }
+            assert!(area.is_none_or(|[_, max]| max[0] <= 150 && max[1] <= 100));
+        }
+        assert_eq!(filled.visible_part([[10.0, 40.0], [10.0, 40.0]]), None);
     }
 }

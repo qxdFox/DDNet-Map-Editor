@@ -891,15 +891,17 @@ impl Editor {
         };
         let seconds = play.drawn.elapsed().as_secs_f32();
         play.drawn = Instant::now();
-        play.effects.update(seconds, &play.game.collision);
-        let progress = play.progress();
-        play.effects.trails(&play.game, progress, seconds);
-        let play = &*play;
         let group = game_group.map(|g| g.props.clone()).unwrap_or_default();
         let t = Transform {
             view: self.doc.camera.view(&group, aspect),
             window,
         };
+        let [x, y, w, h] = t.view;
+        let view = Rect::from_min_size(pos2(x, y), vec2(w, h));
+        play.effects.update(seconds, &play.game.collision, view);
+        let progress = play.progress();
+        play.effects.trails(&play.game, progress, seconds);
+        let play = &*play;
         play.draw(&painter, &t, client, &names);
         show(in_front);
         for order in [Order::Explosions, Order::General] {

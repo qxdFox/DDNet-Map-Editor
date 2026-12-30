@@ -6,11 +6,11 @@ use eframe::egui::*;
 use physics::{Collision, Event, Game, Prng, Weapon};
 use std::f32::consts::TAU;
 
-const BALL: Sprite = (Sheet::Particles, [1, 0, 1, 1]);
-const SMOKE: Sprite = (Sheet::Particles, [0, 1, 1, 1]);
-const SHELL: Sprite = (Sheet::Particles, [0, 2, 2, 2]);
-const EXPLOSION: Sprite = (Sheet::Particles, [0, 4, 4, 4]);
-const HIT: Sprite = (Sheet::Particles, [4, 1, 2, 2]);
+const BALL: Part = [1, 0, 1, 1];
+const SMOKE: Part = [0, 1, 1, 1];
+const SHELL: Part = [0, 2, 2, 2];
+const EXPLOSION: Part = [0, 4, 4, 4];
+const HIT: Part = [4, 1, 2, 2];
 pub const SPLATS: [Sprite; 3] = [
     (Sheet::Particles, [2, 0, 1, 1]),
     (Sheet::Particles, [3, 0, 1, 1]),
@@ -21,9 +21,11 @@ const FRICTION: f32 = 0.05;
 const MAX: usize = 4096;
 
 pub type Sprite = (Sheet, [u8; 4]);
+/// Its place in the picture of the particles
+type Part = [u8; 4];
 
 struct Particle {
-    sprite: Sprite,
+    part: Part,
     at: Vec2,
     speed: Vec2,
     age: f32,
@@ -51,6 +53,8 @@ pub struct Effects {
     random: Prng,
     /// How much of a step of the friction is over
     rest: f32,
+    /// What is near the view. There are no effects elsewhere, as huge maps have many bullets.
+    area: Rect,
     /// Seconds until bullets and grenades leave something behind again
     next_trail: [f32; 2],
 }
@@ -61,6 +65,7 @@ impl Effects {
             particles: Default::default(),
             random: Prng::new([1, 2]),
             rest: 0.0,
+            area: Rect::EVERYTHING,
             next_trail: [0.0; 2],
         }
     }
@@ -81,9 +86,9 @@ impl Effects {
     }
 
     /// A particle that stays where it is
-    fn still(&mut self, sprite: Sprite, at: Vec2, life: f32, size: f32) -> Particle {
+    fn still(&mut self, part: Part, at: Vec2, life: f32, size: f32) -> Particle {
         Particle {
-            sprite,
+            part,
             at,
             speed: Vec2::ZERO,
             age: 0.0,
@@ -98,6 +103,11 @@ impl Effects {
     }
 
     pub fn happen(&mut self, event: Event, collision: &Collision) {
+        let (Event::Explosion(at) | Event::HammerHit(at) | Event::Spawn(at) | Event::Gone(_, at)) =
+            event;
+        if !self.area.contains(pos2(at.x, at.y)) {
+            return;
+        }
         match event {
             Event::Explosion(at) => {
                 let at = vec2(at.x, at.y);
@@ -152,7 +162,7 @@ impl Effects {
                         life: self.between(0.3, 0.6),
                         size: self.between(24.0, 40.0),
                         tint: Color32::from_rgb(r, g, b),
-                        ..self.still(SPLATS[i % 3], vec2(at.x, at.y), 0.0, 0.0)
+                        ..self.still(SPLATS[i % 3].1, vec2(at.x, at.y), 0.0, 0.0)
                     };
                     self.add(Order::General, splat);
                 }
@@ -178,6 +188,9 @@ impl Effects {
             }
             let time = crate::items::flight_time(game, p, progress);
             let at = p.position(&game.settings, time);
+            if !self.area.contains(pos2(at.x, at.y)) {
+                continue;
+            }
             let old = p.position(&game.settings, time - 0.001);
             let way = vec2(old.x - at.x, old.y - at.y);
             let at = vec2(at.x, at.y);
@@ -199,7 +212,10 @@ impl Effects {
         }
     }
 
-    pub fn update(&mut self, seconds: f32, collision: &Collision) {
+    /// The view is the part of the world that is in the window.
+    pub fn update(&mut self, seconds: f32, collision: &Collision, view: Rect) {
+        // What comes into view should have its trail already.
+        self.area = view.expand2(view.size());
         let seconds = seconds.min(0.1);
         if seconds <= 0.0 {
             return;
@@ -226,10 +242,12 @@ impl Effects {
     }
 
     pub fn draw(&self, painter: &Painter, t: &Transform, pictures: &Pictures, order: Order) {
-        for p in self.particles[order as usize].iter().rev() {
-            let size = Vec2::splat(p.size * (1.0 - p.age / p.life));
-            pictures.draw(painter, t, p.sprite, p.at, size, p.angle, p.tint);
-        }
+        let particles = self.particles[order as usize].iter().rev();
+        let particles = particles.map(|p| {
+            let size = p.size * (1.0 - p.age / p.life);
+            (p.part, p.at, size, p.angle, p.tint)
+        });
+        pictures.draw_particles(painter, t, particles);
     }
 }
 

@@ -990,7 +990,6 @@ impl eframe::App for Editor {
         if (self.doc.animate || self.play.is_some()) && !hold_time {
             self.doc.millis +=
                 ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.doc.animation_speed;
-            ctx.request_repaint();
         }
 
         if self.is_loading() {

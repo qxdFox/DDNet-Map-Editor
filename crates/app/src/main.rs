@@ -77,6 +77,7 @@ fn main() -> eframe::Result {
     // Steady frames without waiting for the monitor, see pace.rs.
     options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     let event_loop = EventLoop::with_user_event().build()?;
+    pace::set_window(event_loop.create_proxy());
     let queue = keys::Queue::default();
     let editor_queue = queue.clone();
     let inner = eframe::create_native(
@@ -85,6 +86,10 @@ fn main() -> eframe::Result {
         Box::new(|cc| Ok(Box::new(app::Editor::new(cc, paths, editor_queue)))),
         &event_loop,
     );
-    event_loop.run_app(&mut keys::Listener { inner, queue })?;
+    event_loop.run_app(&mut keys::Listener {
+        inner,
+        queue,
+        limit: Default::default(),
+    })?;
     Ok(())
 }

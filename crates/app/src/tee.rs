@@ -258,14 +258,30 @@ fn sprite(
     angle: f32,
     tint: Color32,
 ) {
+    let mut mesh = Mesh::with_texture(picture.id());
+    add_sprite(&mut mesh, squares, part, at, size, angle, tint);
+    painter.add(mesh);
+}
+
+fn add_sprite(
+    mesh: &mut Mesh,
+    squares: [f32; 2],
+    part: [u8; 4],
+    at: Pos2,
+    size: Vec2,
+    angle: f32,
+    tint: Color32,
+) {
     let [x, y, w, h] = part.map(f32::from);
     let corner = |x: f32, y: f32| pos2(x / squares[0], y / squares[1]);
     let uv = Rect::from_min_max(corner(x, y), corner(x + w, y + h));
-    let mut mesh = Mesh::with_texture(picture.id());
     let rect = Rect::from_min_max(at - size / 2.0, at + size / 2.0);
+    let first = mesh.vertices.len();
     mesh.add_rect_with_uv(rect, uv, tint);
-    mesh.rotate(emath::Rot2::from_angle(angle), at);
-    painter.add(mesh);
+    let turn = emath::Rot2::from_angle(angle);
+    for vertex in &mut mesh.vertices[first..] {
+        vertex.pos = at + turn * (vertex.pos - at);
+    }
 }
 
 impl Pictures {
@@ -309,6 +325,27 @@ impl Pictures {
         let at = t.screen(at.into());
         let size = size / t.scale();
         sprite(painter, picture, squares, part, at, size, angle, tint);
+    }
+
+    /// Draws many particles at once, which is a lot faster than one by one.
+    pub fn draw_particles(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        particles: impl Iterator<Item = ([u8; 4], Vec2, f32, f32, Color32)>,
+    ) {
+        let mut mesh = Mesh::with_texture(self.particles.id());
+        for (part, at, size, angle, tint) in particles {
+            let size = size / t.scale();
+            let at = t.screen(at.into());
+            if painter.clip_rect().expand(size).contains(at) {
+                let size = Vec2::splat(size);
+                add_sprite(&mut mesh, [8.0; 2], part, at, size, angle, tint);
+            }
+        }
+        if !mesh.is_empty() {
+            painter.add(mesh);
+        }
     }
 
     /// Draws one of the emotes on the screen.
