@@ -569,17 +569,19 @@ impl Shared {
         let (messages, outgoing) = channel();
         let number = random_token();
         let control = (messages, stream.try_clone()?);
+        // Nothing may fail between creating the session and waiting for its end, or it would stay.
+        stream.set_read_timeout(Some(HOST_SILENCE))?;
+        let writer = stream.try_clone()?;
         let code = match self.create(previous, number, control) {
             Ok(code) => code,
             Err(problem) => {
+                (self.log)(format!("Somebody could not host: {problem}"));
                 let answer = encode(&ToHost::Unavailable(problem.into()))?;
                 stream.write_all(&sealer.seal(&answer))?;
                 return wait_for_end(stream);
             }
         };
         drop(visit);
-        stream.set_read_timeout(Some(HOST_SILENCE))?;
-        let writer = stream.try_clone()?;
         std::thread::scope(|scope| {
             scope.spawn(|| write_control(writer, sealer, outgoing));
             let closed = wait_for_close(&mut stream, &mut opener);
