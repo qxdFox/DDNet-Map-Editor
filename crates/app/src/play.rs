@@ -66,8 +66,8 @@ pub struct Play {
     /// Looks around without the tee.
     is_free: bool,
     zoom: f32,
-    /// The wheel to choose an emote from, while it is open
-    wheel: Option<emotes::Wheel>,
+    /// The wheel to choose an emote from
+    wheel: emotes::Wheel,
     /// How the editor was before
     editor_camera: Camera,
     grabbed: bool,
@@ -377,7 +377,7 @@ impl Play {
 
     fn set_free(&mut self, is_free: bool) {
         self.is_free = is_free;
-        self.wheel = None;
+        self.wheel.close();
     }
 }
 
@@ -457,7 +457,7 @@ impl Editor {
             position: self.doc.camera.position.into(),
             is_free: false,
             zoom,
-            wheel: None,
+            wheel: Default::default(),
             editor_camera: self.doc.camera.clone(),
             grabbed: false,
             menu: false,
@@ -672,8 +672,8 @@ impl Editor {
                 Raw::Mouse(delta) if aims => {
                     let number = |name| client.variables.number(name) as f32 / 100.0;
                     let sensitivity = number("inp_mousesens");
-                    if let Some(wheel) = &mut play.wheel {
-                        wheel.move_by(delta * number("ui_mousesens"));
+                    if play.wheel.is_open {
+                        play.wheel.move_by(delta * number("ui_mousesens"));
                     } else if play.is_free {
                         play.position += delta * sensitivity * play.zoom;
                     } else {
@@ -682,12 +682,12 @@ impl Editor {
                     }
                 }
                 #[cfg(feature = "script")]
-                Raw::Position(at) if aims => match &mut play.wheel {
-                    Some(wheel) => {
-                        wheel.mouse = Vec2::ZERO;
-                        wheel.move_by(at);
+                Raw::Position(at) if aims => match play.wheel.is_open {
+                    true => {
+                        play.wheel.mouse = Vec2::ZERO;
+                        play.wheel.move_by(at);
                     }
-                    None => client.set_aim(limit_aim(client, at).into()),
+                    false => client.set_aim(limit_aim(client, at).into()),
                 },
                 #[cfg(feature = "script")]
                 Raw::Position(_) => {}
@@ -698,7 +698,7 @@ impl Editor {
                 Raw::Key("escape", true) => {
                     if self.chat.is_open() {
                         self.chat.close();
-                    } else if play.wheel.take().is_none() && !self.console.open {
+                    } else if !play.wheel.close() && !self.console.open {
                         play.menu ^= true;
                     }
                 }
@@ -713,8 +713,8 @@ impl Editor {
             let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
                 return used;
             };
-            if client.shows_emotes() && play.wheel.is_none() && !play.is_free && aims {
-                play.wheel = Some(Default::default());
+            if client.shows_emotes() && !play.wheel.is_open && !play.is_free && aims {
+                play.wheel.is_open = true;
             } else if !client.shows_emotes() {
                 if let Some(command) = play.choose_emote(client) {
                     self.show_emote(&command);
@@ -906,10 +906,11 @@ impl Editor {
             play.effects.draw(&painter, &t, &play.pictures, order);
         }
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
-        if !play.menu && !play.is_free && play.wheel.is_none() {
+        if !play.menu && !play.is_free && !play.wheel.is_open {
             let points = window.width() / crate::camera::screen_size(aspect)[0];
             let at = window.center() + (Vec2::from(client.aim()) - camera_offset(client)) * points;
-            let size = Vec2::splat(64.0) * points;
+            // DDNet makes the diagonal of the picture that long.
+            let size = Vec2::splat(64.0 * std::f32::consts::FRAC_1_SQRT_2) * points;
             let weapon = play
                 .game
                 .tee(play.ids[client.active()])
@@ -925,9 +926,11 @@ impl Editor {
             play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
         play.draw_time(&painter, window, client);
-        if let Some(wheel) = &play.wheel {
+        if play.wheel.is_open {
             let has_eyes = client.variables.is_on("cl_eye_wheel");
-            wheel.draw(&painter, window, &play.pictures, has_eyes);
+            let cursor = &self.mouse_cursor;
+            play.wheel
+                .draw(&painter, window, &play.pictures, cursor, has_eyes);
         }
         if play.grabbed {
             ctx.set_cursor_icon(CursorIcon::None);

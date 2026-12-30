@@ -46,6 +46,12 @@ pub struct Pipette {
     image: Option<Arc<ColorImage>>,
 }
 
+impl Pipette {
+    pub fn is_waiting(&self) -> bool {
+        self.image.is_none()
+    }
+}
+
 impl Editor {
     pub fn toggle_pipette(&mut self) {
         if self.pipette.take().is_none() {

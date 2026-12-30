@@ -1,5 +1,5 @@
 //! Keeps the mouse in place while a number is dragged, so that it never reaches the edge of the
-//! screen. It is hidden and moved back to the middle of the window whenever it gets too far away,
+//! screen. It is moved back to the middle of the window whenever it gets too far away,
 //! while egui is told about a mouse that just goes on.
 //!
 //! Also makes numbers stop at their limits. egui only shows them that way, and one would have to
@@ -103,7 +103,7 @@ impl HeldMouse {
         }
     }
 
-    /// Has to come after everything that chooses a cursor.
+    /// Has to come after everything with numbers.
     pub fn update(&mut self, ctx: &Context) {
         self.number = ctx.dragged_id().and_then(|id| {
             let old = self.number.filter(|n| n.0 == id);
@@ -112,9 +112,11 @@ impl HeldMouse {
             let exact = ctx.data(|d| d.get_temp::<f64>(id)).is_some();
             (exact || old.is_some()).then(|| (id, stop_at_limit(ctx, id, old.is_some_and(|n| n.1))))
         });
-        if self.held.is_some() {
-            ctx.set_cursor_icon(CursorIcon::None);
-        }
+    }
+
+    /// Where the mouse stays for the user while it is held
+    pub fn place(&self) -> Option<Pos2> {
+        self.held.as_ref().map(|h| h.start)
     }
 }
 
@@ -195,7 +197,7 @@ mod tests {
         value: f64,
         mouse: Pos2,
         time: f64,
-        hidden: bool,
+        is_held: bool,
     }
 
     #[cfg(not(feature = "script"))]
@@ -207,7 +209,7 @@ mod tests {
                 value,
                 mouse: pos2(20.0, 20.0),
                 time: 0.0,
-                hidden: false,
+                is_held: false,
             };
             window.drag(0.0);
             window.drag(0.0);
@@ -233,7 +235,7 @@ mod tests {
                     self.mouse = *pos;
                 }
             }
-            self.hidden = output.platform_output.cursor_icon == CursorIcon::None;
+            self.is_held = self.held.place().is_some();
         }
 
         fn drag(&mut self, distance: f32) {
@@ -258,19 +260,19 @@ mod tests {
     fn numbers_can_be_dragged_on_and_on() {
         let mut window = Window::new(0.0);
         window.press(true);
-        assert!(!window.hidden);
+        assert!(!window.is_held);
         for _ in 0..500 {
             window.drag(10.0);
             assert!(window.mouse.x < 1000.0);
         }
         window.drag(0.0);
-        assert!(window.hidden);
+        assert!(window.is_held);
         let value = window.value;
         assert!((value - 5000.0).abs() < 20.0, "{value}");
         window.press(false);
         assert_eq!((window.value, window.mouse), (value, pos2(20.0, 20.0)));
         window.drag(0.0);
-        assert!(!window.hidden && window.value == value);
+        assert!(!window.is_held && window.value == value);
     }
 
     #[cfg(not(feature = "script"))]
@@ -283,14 +285,14 @@ mod tests {
                 window.drag(10.0 * direction);
             }
             assert_eq!(window.value, limit);
-            assert!(window.hidden);
+            assert!(window.is_held);
             // Back again, as slowly as possible
             for _ in 0..20 {
                 window.drag(-direction);
             }
             let moved = (window.value - limit).abs();
             assert!((17.0..=21.0).contains(&moved), "{moved}");
-            assert!(window.hidden);
+            assert!(window.is_held);
         }
     }
 }

@@ -6,6 +6,7 @@ use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
 use crate::keys::Queue;
 use crate::map_sizes::MapSizes;
+use crate::mouse_cursor::MouseCursor;
 use crate::render::Renderer;
 use crate::settings::{self, Settings};
 use crate::widgets::*;
@@ -120,7 +121,8 @@ pub struct Editor {
     pub picker_pinned: bool,
     /// The animation waits while its time is being edited.
     pub hold_time: bool,
-    held_mouse: HeldMouse,
+    pub held_mouse: HeldMouse,
+    pub mouse_cursor: MouseCursor,
     held_button: HeldButton,
     pub map_sizes: MapSizes,
     /// What is still being saved in the background, and tells when it is done
@@ -292,6 +294,7 @@ impl Editor {
             picker_pinned: false,
             hold_time: false,
             held_mouse: HeldMouse::default(),
+            mouse_cursor: MouseCursor::new(&cc.egui_ctx),
             held_button: HeldButton::default(),
             map_sizes: MapSizes::default(),
             exports: vec![],
@@ -1046,6 +1049,8 @@ impl eframe::App for Editor {
         if self.play.is_some() {
             self.show_more_settings();
             outline_text(ctx, background.0, background.1);
+            self.held_mouse.update(ctx);
+            self.show_mouse_cursor();
             return self.update_title();
         }
         self.quad_menu();
@@ -1061,6 +1066,7 @@ impl eframe::App for Editor {
         self.confirm_window();
         outline_text(ctx, background.0, background.1);
         self.held_mouse.update(ctx);
+        self.show_mouse_cursor();
         self.update_title();
     }
 }

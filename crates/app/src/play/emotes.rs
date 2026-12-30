@@ -2,6 +2,7 @@
 
 use super::Play;
 use crate::canvas::Transform;
+use crate::mouse_cursor::MouseCursor;
 use crate::tee::{Pictures, Sheet};
 use client::Client;
 use eframe::egui::*;
@@ -20,13 +21,19 @@ pub enum Choice {
     Eyes(Eyes),
 }
 
-/// The open wheel, with the place of the mouse in it. The height of the window is 600.
+/// The place of the mouse in the wheel stays when it closes. The height of the window is 600.
 #[derive(Default)]
 pub struct Wheel {
+    pub is_open: bool,
     pub mouse: Vec2,
 }
 
 impl Wheel {
+    /// Returns whether it was open.
+    pub fn close(&mut self) -> bool {
+        std::mem::take(&mut self.is_open)
+    }
+
     pub fn move_by(&mut self, delta: Vec2) {
         self.mouse += delta;
         let length = self.mouse.length();
@@ -49,7 +56,14 @@ impl Wheel {
         }
     }
 
-    pub fn draw(&self, painter: &Painter, window: Rect, pictures: &Pictures, has_eyes: bool) {
+    pub fn draw(
+        &self,
+        painter: &Painter,
+        window: Rect,
+        pictures: &Pictures,
+        cursor: &MouseCursor,
+        has_eyes: bool,
+    ) {
         let unit = window.height() / 600.0;
         let middle = window.center();
         let chosen = self.choice(has_eyes);
@@ -76,17 +90,18 @@ impl Wheel {
             }
             circle(30.0, shade);
         }
-        let size = Vec2::splat(24.0 * unit);
-        pictures.draw_cursor(painter, middle + self.mouse * unit, size);
+        cursor.draw_game(painter, middle + self.mouse * unit, 24.0 * unit);
     }
 }
 
 impl Play {
     /// The command for what is chosen in the wheel, which closes with it
     pub(super) fn choose_emote(&mut self, client: &Client) -> Option<String> {
-        let wheel = self.wheel.take()?;
+        if !self.wheel.close() {
+            return None;
+        }
         let has_eyes = client.variables.is_on("cl_eye_wheel");
-        Some(match wheel.choice(has_eyes)? {
+        Some(match self.wheel.choice(has_eyes)? {
             Choice::Picture(i) => format!("emoticon {i}"),
             Choice::Eyes(eyes) => {
                 let seconds = client.variables.number("cl_eye_duration");
@@ -143,5 +158,16 @@ mod tests {
         assert_eq!(choose(70.0, -1.0, true), Some(Choice::Eyes(Eyes::Normal)));
         assert_eq!(choose(-70.0, 0.0, true), Some(Choice::Eyes(Eyes::Surprise)));
         assert_eq!(choose(-70.0, 0.0, false), None);
+    }
+    #[test]
+    fn the_mouse_stays_when_the_wheel_closes() {
+        let mut wheel = Wheel {
+            is_open: true,
+            ..Default::default()
+        };
+        wheel.move_by(vec2(0.0, 150.0));
+        assert!(wheel.close());
+        assert!(!wheel.close());
+        assert_eq!(wheel.choice(true), Some(Choice::Picture(4)));
     }
 }

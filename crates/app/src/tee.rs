@@ -133,7 +133,6 @@ pub struct Pictures {
     particles: TextureHandle,
     extras: TextureHandle,
     emoticons: TextureHandle,
-    cursor: TextureHandle,
 }
 
 /// The angle of the hammer and the ninja sword while swinging
@@ -279,7 +278,6 @@ impl Pictures {
             particles: load("particles"),
             extras: load("extras"),
             emoticons: load("emoticons"),
-            cursor: load("gui_cursor"),
         }
     }
 
@@ -334,13 +332,6 @@ impl Pictures {
             angle,
             tint,
         );
-    }
-
-    /// The tip is at the position.
-    pub fn draw_cursor(&self, painter: &Painter, at: Pos2, size: Vec2) {
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let rect = Rect::from_min_size(at, size);
-        painter.image(self.cursor.id(), rect, uv, Color32::WHITE);
     }
 
     /// Draws a tee that stands there and looks to the left, with its middle at a position.

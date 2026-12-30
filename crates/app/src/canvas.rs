@@ -5,7 +5,7 @@ use crate::coop::peer_color;
 use crate::explanations::explain;
 use crate::keybinds::Bind;
 use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, QUAD_IMAGE, Renderer, Scene, peer_brush};
-use crate::widgets::{is_free, line_width, set_tooltip, snap, wheel};
+use crate::widgets::{is_free, set_tooltip, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
     Align2, Color32, Context, FontId, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
@@ -904,14 +904,7 @@ impl Editor {
             };
             let scale = painter.pixels_per_point();
             let at = snap(scale, at);
-            let shape = vec![
-                at,
-                at + vec2(0.0, 11.0),
-                at + vec2(3.0, 8.5),
-                at + vec2(8.0, 8.0),
-            ];
-            let outline = Stroke::new(line_width(scale), Color32::BLACK);
-            painter.add(eframe::egui::Shape::convex_polygon(shape, color, outline));
+            self.mouse_cursor.draw_peer(painter, at, color);
             let layer = cursor.layer.and_then(|l| self.doc.session.map().layer(l));
             let text = match layer {
                 Some(layer) => format!("{} ({})", peer.name, self.layer_label(layer)),
@@ -922,7 +915,7 @@ impl Editor {
                 _ => text,
             };
             let galley = painter.layout_no_wrap(text, FontId::proportional(8.0), color);
-            let position = at + vec2(9.0, 8.0);
+            let position = at + vec2(11.0, 9.0);
             let background = Rect::from_min_size(position, galley.size()).expand(1.0);
             painter.rect_filled(background, 2.0, Color32::from_black_alpha(160));
             painter.galley(position, galley, color);
