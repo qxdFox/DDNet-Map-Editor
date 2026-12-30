@@ -4,6 +4,7 @@ use crate::app::Editor;
 use crate::render::{INGAME, Renderer};
 use ddmap::*;
 use session::Change;
+use std::collections::BTreeMap;
 
 /// Tile of the first entity
 const ENTITIES: u8 = 191;
@@ -20,9 +21,15 @@ const DOOR_INNER: [i32; 4] = [164, 226, 211, 255];
 /// Which layers were shown in what way when the quads were made
 type Key = (u64, bool, [Option<Id>; 3]);
 
+/// Pictures and lasers
+type Found = [Vec<Quad>; 2];
+
 #[derive(Default)]
 pub struct State {
     shown: Option<Key>,
+    /// By layer, row and column of the blocks. Searching a huge map takes longer than a frame, so
+    /// only blocks that were changed are searched again.
+    found: BTreeMap<(usize, u32, u32), Found>,
 }
 
 /// The part of game.png (x, y, width and height of 32 x 16 squares) and the size in the game
@@ -130,18 +137,64 @@ fn doors(tiles: &Tiles, x: i32, y: i32, quads: &mut Vec<Quad>) {
     }
 }
 
-/// The pictures and the lasers of a layer
-fn collect(tiles: &Tiles, freeze: bool, [pictures, lasers]: &mut [Vec<Quad>; 2]) {
-    for (x, y, cell) in tiles.used() {
-        if cell.index < ENTITIES {
+/// The pictures and the lasers in a block of a layer
+fn collect(tiles: &Tiles, [bx, by]: [u32; 2], freeze: bool) -> Found {
+    let [mut pictures, mut lasers] = Found::default();
+    if tiles.is_block_empty([bx, by]) {
+        return [pictures, lasers];
+    }
+    for (i, cell) in tiles.read_block([bx, by]).into_iter().enumerate() {
+        let i = i as u32;
+        let (x, y) = (bx * BLOCK + i % BLOCK, by * BLOCK + i / BLOCK);
+        if cell.index < ENTITIES || x >= tiles.width || y >= tiles.height {
             continue;
         }
         let (x, y) = (x as i32, y as i32);
         if cell.index == DOOR {
-            doors(tiles, x, y, lasers);
+            doors(tiles, x, y, &mut lasers);
         } else if tiles.kind != TilesKind::Switch || !FLAGS.contains(&cell.index) {
             pictures.extend(entity(cell, x, y, freeze));
         }
+    }
+    [pictures, lasers]
+}
+
+/// The blocks with these tiles, and with those next to them, as they decide about doors
+fn blocks(tiles: &Tiles, min: [u16; 2], max: [u16; 2]) -> impl Iterator<Item = [u32; 2]> {
+    let counts = tiles.block_counts();
+    let range = |i: usize| {
+        let first = (min[i] as u32).saturating_sub(1) / BLOCK;
+        first..((max[i] as u32 + 1) / BLOCK + 1).min(counts[i])
+    };
+    let columns = range(0);
+    range(1).flat_map(move |y| columns.clone().map(move |x| [x, y]))
+}
+
+impl State {
+    /// Looks at some blocks of a layer again. Returns whether something is different there.
+    fn search(
+        &mut self,
+        place: usize,
+        tiles: &Tiles,
+        freeze: bool,
+        blocks: impl Iterator<Item = [u32; 2]>,
+    ) -> bool {
+        let mut is_different = false;
+        for [x, y] in blocks {
+            let key = (place, y, x);
+            let found = collect(tiles, [x, y], freeze);
+            let old = match found.iter().all(Vec::is_empty) {
+                true => self.found.remove(&key),
+                false if self.found.get(&key) == Some(&found) => continue,
+                false => {
+                    self.found.insert(key, found);
+                    is_different = true;
+                    continue;
+                }
+            };
+            is_different |= old.is_some();
+        }
+        is_different
     }
 }
 
@@ -149,7 +202,7 @@ impl Editor {
     /// Finds the entities again if something about them has changed.
     pub fn update_ingame(&mut self, renderer: &mut Renderer, changes: &[Change]) {
         if !self.settings.show_ingame {
-            self.canvas.ingame.shown = None;
+            self.canvas.ingame = State::default();
             return;
         }
         let map = self.doc.session.map();
@@ -160,19 +213,41 @@ impl Editor {
                 .filter(|l| !self.doc.hidden.contains(&l.id))
         });
         let key = (self.doc.id, freeze, layers.map(|l| l.map(|l| l.id)));
-        let changed = changes.iter().any(|change| match change {
-            Change::Cells { layer, .. } | Change::Layer(layer) => key.2.contains(&Some(*layer)),
-            Change::Map => true,
-        });
-        if !changed && self.canvas.ingame.shown == Some(key) {
+        let state = &mut self.canvas.ingame;
+        let is_new = state.shown != Some(key) || changes.contains(&Change::Map);
+        if is_new {
+            state.found.clear();
+        }
+        let mut is_different = is_new;
+        for (place, layer) in layers.into_iter().enumerate() {
+            let Some((id, tiles)) = layer.and_then(|l| Some((l.id, l.tiles()?))) else {
+                continue;
+            };
+            let whole = ([0; 2], [u16::MAX; 2]);
+            let areas = changes.iter().filter_map(|change| match change {
+                Change::Cells { layer, min, max } if *layer == id => Some((*min, *max)),
+                Change::Layer(layer) if *layer == id => Some(whole),
+                _ => None,
+            });
+            let areas = match is_new {
+                true => vec![whole],
+                false => areas.collect(),
+            };
+            for (min, max) in areas {
+                if (min, max) == whole {
+                    // It can be smaller than before.
+                    state.found.retain(|(p, ..), _| *p != place);
+                    is_different = true;
+                }
+                is_different |= state.search(place, tiles, freeze, blocks(tiles, min, max));
+            }
+        }
+        if !is_different {
             return;
         }
-        let mut quads = [vec![], vec![]];
-        for tiles in layers.into_iter().flatten().filter_map(Layer::tiles) {
-            collect(tiles, freeze, &mut quads);
-        }
-        for (id, quads) in INGAME.into_iter().zip(&quads) {
-            renderer.upload_quads(id, quads);
+        for (i, id) in INGAME.into_iter().enumerate() {
+            let quads: Vec<_> = state.found.values().flat_map(|f| &f[i]).cloned().collect();
+            renderer.upload_quads(id, &quads);
         }
         self.canvas.ingame.shown = Some(key);
     }
@@ -218,13 +293,35 @@ mod tests {
     fn doors_end_after_some_tiles() {
         let mut tiles = Tiles::new(TilesKind::Switch, 20, 20);
         tiles.set(5, 5, cell(DOOR, 0));
-        let mut quads = [vec![], vec![]];
-        collect(&tiles, true, &mut quads);
-        assert!(quads[1].is_empty());
+        assert!(collect(&tiles, [0; 2], true)[1].is_empty());
         tiles.set(6, 5, cell(ENTITIES + 20, 0));
-        collect(&tiles, true, &mut quads);
+        let quads = collect(&tiles, [0; 2], true);
         assert!(quads[0].is_empty());
         let right = quads[1].iter().flat_map(|q| q.points).map(|p| p[0]).max();
         assert_eq!(right, Some((5 * 32 + 16 + 6 * 32) * 1024));
+    }
+
+    #[test]
+    fn only_changed_blocks_are_searched_again() {
+        let mut tiles = Tiles::new(TilesKind::Switch, 200, 100);
+        // The door is at the left edge of the second block.
+        tiles.set(64, 5, cell(DOOR, 0));
+        tiles.set(150, 90, cell(ENTITIES + 8, 0));
+        let mut state = State::default();
+        let all = |tiles: &Tiles| blocks(tiles, [0; 2], [u16::MAX; 2]).collect::<Vec<_>>();
+        assert!(state.search(0, &tiles, true, all(&tiles).into_iter()));
+        assert_eq!(state.found.len(), 1);
+        // Its laser is in the first one.
+        tiles.set(63, 5, cell(ENTITIES + 20, 0));
+        let around: Vec<_> = blocks(&tiles, [63, 5], [63, 5]).collect();
+        assert_eq!(around, [[0, 0], [1, 0]]);
+        assert!(state.search(0, &tiles, true, around.clone().into_iter()));
+        assert!(!state.search(0, &tiles, true, around.into_iter()));
+        let mut fresh = State::default();
+        fresh.search(0, &tiles, true, all(&tiles).into_iter());
+        assert!(state.found == fresh.found);
+        tiles.set(150, 90, Cell::default());
+        assert!(state.search(0, &tiles, true, blocks(&tiles, [150, 90], [150, 90])));
+        assert_eq!(state.found.len(), 1);
     }
 }
