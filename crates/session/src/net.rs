@@ -24,6 +24,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 8404;
+/// The most bytes of a name, as in DDNet, where 16 include a zero at the end
+pub const NAME_BYTES: usize = 15;
 /// Has to change whenever messages or the behaviour of operations change.
 const PROTOCOL: u32 = 14;
 /// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
@@ -925,12 +927,8 @@ impl Room {
             std::thread::spawn(move || reject(stream, &mut sealer, problem));
             return;
         }
-        let name: String = login
-            .name
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(24)
-            .collect();
+        let name: String = login.name.chars().filter(|c| !c.is_control()).collect();
+        let name = cut(&name, NAME_BYTES);
         let name = if name.trim().is_empty() {
             format!("mapper {client}")
         } else {
@@ -1436,4 +1434,12 @@ fn run_client(
     };
     let _ = stream.shutdown(Shutdown::Both);
     result
+}
+
+/// The part of a text that has at most this many bytes
+pub fn cut(text: &str, bytes: usize) -> String {
+    let fits = text
+        .char_indices()
+        .take_while(|(i, c)| i + c.len_utf8() <= bytes);
+    fits.map(|(_, c)| c).collect()
 }

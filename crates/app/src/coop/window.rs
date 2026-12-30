@@ -2,10 +2,11 @@
 
 use super::{Coop, peer_color};
 use crate::app::Editor;
-use crate::settings::{ADDRESS_LENGTH, NAME_LENGTH};
+use crate::settings::ADDRESS_LENGTH;
 use crate::widgets::{Button, Corners, Cut, Look, button_row, icon, set_tooltip};
 use eframe::egui::*;
 use session::net::Server;
+use session::net::{NAME_BYTES, cut};
 use session::relay::{is_code, pretty_code};
 
 const WIDTH: f32 = 190.0;
@@ -110,8 +111,10 @@ impl Editor {
             form.joining = tab == 1;
         }
         ui.add_space(3.0);
-        let name = line(&mut settings.coop_name, NAME_LENGTH);
+        let name = line(&mut settings.coop_name, NAME_BYTES);
         field(ui, "Name", "What the others see.", name);
+        // Some characters have several bytes.
+        settings.coop_name = cut(&settings.coop_name, NAME_BYTES);
         let tooltip = match form.joining {
             true => "The password of the session. It is never sent.",
             false => "Without one, everybody who can connect gets in.",

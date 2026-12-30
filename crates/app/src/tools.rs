@@ -7,6 +7,7 @@ use crate::widgets::checkbox;
 use ddmap::*;
 use eframe::egui::{DragValue, Grid, Key, Modal, TextEdit, Ui};
 use session::Op;
+use session::net::cut;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -100,14 +101,6 @@ impl TileArt {
 /// The part of a name that fits into a map file
 fn short(name: &str) -> String {
     cut(name, 11)
-}
-
-/// The part of a text that has at most this many bytes
-pub fn cut(text: &str, bytes: usize) -> String {
-    let fits = text
-        .char_indices()
-        .take_while(|(i, c)| i + c.len_utf8() <= bytes);
-    fits.map(|(_, c)| c).collect()
 }
 
 fn ask_to_remove(what: &str, number: usize, used: usize) -> String {

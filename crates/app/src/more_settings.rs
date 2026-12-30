@@ -4,12 +4,13 @@ use crate::app::Editor;
 use crate::assets;
 use crate::keybinds::{BINDS, Bind, Chord, Info, Keybinds};
 use crate::list_search::matches;
-use crate::settings::{NAME_LENGTH, SCALES, Settings};
+use crate::settings::{SCALES, Settings};
 use crate::widgets::{Button, Choice, Corners, Cut, Look, checkbox, set_tooltip};
 use eframe::egui::{
     Align2, Color32, Context, DragValue, Event, EventFilter, FontId, Grid, Key, PointerButton,
     Response, ScrollArea, Sense, TextEdit, Ui, Window, vec2,
 };
+use session::net::{NAME_BYTES, cut};
 
 const WIDTH: f32 = 420.0;
 
@@ -219,9 +220,10 @@ impl Editor {
         ui.strong("Coop");
         grid("coop").show(ui, |ui| {
             ui.label("Your name");
-            let name = TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_LENGTH);
+            let name = TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_BYTES);
             let text = "What others see. Changes count from the next time you host or join.";
             tip(ui.add(name), text);
+            settings.coop_name = cut(&settings.coop_name, NAME_BYTES);
             ui.end_row();
             ui.label("Port");
             let port = DragValue::new(&mut settings.coop_port).range(1024..=65535);

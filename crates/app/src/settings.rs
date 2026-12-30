@@ -1,6 +1,7 @@
 //! What the editor remembers between runs, as lines with a name and a value like in DDNet.
 
 use crate::keybinds::Keybinds;
+use session::net::{NAME_BYTES, cut};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,6 @@ const FILE: &str = "settings.cfg";
 const LAST_MAPS: &str = "last_maps.txt";
 const BIND: &str = "bind ";
 const NAME: &str = "coop_name";
-pub const NAME_LENGTH: usize = 24;
 pub const ADDRESS_LENGTH: usize = 128;
 pub const SCALES: [u32; 5] = [75, 90, 100, 110, 125];
 
@@ -87,7 +87,7 @@ impl Default for Settings {
 enum Value<'a> {
     Switch(&'a mut bool),
     Number(&'a mut u32, RangeInclusive<u32>),
-    /// With the most characters it can have
+    /// With the most bytes it can have
     Text(&'a mut String, usize),
 }
 
@@ -118,7 +118,7 @@ impl Settings {
             ("show_fps", Switch(&mut self.show_fps)),
             ("debug_graph", Switch(&mut self.debug_graph)),
             ("debug_details", Switch(&mut self.debug_details)),
-            (NAME, Text(&mut self.coop_name, NAME_LENGTH)),
+            (NAME, Text(&mut self.coop_name, NAME_BYTES)),
             ("coop_port", Number(&mut self.coop_port, 1024..=65535)),
             ("use_relay", Switch(&mut self.use_relay)),
             (
@@ -148,7 +148,7 @@ impl Settings {
                             *value = new.clamp(*range.start(), *range.end());
                         }
                     }
-                    Value::Text(value, length) => *value = new.chars().take(length).collect(),
+                    Value::Text(value, length) => *value = cut(new, length),
                 }
             }
         }
@@ -213,7 +213,7 @@ fn player_name(config: &str) -> Option<String> {
         None => value.to_owned(),
     };
     let name = name.trim();
-    (!name.is_empty()).then(|| name.chars().take(NAME_LENGTH).collect())
+    (!name.is_empty()).then(|| cut(name, NAME_BYTES))
 }
 
 /// The maps that were open the last time. They have a file of their own, as it changes more often.
@@ -274,6 +274,15 @@ mod tests {
         assert_eq!(name("player_name tee").as_deref(), Some("tee"));
         assert_eq!(name("player_name \"\"\ndummy_name \"d\""), None);
         assert_eq!(name(""), None);
+        // Names have as many bytes as in DDNet, without half a character at the end.
+        let long = name("player_name \"123456789012345678\"");
+        assert_eq!(long.as_deref(), Some("123456789012345"));
+        let wide = name("player_name \"ああああああ\"");
+        assert_eq!(wide.as_deref(), Some("あああああ"));
+        assert_eq!(
+            name("player_name 12345678901234é").as_deref(),
+            Some("12345678901234")
+        );
 
         let folder = std::env::temp_dir().join(format!("ddmap-settings-{}", std::process::id()));
         let (own, ddnet) = (folder.join("own"), folder.join("ddnet"));

@@ -8,13 +8,14 @@ use crate::list_search::matches;
 use crate::map_sizes::format_size;
 use crate::panels::popup;
 use crate::picks;
-use crate::tools::{Dialog, cut};
+use crate::tools::Dialog;
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::{
     Align2, Color32, ColorImage, FontId, Id as UiId, Rect, TextEdit, TextureHandle, Ui, pos2, vec2,
 };
 use session::Op;
+use session::net::cut;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
