@@ -5,6 +5,7 @@ int	cl_antiping_players	1	0	3	Predict other player's movement (only enabled if c
 int	cl_antiping_grenade	1	0	1	Predict grenades (only enabled if cl_antiping is set to 1)
 int	cl_antiping_weapons	1	0	1	Predict weapon projectiles (only enabled if cl_antiping is set to 1)
 int	cl_antiping_smooth	0	0	1	Make the prediction of other player's movement smoother
+int	cl_antiping_preinput	1	0	1	Predict other players using preinputs for more accurate input prediction
 int	cl_prediction_margin	10	1	300	Prediction margin in ms (adds latency, can reduce lag from ping jumps)
 int	cl_sub_tick_aiming	0	0	1	Send aiming data at sub-tick accuracy
 int	cl_nameplates	1	0	1	Show name plates
@@ -108,3 +109,4 @@ text	cl_asset_emoticons	50	default	The asset for emoticons
 text	cl_asset_particles	50	default	The asset for particles
 text	cl_asset_hud	50	default	The asset for HUD
 text	cl_asset_extras	50	default	The asset for the game graphics that do not come from Teeworlds
+int	ed_smooth_own_tee	0	0	1	Let the own tee glide to the right place when the prediction was wrong, instead of jumping there

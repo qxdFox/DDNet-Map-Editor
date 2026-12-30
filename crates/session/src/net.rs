@@ -32,7 +32,7 @@ pub const NAME_BYTES: usize = 15;
 /// The most bytes of a chat message, also as in DDNet
 pub const CHAT_BYTES: usize = 255;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 19;
+const PROTOCOL: u32 = 20;
 /// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
 /// history contain both.
 pub(crate) const HISTORY_FORMAT: u32 = 13;
@@ -348,6 +348,12 @@ pub enum ToClient {
     },
     /// What happens in the next tick of that game
     Step(Step),
+    /// What somebody in the game will do from this tick on, so that the others can predict it
+    Early {
+        place: u8,
+        tick: i32,
+        inputs: [Input; 2],
+    },
     /// The map as it is after all edits before this message gets into the game in this tick.
     GameMap {
         tick: i32,
@@ -363,7 +369,7 @@ impl ToClient {
     fn is_optional(&self) -> bool {
         matches!(
             self,
-            Self::Cursor { .. } | Self::Latency { .. } | Self::Seen(_)
+            Self::Cursor { .. } | Self::Latency { .. } | Self::Seen(_) | Self::Early { .. }
         )
     }
 
@@ -371,6 +377,7 @@ impl ToClient {
         match self {
             Self::Cursor { cursor, .. } => cursor.is_valid(),
             Self::Seen(seen) => seen.is_valid(),
+            Self::Early { place, .. } => *place < 64,
             Self::Testers(testers) => testers.iter().all(|(p, _)| *p < 64),
             Self::Held { held, .. } => held.as_ref().is_none_or(Held::is_valid),
             Self::Welcome { peers, .. } => peers.iter().all(|p| {
@@ -990,8 +997,10 @@ impl Room {
                         ToServer::PlayJoin { at, start } => self.join_test(client, at, start),
                         ToServer::PlayLeave => self.leave_test(client),
                         ToServer::PlayInput { tick, inputs } => {
-                            if let Some(arena) = &mut self.arena {
-                                arena.input(client, tick, inputs);
+                            let arena = self.arena.as_mut();
+                            let early = arena.and_then(|a| a.input(client, tick, inputs));
+                            if let Some(early) = early {
+                                self.send_early(client, &early);
                             }
                         }
                         ToServer::PlayAct { is_dummy, act } => {
@@ -1299,6 +1308,21 @@ impl Room {
     fn send_testers(&mut self) {
         let testers = self.arena.as_ref().map(Arena::players);
         self.broadcast(None, &ToClient::Testers(testers.unwrap_or_default()));
+    }
+
+    /// Tells the others in the game what somebody will do.
+    fn send_early(&self, from: u32, message: &ToClient) {
+        let Some((arena, Ok(frame))) = self.arena.as_ref().map(|a| (a, encode(message))) else {
+            return;
+        };
+        let frame = Arc::new(frame);
+        for member in arena.clients().filter_map(|id| {
+            let member = self.clients.get(&id);
+            member.filter(|_| id != from)
+        }) {
+            // Without it, they only predict a bit worse.
+            let _ = member.queue.try_send(Frame::Encoded(frame.clone()));
+        }
     }
 
     /// Runs the ticks that are due and sends them to those who play.

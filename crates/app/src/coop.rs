@@ -512,6 +512,7 @@ impl Editor {
                         | ToClient::Game { .. }
                         | ToClient::GameMap { .. }
                         | ToClient::Step(_)
+                        | ToClient::Early { .. }
                         | ToClient::Seen(_)
                         | ToClient::Testers(_))
                 );
@@ -656,6 +657,11 @@ impl Editor {
                     self.receive_game_map(tick);
                 }
                 Ok(ToClient::Step(step)) => self.receive_step(&step),
+                Ok(ToClient::Early {
+                    place,
+                    tick,
+                    inputs,
+                }) => self.receive_early(place, tick, inputs),
                 Ok(ToClient::Seen(seen)) => self.receive_seen(seen),
                 Ok(ToClient::Testers(testers)) => self.receive_testers(testers),
                 Ok(ToClient::Chat { client, text }) => {

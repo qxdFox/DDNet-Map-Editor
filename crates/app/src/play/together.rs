@@ -32,6 +32,11 @@ const MAX_GLIDE: f32 = 150.0;
 
 /// Ticks after which something that the host did not do is not expected any more
 const FORGOTTEN: i32 = 25;
+/// How many keys of the others can be known early
+const MAX_EARLY: usize = 1024;
+
+/// The setting for whether the own tee glides as well
+pub(super) const SMOOTH_OWN: &str = "ed_smooth_own_tee";
 
 /// Taking part in the test of the others
 #[derive(Default)]
@@ -56,6 +61,8 @@ pub struct Together {
     /// The own keys that were sent, by the tick for which they are
     inputs: VecDeque<(i32, [Input; TEES])>,
     sent: i32,
+    /// What the others will do: from which tick on, their place and their keys
+    early: VecDeque<(i32, u8, [Input; TEES])>,
     /// What the own tees do besides moving and the host has not confirmed yet: for which tick,
     /// the id of the tee and what it does
     acts: VecDeque<(i32, usize, Act)>,
@@ -73,6 +80,7 @@ impl Together {
             updated: 0.0,
             inputs: VecDeque::new(),
             sent: 0,
+            early: VecDeque::new(),
             acts: VecDeque::new(),
             asked: None,
         }
@@ -220,10 +228,23 @@ impl Play {
         Some((self.antiping.game.as_ref()?, self.own_progress()?))
     }
 
-    fn set_own_inputs(&self, game: &mut Game, tick: i32) {
+    /// Sets the own keys and those of the others that are known for a tick.
+    fn set_inputs(&self, game: &mut Game, tick: i32) {
         let inputs = self.together.as_ref().and_then(|t| t.input(tick));
         for (id, input) in self.ids.into_iter().zip(inputs.into_iter().flatten()) {
             game.set_input(id, input);
+        }
+        self.set_early(game, tick);
+    }
+
+    /// Lets the others do what they are known to do from this tick on.
+    pub(super) fn set_early(&self, game: &mut Game, tick: i32) {
+        let early = self.together.iter().flat_map(|t| &t.early);
+        for (_, place, inputs) in early.filter(|(t, ..)| *t == tick) {
+            let first = *place as usize * 2;
+            for (id, input) in [first, first + 1].into_iter().zip(*inputs) {
+                game.set_input(id, input);
+            }
         }
     }
 
@@ -239,7 +260,7 @@ impl Play {
         let mut expected = self.antiping.expected.take();
         if let Some(game) = expected.as_mut().filter(|_| (1..=5).contains(&passed)) {
             while game.tick < tick {
-                self.set_own_inputs(game, game.tick + 1);
+                self.set_inputs(game, game.tick + 1);
                 game.tick();
             }
         } else {
@@ -293,7 +314,8 @@ impl Play {
         }
     }
 
-    pub(super) fn correct(&mut self, keys_changed: bool) {
+    /// As in DDNet, the own tees jump to where they really are, unless `smooths_own` is on.
+    pub(super) fn correct(&mut self, keys_changed: bool, smooths_own: bool) {
         let fade = (-self.drawn.elapsed().as_secs_f32() * GLIDE).exp();
         for offset in &mut self.corrections.offsets {
             *offset *= fade;
@@ -303,7 +325,7 @@ impl Play {
         };
         let offset = |(id, old): (usize, Option<(Vec2, bool, u8)>)| {
             // The own keys have to be visible at once.
-            let is_late = !(keys_changed && self.own(id).is_some());
+            let glides = self.own(id).is_none() || smooths_own && !keys_changed;
             let (old, was_predicted, teleports) = old?;
             if self.shown_core(id)?.teleports != teleports {
                 return None;
@@ -314,7 +336,7 @@ impl Play {
             }
             let offset = old - self.exact_position(id)?;
             // Further away, it was teleported.
-            (is_late && offset.length() < MAX_GLIDE).then_some(offset)
+            (glides && offset.length() < MAX_GLIDE).then_some(offset)
         };
         let offsets = before.into_iter().enumerate();
         self.corrections.offsets = offsets.map(|o| offset(o).unwrap_or_default()).collect();
@@ -423,7 +445,7 @@ impl Play {
                     game.act(id, &act);
                 }
             }
-            self.set_own_inputs(game, game.tick + 1);
+            self.set_inputs(game, game.tick + 1);
             game.tick();
             self.ahead.push(game.world.cores.clone());
             self.states.push(super::early::State::all(game));
@@ -446,6 +468,7 @@ impl Play {
         // Otherwise the map is not the same yet, and the next check tells when it is.
         if let Some(together) = &mut self.together {
             together.asked = None;
+            together.early.clear();
         }
         self.is_outdated = true;
     }
@@ -467,7 +490,7 @@ impl Play {
         if self.is_outdated || self.is_short() {
             self.look_ahead(client);
         }
-        self.correct(false);
+        self.correct(false, client.variables.is_on(SMOOTH_OWN));
         messages
     }
 }
@@ -586,6 +609,23 @@ impl Editor {
         }
     }
 
+    /// Somebody has pressed a key that counts from this tick on.
+    pub fn receive_early(&mut self, place: u8, tick: i32, inputs: [Input; TEES]) {
+        let uses = self.ddnet().variables.is_on("cl_antiping_preinput");
+        let Some(play) = self.shared_play().filter(|_| uses) else {
+            return;
+        };
+        let is_new = tick > play.game.tick && play.ids[0] != place as usize * 2;
+        if let Some(together) = play.together.as_mut().filter(|_| is_new) {
+            together.early.push_back((tick, place, inputs));
+            if together.early.len() > MAX_EARLY {
+                together.early.pop_front();
+            }
+            play.hold_tees();
+            play.is_outdated = true;
+        }
+    }
+
     /// Plays the next tick as the host has decided.
     pub fn receive_step(&mut self, step: &Step) {
         let docs = std::iter::once(&mut self.doc).chain(&mut self.other_docs);
@@ -608,6 +648,7 @@ impl Editor {
         while together.inputs.len() > 1 && together.inputs[1].0 <= step.tick {
             together.inputs.pop_front();
         }
+        together.early.retain(|(tick, ..)| *tick > step.tick);
         for (id, act) in &step.acts {
             let is_it = |(_, i, a): &(i32, usize, Act)| *i == *id as usize && a == act;
             if let Some(i) = together.acts.iter().position(is_it) {

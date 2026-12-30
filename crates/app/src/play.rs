@@ -238,6 +238,8 @@ impl Play {
             for (id, input) in self.ids.into_iter().zip(inputs) {
                 game.set_input(id, input);
             }
+            let next = game.tick + 1;
+            self.set_early(&mut game, next);
             game.tick();
             self.ahead.push(game.world.cores.clone());
             self.states.push(early::State::all(&game));
@@ -1163,7 +1165,8 @@ impl Editor {
                 play.notice_weapons(client);
             }
         }
-        play.correct(before != client.buttons());
+        let smooths_own = client.variables.is_on(together::SMOOTH_OWN);
+        play.correct(before != client.buttons(), smooths_own);
         let active = client.active();
         if active != std::mem::replace(&mut play.active, active) {
             // The other one may spectate while this one plays.

@@ -16,6 +16,8 @@ const MAX_BEHIND: u32 = 10;
 const MAX_AHEAD: i32 = 150;
 /// How many commands somebody can use in a tick, and how long they are
 const MAX_ACTS: usize = 8;
+/// How many inputs of somebody the others get early in a tick
+const MAX_EARLY: usize = 8;
 const MAX_COMMAND: usize = 100;
 /// Ticks between two checks whether everybody has the same game
 const CHECK_INTERVAL: i32 = TICKS_PER_SECOND;
@@ -36,6 +38,8 @@ struct Member {
     /// The inputs that are not used yet, by tick
     inputs: BTreeMap<i32, [Input; 2]>,
     last: [Input; 2],
+    /// What the others were told last, and how often in this tick
+    told: ([Input; 2], usize),
     acts: usize,
     /// When the whole game was sent
     sent: Instant,
@@ -139,6 +143,7 @@ impl Arena {
             client,
             inputs: BTreeMap::new(),
             last: Default::default(),
+            told: Default::default(),
             acts: 0,
             start,
             sent: Instant::now() - RESEND.min(Duration::from_millis(500)),
@@ -159,17 +164,30 @@ impl Arena {
         true
     }
 
-    pub fn input(&mut self, client: u32, tick: i32, inputs: [Input; 2]) {
+    /// Returns what the others have to know about it before it happens.
+    pub fn input(&mut self, client: u32, tick: i32, inputs: [Input; 2]) -> Option<ToClient> {
         let now = self.game.tick;
-        let place = self.place(client);
-        let Some(member) = place.and_then(|p| self.members.get_mut(&p)) else {
-            return;
-        };
+        let place = self.place(client)?;
+        let member = self.members.get_mut(&place)?;
         // What comes too late still counts for the next tick.
         let tick = tick.max(now + 1);
-        if tick <= now + MAX_AHEAD {
-            member.inputs.insert(tick, inputs.map(limit));
+        if tick > now + MAX_AHEAD {
+            return None;
         }
+        let inputs = inputs.map(limit);
+        member.inputs.insert(tick, inputs);
+        // The mouse moves all the time, which matters less.
+        let target = Input::default().target;
+        let keys = |inputs: [Input; 2]| inputs.map(|i| Input { target, ..i });
+        if keys(member.told.0) == keys(inputs) || member.told.1 >= MAX_EARLY {
+            return None;
+        }
+        member.told = (inputs, member.told.1 + 1);
+        Some(ToClient::Early {
+            place,
+            tick,
+            inputs,
+        })
     }
 
     pub fn act(&mut self, client: u32, is_dummy: bool, act: Act) {
@@ -256,7 +274,7 @@ impl Arena {
             let tick = self.game.tick + 1;
             let mut inputs = vec![];
             for (place, member) in &mut self.members {
-                member.acts = 0;
+                (member.acts, member.told.1) = (0, 0);
                 let later = member.inputs.split_off(&(tick + 1));
                 let due = std::mem::replace(&mut member.inputs, later);
                 let Some((_, new)) = due.last_key_value() else {

@@ -921,6 +921,56 @@ fn everybody_computes_the_same_test_of_the_map() {
 }
 
 #[test]
+fn others_learn_about_keys_before_they_count() {
+    use physics::Input;
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, session) = join(&server, "a");
+    let (b, _, _) = join(&server, "b");
+    let mut game = physics::Game::new(session.map(), [0; 2]).unwrap();
+    let place = join_test(&a);
+    join_test(&b);
+    let walk = Input {
+        direction: 1,
+        ..Input::default()
+    };
+    let aim = Input {
+        target: [50, 50],
+        ..walk
+    };
+    // Only the second one presses nothing new.
+    let sent = [(100, walk), (101, aim), (102, Input::default())];
+    for (tick, input) in sent {
+        let inputs = [input, Input::default()];
+        a.send(ToServer::PlayInput { tick, inputs });
+    }
+    let mut early = vec![];
+    loop {
+        match next(&b).unwrap() {
+            ToClient::Early {
+                place: p,
+                tick,
+                inputs,
+            } => {
+                assert_eq!(p, place);
+                early.push((tick, inputs[0]));
+            }
+            ToClient::Step(step) if step.tick >= 100 => break,
+            _ => {}
+        }
+    }
+    assert_eq!(early, [sent[0], sent[2]]);
+    // Who has sent them knows them already.
+    while game.tick < 105 {
+        match next(&a).unwrap() {
+            ToClient::Early { .. } => panic!("own keys"),
+            ToClient::Step(step) => game.tick = step.tick,
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn a_tee_can_start_where_it_was_put() {
     let local = std::net::Ipv4Addr::LOCALHOST;
     let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();

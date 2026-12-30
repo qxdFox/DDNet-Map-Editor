@@ -17,7 +17,9 @@ const NAMES: &[&str] = &[
     "cl_antiping_weapons",
     "cl_antiping_grenade",
     "cl_antiping_percent",
+    "cl_antiping_preinput",
     "cl_prediction_margin",
+    "ed_smooth_own_tee",
     "cl_antiping_smooth",
     "ec_antiping_improved",
     "ec_antiping_stable_direction",
@@ -295,6 +297,9 @@ impl Page<'_> {
         });
         let text = "Send your keys earlier, which helps when the ping changes a lot.";
         self.number(ui, "cl_prediction_margin", "Prediction margin", " ms", text);
+
+        let text = "Let your own tee glide to the right place when somebody moves it, instead of jumping there as in DDNet. It is harder to control.";
+        self.switch(ui, "ed_smooth_own_tee", "Smooth own tee", text);
 
         heading(ui, "AntiPing smoothing");
         ui.add_enabled_ui(is_on && predicts, |ui| {
