@@ -156,7 +156,7 @@ impl Editor {
         for layer in map.layers() {
             match &layer.content {
                 LayerContent::Quads(all) => quads += all.len(),
-                _ => tiles += Layer::tiles(layer).map_or(0, |t| t.cells.len()),
+                _ => tiles += Layer::tiles(layer).map_or(0, |t| t.count()),
             }
         }
         lines.push(format!(

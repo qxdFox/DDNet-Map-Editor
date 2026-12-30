@@ -7,6 +7,8 @@ struct Draw {
     size: vec2f,
     // Tiles only: 1 draws the arrows of speedups instead of the tiles
     arrows: u32,
+    // Tiles only: where this part starts in the layer
+    first: vec2f,
     // Checkerboard only: the other squares
     second_color: vec4f,
 }
@@ -52,7 +54,10 @@ fn fs_checker(in: CheckerVertex) -> @location(0) vec4f {
 
 // ---- Tile layers: one rectangle, the fragment shader looks up which tile it is in.
 
-@group(1) @binding(0) var cells: texture_2d<u32>;
+// Which block of `cells` has the tiles of each 64x64 area, counted from 1. 0 is an empty area.
+@group(1) @binding(0) var blocks: texture_2d<u32>;
+// 16x16 blocks on each layer
+@group(1) @binding(1) var cells: texture_2d_array<u32>;
 @group(2) @binding(0) var tileset: texture_2d_array<f32>;
 
 struct TileVertex {
@@ -74,7 +79,14 @@ fn fs_tiles(in: TileVertex) -> @location(0) vec4f {
     let dx = dpdx(in.tile);
     let dy = dpdy(in.tile);
     let at = clamp(floor(in.tile), vec2f(0.0), draw.size - 1.0);
-    let cell = textureLoad(cells, vec2i(at), 0);
+    let tile = vec2u(at + draw.first);
+    let block = textureLoad(blocks, tile / 64u, 0).r;
+    if block == 0u {
+        discard;
+    }
+    let n = block - 1u;
+    let position = vec2u(n % 16u, n / 16u % 16u) * 64u + tile % 64u;
+    let cell = textureLoad(cells, position, n / 256u, 0);
     var index = cell.r;
     var flags = cell.g;
     var empty = index == 0u;

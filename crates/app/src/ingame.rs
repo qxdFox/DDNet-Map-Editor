@@ -132,16 +132,15 @@ fn doors(tiles: &Tiles, x: i32, y: i32, quads: &mut Vec<Quad>) {
 
 /// The pictures and the lasers of a layer
 fn collect(tiles: &Tiles, freeze: bool, [pictures, lasers]: &mut [Vec<Quad>; 2]) {
-    for (i, cell) in tiles.cells.iter().enumerate() {
+    for (x, y, cell) in tiles.used() {
         if cell.index < ENTITIES {
             continue;
         }
-        let x = (i % tiles.width as usize) as i32;
-        let y = (i / tiles.width as usize) as i32;
+        let (x, y) = (x as i32, y as i32);
         if cell.index == DOOR {
             doors(tiles, x, y, lasers);
         } else if tiles.kind != TilesKind::Switch || !FLAGS.contains(&cell.index) {
-            pictures.extend(entity(*cell, x, y, freeze));
+            pictures.extend(entity(cell, x, y, freeze));
         }
     }
 }
@@ -218,11 +217,11 @@ mod tests {
     #[test]
     fn doors_end_after_some_tiles() {
         let mut tiles = Tiles::new(TilesKind::Switch, 20, 20);
-        std::sync::Arc::make_mut(&mut tiles.cells)[20 * 5 + 5] = cell(DOOR, 0);
+        tiles.set(5, 5, cell(DOOR, 0));
         let mut quads = [vec![], vec![]];
         collect(&tiles, true, &mut quads);
         assert!(quads[1].is_empty());
-        std::sync::Arc::make_mut(&mut tiles.cells)[20 * 5 + 6] = cell(ENTITIES + 20, 0);
+        tiles.set(6, 5, cell(ENTITIES + 20, 0));
         collect(&tiles, true, &mut quads);
         assert!(quads[0].is_empty());
         let right = quads[1].iter().flat_map(|q| q.points).map(|p| p[0]).max();

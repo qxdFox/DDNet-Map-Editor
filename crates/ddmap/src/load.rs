@@ -301,40 +301,43 @@ impl Loader<'_> {
             .find(|k| flags & k.flag != 0)
             .map(|k| (k.kind, k.data_field.map_or(14, |f| physics_at + f)))
             .unwrap_or((TilesKind::Tiles, 14));
-        let mut cells = Vec::new();
-        if let Some(raw) = blob(self.file, field(d, data, -1)) {
-            if version >= 4 && data == 14 && raw.len() < count * 4 {
-                // Teeworlds 0.7 stores runs of equal tiles in the skip byte.
-                for t in raw.chunks_exact(4) {
-                    let run = (t[2] as usize + 1).min(count - cells.len());
-                    cells.extend(std::iter::repeat_n(
-                        Cell {
-                            index: t[0],
-                            flags: t[1],
-                            ..Default::default()
-                        },
-                        run,
-                    ));
+        let (width, height) = (width as u32, height as u32);
+        let raw = blob(self.file, field(d, data, -1)).map_or(&[][..], Vec::as_slice);
+        let mut complete = true;
+        let tiles = if version >= 4 && data == 14 && raw.len() < count * 4 {
+            // Teeworlds 0.7 stores runs of equal tiles in the skip byte.
+            let mut runs = raw.chunks_exact(4);
+            let (mut cell, mut left) = (Cell::default(), 0);
+            Tiles::from_fn(kind, width, height, |_, _| {
+                if left == 0 {
+                    let run = runs.next();
+                    complete &= run.is_some();
+                    left = run.map_or(1, |t| t[2] as usize + 1);
+                    cell = run.map_or(Cell::default(), |t| Cell {
+                        index: t[0],
+                        flags: t[1],
+                        ..Default::default()
+                    });
                 }
-            } else {
-                cells.extend(
-                    raw.chunks_exact(cell_size(kind))
-                        .take(count)
-                        .map(|t| read_cell(kind, t)),
-                );
-            }
-        }
-        if cells.len() < count {
+                left -= 1;
+                cell
+            })
+        } else {
+            let size = cell_size(kind);
+            complete = raw.len() / size >= count;
+            Tiles::from_rows(kind, width, height, |y, row| {
+                let start = y as usize * width as usize * size;
+                let mut cells = raw.get(start..).unwrap_or_default().chunks_exact(size);
+                for out in row {
+                    *out = cells.next().map_or(Cell::default(), |t| read_cell(kind, t));
+                }
+            })
+        };
+        if !complete {
             self.warnings
                 .push(format!("{} layer data is incomplete", kind.name()));
-            cells.resize(count, Cell::default());
         }
-        Ok(Tiles {
-            kind,
-            width: width as u32,
-            height: height as u32,
-            cells: Arc::new(cells),
-        })
+        Ok(tiles)
     }
 
     fn quad(&mut self, q: &[i32]) -> Quad {

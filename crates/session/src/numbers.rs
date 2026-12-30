@@ -21,7 +21,7 @@ fn uses_number(kind: TilesKind, index: u8, checkpoint: bool) -> bool {
 /// Which numbers occur in a layer
 pub fn used(tiles: &Tiles, checkpoint: bool) -> [bool; 256] {
     let mut used = [false; 256];
-    for cell in tiles.cells.iter() {
+    for (_, _, cell) in tiles.used() {
         if uses_number(tiles.kind, cell.index, checkpoint) {
             used[cell.number as usize] = true;
         }
@@ -37,25 +37,23 @@ pub fn next_free(tiles: &Tiles, checkpoint: bool) -> Option<u8> {
 /// The next tile with a number after a position, preferably one that is not right next to it. After
 /// the last one it starts again.
 pub fn find(tiles: &Tiles, number: u8, after: Option<[i32; 2]>) -> Option<[i32; 2]> {
-    let width = tiles.width as usize;
-    let matches = |i: &usize| {
-        let cell = &tiles.cells[*i];
+    let matches = |cell: &Cell| {
         let used = |checkpoint| uses_number(tiles.kind, cell.index, checkpoint);
         number != 0 && cell.number == number && (used(false) || used(true))
     };
-    let position = |i: usize| [(i % width) as i32, (i / width) as i32];
-    let count = tiles.cells.len();
-    let start = after.map_or(0, |[x, y]| y as usize * width + x as usize + 1);
-    let all = || (start..count).chain(0..start.min(count)).filter(matches);
-    let far = |i: &usize| {
-        let at = position(*i);
+    let found = tiles.used().filter(|(.., cell)| matches(cell));
+    let mut found: Vec<_> = found.map(|(x, y, _)| [x as i32, y as i32]).collect();
+    if let Some([x, y]) = after {
+        let first = found.partition_point(|at| (at[1], at[0]) <= (y, x));
+        found.rotate_left(first);
+    }
+    let far = |at: &&[i32; 2]| {
         after.is_none_or(|a| {
             let [x, y] = [0, 1].map(|i| (at[i] - a[i]) as i64);
             x * x + y * y >= CLUSTER * CLUSTER
         })
     };
-    let next = all().find(far).or_else(|| all().next());
-    next.map(position)
+    found.iter().find(far).or(found.first()).copied()
 }
 
 #[cfg(test)]
@@ -65,11 +63,12 @@ mod tests {
     fn tele(cells: &[(u32, u32, u8, u8)]) -> Tiles {
         let mut tiles = Tiles::new(TilesKind::Tele, 40, 3);
         for (x, y, index, number) in cells {
-            tiles.cells_mut()[(y * 40 + x) as usize] = Cell {
+            let cell = Cell {
                 index: *index,
                 number: *number,
                 ..Default::default()
             };
+            tiles.set(*x as i32, *y as i32, cell);
         }
         tiles
     }

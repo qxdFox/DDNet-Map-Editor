@@ -519,20 +519,20 @@ fn painting_respects_existing_and_invalid_tiles() {
 
 #[test]
 fn brush_transformations_are_consistent() {
-    let mut tiles = Tiles::new(TilesKind::Tiles, 3, 2);
-    for (i, cell) in tiles.cells_mut().iter_mut().enumerate() {
-        *cell = Cell {
+    let tiles = Tiles::from_fn(TilesKind::Tiles, 3, 2, |x, y| {
+        let i = (y * 3 + x) as usize;
+        Cell {
             index: i as u8 + 1,
             flags: [0, 1, 2, 8, 9, 10][i],
             ..Default::default()
-        };
-    }
+        }
+    });
     let original = Brush { tiles };
     let mut b = original.clone();
     b.rotate_cw();
     assert_eq!((b.tiles.width, b.tiles.height), (2, 3));
     assert_eq!(
-        b.tiles.cells.iter().map(|c| c.index).collect::<Vec<_>>(),
+        b.tiles.iter().map(|c| c.index).collect::<Vec<_>>(),
         [4, 1, 5, 2, 6, 3]
     );
     b.rotate_ccw();

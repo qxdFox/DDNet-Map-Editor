@@ -4,6 +4,7 @@
 //! added, removed or reordered. Files store plain indices; the conversion happens on load
 //! and save. Stable ids are what allows several people to edit one map at the same time.
 
+use crate::Tiles;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -174,52 +175,6 @@ impl TilesKind {
             Self::Switch => "Switch",
             Self::Tune => "Tune",
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Tiles {
-    pub kind: TilesKind,
-    pub width: u32,
-    pub height: u32,
-    /// Shared, as big maps have over 100 million tiles: copies of a map, for example to save it in
-    /// the background, only cost something for the layers that are edited afterwards.
-    #[serde(with = "crate::runs")]
-    pub cells: Arc<Vec<Cell>>,
-}
-
-impl Tiles {
-    pub fn new(kind: TilesKind, width: u32, height: u32) -> Self {
-        Self {
-            kind,
-            width,
-            height,
-            cells: Arc::new(vec![Cell::default(); width as usize * height as usize]),
-        }
-    }
-
-    pub fn cells_mut(&mut self) -> &mut [Cell] {
-        Arc::<Vec<Cell>>::make_mut(&mut self.cells)
-    }
-
-    pub fn get(&self, x: i32, y: i32) -> Option<Cell> {
-        self.index(x, y).map(|i| self.cells[i as usize])
-    }
-
-    pub fn index(&self, x: i32, y: i32) -> Option<u32> {
-        (x >= 0 && y >= 0 && (x as u32) < self.width && (y as u32) < self.height)
-            .then(|| y as u32 * self.width + x as u32)
-    }
-
-    pub fn resized(&self, width: u32, height: u32) -> Self {
-        let mut new = Self::new(self.kind, width, height);
-        let columns = width.min(self.width) as usize;
-        let cells = new.cells_mut();
-        for y in 0..height.min(self.height) as usize {
-            let (from, to) = (y * self.width as usize, y * width as usize);
-            cells[to..to + columns].copy_from_slice(&self.cells[from..from + columns]);
-        }
-        new
     }
 }
 

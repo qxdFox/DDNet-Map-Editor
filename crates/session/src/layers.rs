@@ -188,7 +188,7 @@ mod tests {
         s.edit("", Op::SetCells { layer: a, cells });
         let content = |s: &Session| -> Vec<u8> {
             let tiles = s.map().layer(a).unwrap().tiles().unwrap();
-            tiles.cells.iter().map(|c| c.index).collect()
+            tiles.iter().map(|c| c.index).collect()
         };
         shift(&mut s, a, [1, 0]);
         assert_eq!(content(&s), [0, 1, 0, 0, 0, 0]);

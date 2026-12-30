@@ -3,7 +3,6 @@
 use crate::tiles::*;
 use crate::{Op, Session};
 use ddmap::*;
-use std::sync::Arc;
 
 /// Values given to newly picked special tiles.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,11 +72,10 @@ impl Brush {
         if x0 >= x1 || y0 >= y1 {
             return None;
         }
-        let mut tiles = Tiles::new(from.kind, (x1 - x0) as u32, (y1 - y0) as u32);
-        let cells = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y)));
-        for ((x, y), cell) in cells.zip(tiles.cells_mut()) {
-            *cell = from.get(x, y).unwrap_or_default();
-        }
+        let (width, height) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let tiles = Tiles::from_fn(from.kind, width, height, |x, y| {
+            from.get(x0 + x as i32, y0 + y as i32).unwrap_or_default()
+        });
         Some(Self { tiles })
     }
 
@@ -90,15 +88,14 @@ impl Brush {
         w: i32,
         h: i32,
     ) -> Option<Self> {
-        let mut palette = Tiles::new(kind, 16, 16);
-        for (i, cell) in palette.cells_mut().iter_mut().enumerate() {
-            *cell = numbers.picked(kind, i as u8);
-        }
+        let palette = Tiles::from_fn(kind, 16, 16, |x, y| {
+            numbers.picked(kind, (y * 16 + x) as u8)
+        });
         Self::grab(&palette, x, y, w, h)
     }
 
     pub fn is_blank(&self) -> bool {
-        self.tiles.cells.iter().all(|c| c.index == 0)
+        self.tiles.used().all(|(_, _, c)| c.index == 0)
     }
 
     /// Game and front tiles are interchangeable, everything else only fits its own layer type.
@@ -114,18 +111,14 @@ impl Brush {
     }
 
     fn flip(&mut self, horizontal: bool) {
-        let t = &mut self.tiles;
-        let width = t.width as usize;
-        if horizontal {
-            t.cells_mut()
-                .chunks_exact_mut(width)
-                .for_each(<[Cell]>::reverse);
-        } else {
-            let rows = t.cells.chunks_exact(width).rev();
-            t.cells = Arc::new(rows.flatten().copied().collect());
-        }
-        let kind = t.kind;
-        for cell in t.cells_mut() {
+        let old = &self.tiles;
+        let (kind, last) = (old.kind, [old.width - 1, old.height - 1]);
+        self.tiles = Tiles::from_fn(kind, old.width, old.height, |x, y| {
+            let from = match horizontal {
+                true => (last[0] - x, y),
+                false => (x, last[1] - y),
+            };
+            let mut cell = old.get(from.0 as i32, from.1 as i32).unwrap_or_default();
             match kind {
                 TilesKind::Tele | TilesKind::Tune => {}
                 TilesKind::Speedup if cell.index == 0 => {}
@@ -143,7 +136,8 @@ impl Brush {
                     };
                 }
             }
-        }
+            cell
+        });
     }
 
     pub fn flip_x(&mut self) {
@@ -156,10 +150,9 @@ impl Brush {
 
     pub fn rotate_cw(&mut self) {
         let old = &self.tiles;
-        let mut new = Tiles::new(old.kind, old.height, old.width);
-        let positions = (0..old.width).flat_map(|x| (0..old.height).rev().map(move |y| (x, y)));
-        for ((x, y), cell) in positions.zip(new.cells_mut()) {
-            *cell = old.cells[(y * old.width + x) as usize];
+        self.tiles = Tiles::from_fn(old.kind, old.height, old.width, |x, y| {
+            let from = (y as i32, (old.height - 1 - x) as i32);
+            let mut cell = old.get(from.0, from.1).unwrap_or_default();
             match old.kind {
                 TilesKind::Tele | TilesKind::Tune => {}
                 TilesKind::Speedup if cell.index == 0 => {}
@@ -172,8 +165,8 @@ impl Brush {
                     cell.flags ^= TILEFLAG_ROTATE;
                 }
             }
-        }
-        self.tiles = new;
+            cell
+        });
     }
 
     pub fn rotate_ccw(&mut self) {
@@ -183,7 +176,10 @@ impl Brush {
     /// Shift + mouse wheel: changes the numbers of special tiles, or the angle of speedups.
     pub fn adjust(&mut self, by: i16) {
         let kind = self.tiles.kind;
-        for cell in self.tiles.cells_mut().iter_mut().filter(|c| c.index != 0) {
+        self.tiles.change_all(|cell| {
+            if cell.index == 0 {
+                return;
+            }
             match kind {
                 TilesKind::Speedup => cell.angle = (cell.angle + by).rem_euclid(360),
                 TilesKind::Tele | TilesKind::Switch | TilesKind::Tune if cell.number != 0 => {
@@ -191,31 +187,37 @@ impl Brush {
                 }
                 _ => {}
             }
-        }
+        });
     }
 
     /// Whether it has tiles that a layer should not have
     pub fn has_unused(&self, kind: TilesKind) -> bool {
-        self.tiles.cells.iter().any(|c| !is_valid(kind, c.index))
+        self.tiles.used().any(|(_, _, c)| !is_valid(kind, c.index))
     }
 
     /// Changes only the numbers of teleporters, switches and tune zones.
     pub fn renumber(&mut self, numbers: &Numbers) {
         let kind = self.tiles.kind;
-        for cell in self.tiles.cells_mut().iter_mut().filter(|c| c.index != 0) {
+        self.tiles.change_all(|cell| {
+            if cell.index == 0 {
+                return;
+            }
             match kind {
                 TilesKind::Tele | TilesKind::Switch | TilesKind::Tune => {
                     cell.number = numbers.picked(kind, cell.index).number;
                 }
                 _ => {}
             }
-        }
+        });
     }
 
     /// Gives all tiles the current values, after those were edited.
     pub fn apply_numbers(&mut self, numbers: &Numbers) {
         let kind = self.tiles.kind;
-        for cell in self.tiles.cells_mut().iter_mut().filter(|c| c.index != 0) {
+        self.tiles.change_all(|cell| {
+            if cell.index == 0 {
+                return;
+            }
             let fresh = numbers.picked(kind, cell.index);
             (cell.number, cell.extra, cell.angle) = match kind {
                 TilesKind::Tele | TilesKind::Tune | TilesKind::Switch | TilesKind::Speedup => {
@@ -223,7 +225,7 @@ impl Brush {
                 }
                 _ => (cell.number, cell.extra, cell.angle),
             };
-        }
+        });
     }
 }
 
@@ -272,7 +274,7 @@ pub fn paint(
         };
         let bx = (tx - x) as u32 % tiles.width;
         let by = (ty - y) as u32 % tiles.height;
-        Some(tiles.cells[(by * tiles.width + bx) as usize])
+        tiles.get(bx as i32, by as i32)
     });
 }
 

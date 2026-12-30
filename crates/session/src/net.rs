@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 12;
+const PROTOCOL: u32 = 13;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -155,7 +155,7 @@ pub struct Held {
 
 impl Held {
     pub fn new(tiles: &Tiles) -> Self {
-        let small = tiles.cells.len() <= MAX_SHOWN_BRUSH as usize;
+        let small = tiles.count() <= MAX_SHOWN_BRUSH as usize;
         Self {
             size: [tiles.width, tiles.height],
             tiles: small.then(|| tiles.clone()),
@@ -169,7 +169,7 @@ impl Held {
             [t.width, t.height] == self.size
                 && width
                     .checked_mul(height)
-                    .is_some_and(|n| n <= MAX_SHOWN_BRUSH && n as usize == t.cells.len())
+                    .is_some_and(|n| n <= MAX_SHOWN_BRUSH && n as usize == t.count())
         });
         limit.contains(&width) && limit.contains(&height) && tiles_fit
     }

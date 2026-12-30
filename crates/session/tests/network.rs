@@ -166,12 +166,7 @@ fn garbage_does_not_disturb_others() {
     raw.write_all(&[0xff; 64]).unwrap();
     // A client that sends invalid operations after logging in
     let (evil, ..) = join(&server, "evil");
-    let tiles = Tiles {
-        kind: TilesKind::Game,
-        width: 60000,
-        height: 60000,
-        cells: Default::default(),
-    };
+    let tiles = Tiles::new(TilesKind::Game, 12000, 12000);
     evil.send(ToServer::Op {
         seq: 1,
         op: Op::SetTiles(vec![(GAME, tiles)]),
@@ -231,10 +226,13 @@ fn cursor(x: f32) -> Cursor {
 fn huge_maps_can_be_joined() {
     let mut map = Map::default_map();
     let (width, height) = (5000, 5000);
-    let mut tiles = Tiles::new(TilesKind::Tiles, width, height);
-    for (i, cell) in tiles.cells_mut().iter_mut().enumerate().step_by(997) {
-        cell.index = i as u8;
-    }
+    let tiles = Tiles::from_fn(TilesKind::Tiles, width, height, |x, y| {
+        let i = y * width + x;
+        Cell {
+            index: if i.is_multiple_of(997) { i as u8 } else { 0 },
+            ..Default::default()
+        }
+    });
     for i in 0..12 {
         map.groups[0].layers.push(Layer {
             id: Id(1000 + i),
@@ -415,7 +413,7 @@ fn state(map: &Map) -> (Vec<u8>, usize) {
         LayerContent::Quads(quads) => quads.len(),
         _ => 0,
     });
-    (tiles.cells.iter().map(|c| c.index).collect(), quads.sum())
+    (tiles.iter().map(|c| c.index).collect(), quads.sum())
 }
 
 #[test]

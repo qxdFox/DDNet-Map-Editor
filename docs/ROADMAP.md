@@ -36,4 +36,3 @@ Ideas, to be decided with people who map:
 
 - Testing on Linux and macOS
 - Uploading big layers in parts, so that opening them does not block the window
-- Less memory for layers that are mostly empty

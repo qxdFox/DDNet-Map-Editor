@@ -148,7 +148,7 @@ fn valid_size(width: u32, height: u32) -> bool {
 }
 
 fn valid_tiles(t: &Tiles) -> bool {
-    valid_size(t.width, t.height) && t.cells.len() as u64 == t.width as u64 * t.height as u64
+    valid_size(t.width, t.height)
 }
 
 fn valid_content(content: &LayerContent) -> bool {
@@ -275,26 +275,7 @@ impl Op {
                 let LayerContent::Tiles(tiles) = &mut map.layer_mut(*layer)?.content else {
                     return None;
                 };
-                let mut old = Vec::with_capacity(cells.len());
-                if cells.is_empty() {
-                    return Some(Op::SetCells {
-                        layer: *layer,
-                        cells: old,
-                    });
-                }
-                let mut positions = Vec::with_capacity(cells.len());
-                positions.extend(
-                    cells
-                        .iter()
-                        .map(|(x, y, _)| tiles.index(*x as i32, *y as i32)),
-                );
-                let current = tiles.cells_mut();
-                for ((x, y, cell), index) in cells.iter().zip(positions) {
-                    if let Some(index) = index {
-                        let current = &mut current[index as usize];
-                        old.push((*x, *y, std::mem::replace(current, *cell)));
-                    }
-                }
+                let mut old = tiles.set_many(cells);
                 // Reversed, so that a tile that was set twice gets back its first value.
                 old.reverse();
                 Some(Op::SetCells {

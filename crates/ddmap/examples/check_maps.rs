@@ -12,10 +12,7 @@ fn normalized(mut map: Map) -> Map {
                 tiles.kind,
                 ddmap::TilesKind::Tiles | ddmap::TilesKind::Game | ddmap::TilesKind::Front
             ) {
-                tiles
-                    .cells_mut()
-                    .iter_mut()
-                    .for_each(|c| c.flags &= 0b1011 & !TILEFLAG_OPAQUE);
+                tiles.change_all(|c| c.flags &= 0b1011 & !TILEFLAG_OPAQUE);
             }
         }
     }

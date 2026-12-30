@@ -509,11 +509,11 @@ mod tests {
     use super::*;
 
     fn tiles(width: u32, indices: &[u8]) -> Tiles {
-        let mut tiles = Tiles::new(TilesKind::Tiles, width, indices.len() as u32 / width);
-        for (cell, index) in tiles.cells_mut().iter_mut().zip(indices) {
-            cell.index = *index;
-        }
-        tiles
+        let height = indices.len() as u32 / width;
+        Tiles::from_fn(TilesKind::Tiles, width, height, |x, y| Cell {
+            index: indices[(y * width + x) as usize],
+            ..Default::default()
+        })
     }
 
     fn run(rules: &str, layer: &Tiles, game: Option<&Tiles>, reference: Option<usize>) -> Tiles {
@@ -536,14 +536,13 @@ mod tests {
     ) -> Tiles {
         let mut new = layer.clone();
         for (x, y, cell) in config.run(layer, game, reference, 1234, area) {
-            let index = new.index(x as i32, y as i32).unwrap() as usize;
-            new.cells_mut()[index] = cell;
+            new.set(x as i32, y as i32, cell).unwrap();
         }
         new
     }
 
     fn indices(tiles: &Tiles) -> Vec<u8> {
-        tiles.cells.iter().map(|c| c.index).collect()
+        tiles.iter().map(|c| c.index).collect()
     }
 
     #[test]
@@ -552,7 +551,7 @@ mod tests {
                      Index 3\r\nPos -1 0 INDEX -1\r\n";
         let new = run(rules, &tiles(4, &[7, 7, 0, 7]), None, None);
         assert_eq!(indices(&new), [3, 1, 0, 2]);
-        assert_eq!(new.cells[3].flags, XFLIP | ROTATE);
+        assert_eq!(new.get(3, 0).unwrap().flags, XFLIP | ROTATE);
         assert_eq!(Rules::parse(rules).configs[0].name, "Edges");
     }
 
@@ -628,7 +627,11 @@ mod tests {
                         });
                         tiles(width, &cells.collect::<Vec<u8>>())
                     });
-                    layers[0].cells_mut()[5].flags = ROTATE;
+                    let cell = Cell {
+                        flags: ROTATE,
+                        ..layers[0].get(5, 0).unwrap()
+                    };
+                    layers[0].set(5, 0, cell);
                     let [layer, game] = &layers;
                     let whole = [0, 0, width as i32, height as i32];
                     for (reference, area) in [
@@ -638,7 +641,7 @@ mod tests {
                         (Some(4), [25, 18, 9, 9]),
                     ] {
                         let new = apply(config, layer, Some(game), reference, area);
-                        for cell in new.cells.iter() {
+                        for cell in new.iter() {
                             sum = hash(sum ^ (cell.index as u32 | (cell.flags as u32) << 8));
                         }
                     }

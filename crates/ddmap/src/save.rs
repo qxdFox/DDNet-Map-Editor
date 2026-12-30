@@ -1,5 +1,6 @@
 use crate::datafile::{Datafile, Uuid};
 use crate::*;
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 pub(crate) const ITEM_VERSION: u16 = 0;
@@ -245,25 +246,17 @@ impl Map {
                     Some(i) if p.color[3] == 255 => self.images[i].opaque_tiles(),
                     _ => [false; 256],
                 };
-                let mut raw = Vec::with_capacity(tiles.cells.len() * cell_size(tiles.kind));
-                for c in tiles.cells.iter() {
-                    match tiles.kind {
-                        TilesKind::Tele | TilesKind::Tune => raw.extend([c.number, c.index]),
-                        TilesKind::Speedup => {
-                            raw.extend([c.number, c.extra, c.index, c.flags]);
-                            raw.extend(c.angle.to_le_bytes());
-                        }
-                        TilesKind::Switch => raw.extend([c.number, c.index, c.flags, c.extra]),
-                        _ => {
-                            let mut flags =
-                                c.flags & (TILEFLAG_XFLIP | TILEFLAG_YFLIP | TILEFLAG_ROTATE);
-                            if opaque[c.index as usize] {
-                                flags |= TILEFLAG_OPAQUE;
-                            }
-                            raw.extend([c.index, flags, c.number, c.extra]);
-                        }
+                let size = cell_size(tiles.kind);
+                let columns = tiles.width as usize;
+                let mut raw = vec![0; tiles.count() * size];
+                let rows = raw.par_chunks_exact_mut(columns * size).enumerate();
+                let buffer = || vec![Cell::default(); columns];
+                rows.for_each_init(buffer, |cells, (y, out)| {
+                    tiles.read_row(0, y as u32, cells);
+                    for (out, cell) in out.chunks_exact_mut(size).zip(cells) {
+                        write_cell(tiles.kind, *cell, &opaque, out);
                     }
-                }
+                });
                 let kind = KINDS.iter().find(|k| k.kind == tiles.kind);
                 let flag = kind.map_or(0, |k| k.flag);
                 let mut item = vec![
@@ -285,7 +278,7 @@ impl Map {
                 match kind.and_then(|k| k.data_field) {
                     Some(field) => {
                         // Clients without support for this layer type read the normal tile data.
-                        item.push(file.add_data(vec![0; tiles.cells.len() * 4]));
+                        item.push(file.add_data(vec![0; tiles.count() * 4]));
                         physics[field] = file.add_data(raw);
                     }
                     None => item.push(file.add_data(raw)),
@@ -335,6 +328,25 @@ impl Map {
                 item.extend(pack_name(&p.name, 3));
                 item
             }
+        }
+    }
+}
+
+/// The opposite of `read_cell`
+fn write_cell(kind: TilesKind, c: Cell, opaque: &[bool; 256], out: &mut [u8]) {
+    match kind {
+        TilesKind::Tele | TilesKind::Tune => out.copy_from_slice(&[c.number, c.index]),
+        TilesKind::Speedup => {
+            let [low, high] = c.angle.to_le_bytes();
+            out.copy_from_slice(&[c.number, c.extra, c.index, c.flags, low, high]);
+        }
+        TilesKind::Switch => out.copy_from_slice(&[c.number, c.index, c.flags, c.extra]),
+        _ => {
+            let mut flags = c.flags & (TILEFLAG_XFLIP | TILEFLAG_YFLIP | TILEFLAG_ROTATE);
+            if opaque[c.index as usize] {
+                flags |= TILEFLAG_OPAQUE;
+            }
+            out.copy_from_slice(&[c.index, flags, c.number, c.extra]);
         }
     }
 }

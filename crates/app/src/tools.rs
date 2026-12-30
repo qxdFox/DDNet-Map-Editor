@@ -277,12 +277,12 @@ impl Editor {
                     image: Some(image.id),
                     ..Default::default()
                 },
-                content: LayerContent::Tiles(Tiles {
-                    kind: TilesKind::Tiles,
-                    width: art.size[0],
-                    height: art.size[1],
-                    cells: Arc::new(cells),
-                }),
+                content: LayerContent::Tiles(Tiles::from_fn(
+                    TilesKind::Tiles,
+                    art.size[0],
+                    art.size[1],
+                    |x, y| cells[(y * art.size[0] + x) as usize],
+                )),
             });
             let index = self.doc.session.map().images.len() as u32;
             let image = Box::new(image);

@@ -90,8 +90,7 @@ pub fn clean_up(session: &mut Session) -> usize {
         return 0;
     };
     let mut cells = vec![];
-    for (i, _) in (tiles.cells.iter().enumerate()).filter(|(_, c)| matches!(c.index, 1..=3)) {
-        let (x, y) = (i as u32 % tiles.width, i as u32 / tiles.width);
+    for (x, y, _) in tiles.used().filter(|(.., c)| matches!(c.index, 1..=3)) {
         let is_visible = others.iter().any(|(tiles, offset)| {
             let x = (x as i32).saturating_sub(offset[0]);
             let y = (y as i32).saturating_sub(offset[1]);
@@ -161,9 +160,13 @@ mod tests {
     fn session(size: [u32; 2], offset: [i32; 2]) -> (Session, Id, Id) {
         let mut session = Session::new(Map::default_map());
         let mut tiles = Tiles::new(TilesKind::Tiles, size[0], size[1]);
-        let last = tiles.cells.len() - 1;
-        tiles.cells_mut()[0].index = 7;
-        tiles.cells_mut()[last].index = 8;
+        for (x, y, index) in [(0, 0, 7), (size[0] - 1, size[1] - 1, 8)] {
+            let cell = Cell {
+                index,
+                ..Default::default()
+            };
+            tiles.set(x as i32, y as i32, cell);
+        }
         let (group, layer) = (session.new_id(), session.new_id());
         let layers = vec![Layer {
             id: layer,

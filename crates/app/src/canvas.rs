@@ -702,10 +702,8 @@ impl Editor {
             let t = &self.layer_transform(layer_id, t.window).unwrap_or(*t);
             let color = self.brush_color(layer);
             show(renderer.draw_tiles(id, kind, image, color, t.view, at, None));
-            let tiles = Tiles {
-                kind,
-                ..brush.tiles.clone()
-            };
+            let mut tiles = brush.tiles.clone();
+            tiles.kind = kind;
             draw_numbers(painter, t, &tiles, [x, y]);
             let area = t.tiles([x, y, size[0], size[1]]);
             let near = |r: &Rect| r.min.distance(area.min) < 0.1;
@@ -838,7 +836,7 @@ impl Editor {
             if brush.as_ref().is_some_and(|b| !b.fits(kind)) {
                 continue;
             }
-            if let Some(Brush { tiles }) = brush {
+            if let Some(Brush { mut tiles }) = brush {
                 let id = peer_brush(client);
                 if uploaded.get(&client) != Some(&tiles) {
                     renderer.upload_tiles(id, &tiles);
@@ -846,7 +844,8 @@ impl Editor {
                 }
                 let (at, tint) = ([x as f32, y as f32], [1.0, 1.0, 1.0, 0.6]);
                 show(renderer.draw_tiles(id, kind, image, tint, t.view, at, None));
-                draw_numbers(painter, &t, &Tiles { kind, ..tiles }, [x, y]);
+                tiles.kind = kind;
+                draw_numbers(painter, &t, &tiles, [x, y]);
             }
             let area = t.tiles([x, y, held.size[0] as i32, held.size[1] as i32]);
             painter.rect_filled(area, 0.0, color.gamma_multiply(0.15));

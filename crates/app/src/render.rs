@@ -1,7 +1,8 @@
 //! Draws maps with the GPU.
 //!
 //! The cost of a tile layer depends on the pixels it covers, not on its size: the tile indices
-//! are in a texture and the layer is a single rectangle. Editing tiles uploads only those tiles.
+//! are in textures and the layer is a single rectangle. Empty blocks of 64x64 tiles are not stored.
+//! Editing tiles uploads only the blocks they are in.
 
 use bytemuck::{Pod, Zeroable};
 use ddmap::*;
@@ -14,8 +15,13 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
-/// Tile layers are split into textures of this size, as GPUs limit the size of textures.
+/// Tile layers are drawn in parts of this size, as positions in bigger ones would be inaccurate.
 const CHUNK: u32 = 4096;
+/// Blocks of tiles next to each other in a texture, also in `shader.wgsl`
+const PAGE: u32 = 16;
+const PAGE_BLOCKS: u32 = PAGE * PAGE;
+/// From this many changed blocks on, a layer is uploaded again completely.
+const MANY_BLOCKS: u32 = 256;
 const UNIFORM_STRIDE: u64 = 256;
 
 #[repr(C)]
@@ -26,7 +32,8 @@ struct DrawUniform {
     origin: [f32; 2],
     size: [f32; 2],
     arrows: u32,
-    padding: [u32; 3],
+    padding: u32,
+    first: [f32; 2],
     second_color: [f32; 4],
 }
 
@@ -47,16 +54,26 @@ struct Texture {
     source: Option<Arc<Vec<u8>>>,
 }
 
-struct Chunk {
-    origin: [u32; 2],
-    size: [u32; 2],
-    texture: wgpu::Texture,
-    bind: wgpu::BindGroup,
-}
-
 struct TileBuffer {
     size: [u32; 2],
-    chunks: Vec<Chunk>,
+    /// The value of each texel of `table`: where the block is in `cells`, counted from 1. Empty
+    /// blocks have 0.
+    places: Vec<u32>,
+    table: wgpu::Texture,
+    cells: wgpu::Texture,
+    bind: wgpu::BindGroup,
+    /// How many blocks are in `cells`, and how many fit
+    used: u32,
+    capacity: u32,
+}
+
+/// The size of a texture for some blocks
+fn cells_size(blocks: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: blocks.min(PAGE) * BLOCK,
+        height: blocks.div_ceil(PAGE).min(PAGE) * BLOCK,
+        depth_or_array_layers: blocks.div_ceil(PAGE_BLOCKS),
+    }
 }
 
 struct QuadBuffer {
@@ -87,7 +104,7 @@ enum Item {
     Checker,
     Tiles {
         texture: wgpu::BindGroup,
-        chunk: wgpu::BindGroup,
+        cells: wgpu::BindGroup,
     },
     Quads {
         texture: wgpu::BindGroup,
@@ -250,10 +267,14 @@ impl Renderer {
             ),
         ]);
         let float = wgpu::TextureSampleType::Float { filterable: true };
-        let cells_layout = layout(&[texture_entry(
-            wgpu::TextureSampleType::Uint,
-            wgpu::TextureViewDimension::D2,
-        )]);
+        let uint = wgpu::TextureSampleType::Uint;
+        let cells_layout = layout(&[
+            texture_entry(uint, wgpu::TextureViewDimension::D2),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                ..texture_entry(uint, wgpu::TextureViewDimension::D2Array)
+            },
+        ]);
         let tileset_layout = layout(&[texture_entry(float, wgpu::TextureViewDimension::D2Array)]);
         let image_layout = layout(&[texture_entry(float, wgpu::TextureViewDimension::D2)]);
 
@@ -465,103 +486,154 @@ impl Renderer {
         self.map.tiles.remove(&id);
     }
 
-    /// Uploads a complete tile layer, reusing its textures if the size is the same.
     pub fn upload_tiles(&mut self, id: Id, tiles: &Tiles) {
-        let size = [tiles.width, tiles.height];
-        if self.map.tiles.get(&id).is_none_or(|b| b.size != size) {
-            let mut chunks = vec![];
-            for y in (0..tiles.height).step_by(CHUNK as usize) {
-                for x in (0..tiles.width).step_by(CHUNK as usize) {
-                    let size = [(tiles.width - x).min(CHUNK), (tiles.height - y).min(CHUNK)];
-                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("cells"),
-                        size: wgpu::Extent3d {
-                            width: size[0],
-                            height: size[1],
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8Uint,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    });
-                    let bind = bind_texture(
-                        &self.device,
-                        &self.cells_layout,
-                        &texture,
-                        Default::default(),
-                    );
-                    chunks.push(Chunk {
-                        origin: [x, y],
-                        size,
-                        texture,
-                        bind,
-                    });
-                }
-            }
-            self.map.tiles.insert(id, TileBuffer { size, chunks });
-        }
-        self.update_cells(
-            id,
-            tiles,
-            [0; 2],
-            [tiles.width as u16 - 1, tiles.height as u16 - 1],
-        );
+        self.upload_blocks(id, tiles, false);
     }
 
+    /// Uploads a complete tile layer, reusing its textures if they fit. `spare` leaves some space
+    /// for more blocks.
+    fn upload_blocks(&mut self, id: Id, tiles: &Tiles, spare: bool) {
+        let size = [tiles.width, tiles.height];
+        let [columns, rows] = tiles.block_counts();
+        let all = (0..rows).flat_map(|y| (0..columns).map(move |x| [x, y]));
+        let mut places = vec![0; (columns * rows) as usize];
+        let mut used = vec![];
+        for (block, place) in all.zip(&mut places) {
+            if !tiles.is_block_empty(block) {
+                used.push(block);
+                *place = used.len() as u32;
+            }
+        }
+        let count = used.len() as u32;
+        let old = self.map.tiles.remove(&id).filter(|b| {
+            let fits = count <= b.capacity && b.capacity <= 4 * count.max(PAGE_BLOCKS);
+            b.size == size && fits && !spare
+        });
+        let mut buffer = old.unwrap_or_else(|| {
+            let more = if spare { count / 4 + PAGE } else { 0 };
+            self.create_tile_buffer(size, [columns, rows], (count + more).max(1))
+        });
+        buffer.places = places;
+        buffer.used = count;
+        let whole = wgpu::Extent3d {
+            width: columns,
+            height: rows,
+            depth_or_array_layers: 1,
+        };
+        let table = bytemuck::cast_slice(&buffer.places);
+        write_texture(&self.queue, &buffer.table, [0; 3], table, whole);
+        if count > 0 {
+            let whole = cells_size(count);
+            let row = (whole.width * 4) as usize;
+            let row_of_blocks = row * BLOCK as usize;
+            let mut data = vec![0; row * (whole.height * whole.depth_or_array_layers) as usize];
+            data.par_chunks_exact_mut(row_of_blocks)
+                .zip(used.par_chunks(PAGE as usize))
+                .for_each(|(out, blocks)| {
+                    for (i, block) in blocks.iter().enumerate() {
+                        let cells = tiles.read_block(*block);
+                        let rows = cells.chunks_exact(BLOCK as usize);
+                        for (y, cells) in rows.enumerate() {
+                            let start = y * row + i * BLOCK as usize * 4;
+                            let out = &mut out[start..start + BLOCK as usize * 4];
+                            for (out, cell) in out.chunks_exact_mut(4).zip(cells) {
+                                out.copy_from_slice(&cell_bytes(tiles.kind, *cell));
+                            }
+                        }
+                    }
+                });
+            write_texture(&self.queue, &buffer.cells, [0; 3], &data, whole);
+        }
+        self.map.tiles.insert(id, buffer);
+    }
+
+    fn create_tile_buffer(&self, size: [u32; 2], blocks: [u32; 2], capacity: u32) -> TileBuffer {
+        let texture = |size, format| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("cells"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let table_size = wgpu::Extent3d {
+            width: blocks[0],
+            height: blocks[1],
+            depth_or_array_layers: 1,
+        };
+        let table = texture(table_size, wgpu::TextureFormat::R32Uint);
+        let cells = texture(cells_size(capacity), wgpu::TextureFormat::Rgba8Uint);
+        let views = [
+            table.create_view(&Default::default()),
+            cells.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            }),
+        ];
+        let entry = |binding: usize| wgpu::BindGroupEntry {
+            binding: binding as u32,
+            resource: wgpu::BindingResource::TextureView(&views[binding]),
+        };
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.cells_layout,
+            entries: &[entry(0), entry(1)],
+        });
+        TileBuffer {
+            size,
+            places: vec![],
+            table,
+            cells,
+            bind,
+            used: 0,
+            capacity,
+        }
+    }
+
+    /// Uploads the blocks that have the tiles from `min` to `max`.
     fn update_cells(&mut self, id: Id, tiles: &Tiles, min: [u16; 2], max: [u16; 2]) {
-        let Some(buffer) = self
-            .map
-            .tiles
-            .get(&id)
-            .filter(|b| b.size == [tiles.width, tiles.height])
-        else {
+        let size = [tiles.width, tiles.height];
+        let Some(buffer) = self.map.tiles.get_mut(&id).filter(|b| b.size == size) else {
             return;
         };
-        for chunk in &buffer.chunks {
-            let x0 = (min[0] as u32).max(chunk.origin[0]);
-            let y0 = (min[1] as u32).max(chunk.origin[1]);
-            let x1 = (max[0] as u32 + 1).min(chunk.origin[0] + chunk.size[0]);
-            let y1 = (max[1] as u32 + 1).min(chunk.origin[1] + chunk.size[1]);
-            if x0 >= x1 || y0 >= y1 {
-                continue;
-            }
-            let columns = (x1 - x0) as usize;
-            let mut data = vec![0; columns * (y1 - y0) as usize * 4];
-            // Only layers with many rows are worth spreading over several threads.
-            let rows = data.par_chunks_exact_mut(columns * 4).with_min_len(128);
-            rows.zip(y0..y1).for_each(|(out, y)| {
-                let start = (y * tiles.width + x0) as usize;
-                let cells = &tiles.cells[start..start + columns];
-                for (out, cell) in out.chunks_exact_mut(4).zip(cells) {
-                    out.copy_from_slice(&cell_bytes(tiles.kind, *cell));
+        let columns = tiles.block_counts()[0];
+        let range = |i: usize| {
+            let end = (max[i] as u32 + 1).min(size[i]).div_ceil(BLOCK);
+            min[i] as u32 / BLOCK..end
+        };
+        if range(0).len() as u32 * range(1).len() as u32 > MANY_BLOCKS {
+            return self.upload_tiles(id, tiles);
+        }
+        let single = |size| wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        };
+        for block in range(1).flat_map(|y| range(0).map(move |x| [x, y])) {
+            let place = &mut buffer.places[(block[1] * columns + block[0]) as usize];
+            if *place == 0 {
+                if tiles.is_block_empty(block) {
+                    continue;
                 }
-            });
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &chunk.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: x0 - chunk.origin[0],
-                        y: y0 - chunk.origin[1],
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some((x1 - x0) * 4),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: x1 - x0,
-                    height: y1 - y0,
-                    depth_or_array_layers: 1,
-                },
-            );
+                if buffer.used == buffer.capacity {
+                    return self.upload_blocks(id, tiles, true);
+                }
+                buffer.used += 1;
+                *place = buffer.used;
+                let at = [block[0], block[1], 0];
+                let place = place.to_ne_bytes();
+                write_texture(&self.queue, &buffer.table, at, &place, single(1));
+            }
+            let cells = tiles.read_block(block);
+            let data: Vec<_> = cells.iter().map(|c| cell_bytes(tiles.kind, *c)).collect();
+            let n = *place - 1;
+            let at = [n % PAGE * BLOCK, n / PAGE % PAGE * BLOCK, n / PAGE_BLOCKS];
+            let data = data.as_flattened();
+            write_texture(&self.queue, &buffer.cells, at, data, single(BLOCK));
         }
     }
 
@@ -838,14 +910,19 @@ impl Renderer {
         if kind == TilesKind::Speedup {
             passes.push((builtin(Builtin::Arrows).tileset.clone(), 1));
         }
-        let Some(buffer) = self.map.tiles.get(&id) else {
+        let Some(buffer) = self.map.tiles.get(&id).filter(|b| b.used > 0) else {
             return start..start;
+        };
+        let [width, height] = buffer.size;
+        let firsts = || {
+            let rows = (0..height).step_by(CHUNK as usize);
+            rows.flat_map(|y| (0..width).step_by(CHUNK as usize).map(move |x| [x, y]))
         };
         let mut draws = vec![];
         for (texture, arrows) in passes {
-            for chunk in &buffer.chunks {
-                let origin = [0, 1].map(|i| chunk.origin[i] as f32 + position[i]);
-                let size = chunk.size.map(|s| s as f32);
+            for first in firsts() {
+                let origin = [0, 1].map(|i| first[i] as f32 + position[i]);
+                let size = [0, 1].map(|i| (buffer.size[i] - first[i]).min(CHUNK) as f32);
                 let outside = (0..2).any(|i| {
                     origin[i] * 32.0 > view[i] + view[i + 2]
                         || (origin[i] + size[i]) * 32.0 < view[i]
@@ -857,12 +934,13 @@ impl Renderer {
                         origin,
                         size,
                         arrows,
+                        first: first.map(|v| v as f32),
                         ..Zeroable::zeroed()
                     };
                     draws.push((
                         Item::Tiles {
                             texture: texture.clone(),
-                            chunk: chunk.bind.clone(),
+                            cells: buffer.bind.clone(),
                         },
                         uniform,
                     ));
@@ -971,6 +1049,31 @@ fn bind_texture(
             resource: wgpu::BindingResource::TextureView(&view),
         }],
     })
+}
+
+/// Changes a part of a texture whose texels have four bytes.
+fn write_texture(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    [x, y, z]: [u32; 3],
+    data: &[u8],
+    size: wgpu::Extent3d,
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z },
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size.width * 4),
+            rows_per_image: Some(size.height),
+        },
+        size,
+    );
 }
 
 /// Halves an image, averaging four pixels each.
@@ -1146,10 +1249,10 @@ impl CallbackTrait for Paint {
                     pass.set_bind_group(0, frame, &offset);
                     pass.draw(0..4, 0..1);
                 }
-                Item::Tiles { texture, chunk } => {
+                Item::Tiles { texture, cells } => {
                     pass.set_pipeline(&renderer.tile_pipeline);
                     pass.set_bind_group(0, frame, &offset);
-                    pass.set_bind_group(1, chunk, &[]);
+                    pass.set_bind_group(1, cells, &[]);
                     pass.set_bind_group(2, texture, &[]);
                     pass.draw(0..4, 0..1);
                 }

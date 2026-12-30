@@ -7,8 +7,10 @@ mod load;
 mod model;
 pub mod runs;
 mod save;
+mod tiles;
 
 pub use model::*;
+pub use tiles::{BLOCK, Tiles};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);

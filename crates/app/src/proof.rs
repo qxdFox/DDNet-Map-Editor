@@ -69,11 +69,10 @@ const PAGES: [(&str, [f32; 2]); 26] = [
 fn menu_places(game: Option<&Tiles>) -> Vec<[f32; 2]> {
     let mut places: Vec<_> = PAGES.iter().map(|p| p.1).collect();
     let Some(tiles) = game else { return places };
-    for (i, cell) in tiles.cells.iter().enumerate() {
+    for (x, y, cell) in tiles.used() {
         if (FIRST_CHECKPOINT..=LAST_CHECKPOINT).contains(&cell.index) {
-            let tile = [i % tiles.width as usize, i / tiles.width as usize];
             places[(cell.index - FIRST_CHECKPOINT) as usize] =
-                tile.map(|v| (v as f32 + 0.5) * TILE);
+                [x, y].map(|v| (v as f32 + 0.5) * TILE);
         }
     }
     places
@@ -258,8 +257,12 @@ mod tests {
     #[test]
     fn checkpoints_move_the_places_of_the_menu() {
         let mut tiles = Tiles::new(TilesKind::Game, 50, 50);
-        let set = |tiles: &mut Tiles, x: usize, y: usize, index| {
-            std::sync::Arc::make_mut(&mut tiles.cells)[y * 50 + x].index = index;
+        let set = |tiles: &mut Tiles, x, y, index| {
+            let cell = Cell {
+                index,
+                ..Default::default()
+            };
+            tiles.set(x, y, cell);
         };
         set(&mut tiles, 3, 2, 35);
         set(&mut tiles, 49, 7, 59);
