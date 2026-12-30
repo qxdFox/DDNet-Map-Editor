@@ -250,6 +250,9 @@ impl Editor {
         let renderer = self.renderer.clone();
         let mut renderer = renderer.lock().unwrap();
         renderer.update(self.doc.session.map(), &changes);
+        if renderer.is_loading() {
+            ctx.request_repaint();
+        }
         self.upload_quad_brush(&mut renderer);
         self.upload_paths(&mut renderer, hovered);
         self.update_ingame(&mut renderer, &changes);

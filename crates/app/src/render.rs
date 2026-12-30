@@ -12,7 +12,9 @@ use rayon::prelude::*;
 use session::Change;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 /// Tile layers are drawn in parts of this size, as positions in bigger ones would be inaccurate.
@@ -23,6 +25,9 @@ const PAGE_BLOCKS: u32 = PAGE * PAGE;
 /// From this many changed blocks on, a layer is uploaded again completely.
 const MANY_BLOCKS: u32 = 256;
 const UNIFORM_STRIDE: u64 = 256;
+/// How long new images and layers may take in each frame, so that opening a map does not block the
+/// window
+const LOADING_TIME: Duration = Duration::from_millis(4);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -135,6 +140,28 @@ pub struct Buffers {
     slot_keys: HashMap<SlotKey, u32>,
     /// Numbers below the highest one in `slot_keys` that are not used anymore
     free_slots: Vec<u32>,
+    /// Whether some images or layers may still be missing
+    incomplete: bool,
+    preparing: Preparing,
+}
+
+/// Images that other threads get ready for the graphics card
+struct Preparing {
+    /// What was given to them and has not been uploaded yet
+    images: HashMap<Id, Arc<Vec<u8>>>,
+    sender: Sender<(Id, PreparedImage)>,
+    receiver: Receiver<(Id, PreparedImage)>,
+}
+
+impl Default for Preparing {
+    fn default() -> Self {
+        let (sender, receiver) = channel();
+        Self {
+            images: HashMap::new(),
+            sender,
+            receiver,
+        }
+    }
 }
 
 impl Buffers {
@@ -414,7 +441,8 @@ impl Renderer {
     /// Uploads what has changed since the last call.
     pub fn update(&mut self, map: &Map, changes: &[Change]) {
         if changes.contains(&Change::Map) {
-            self.update_objects(map);
+            self.remove_old(map);
+            self.map.incomplete = true;
         }
         for change in changes {
             let (layer, area) = match change {
@@ -431,45 +459,53 @@ impl Renderer {
                 _ => {}
             }
         }
+        if self.map.incomplete {
+            let start = Instant::now();
+            self.map.incomplete = !self.add_new(map, || start.elapsed() < LOADING_TIME);
+        }
     }
 
-    /// Uploads new images and layers and frees those that are gone.
-    fn update_objects(&mut self, map: &Map) {
+    /// Whether some images or layers are not shown yet
+    pub fn is_loading(&self) -> bool {
+        self.map.incomplete
+    }
+
+    /// Frees images and layers that are gone.
+    fn remove_old(&mut self, map: &Map) {
         self.map
             .images
             .retain(|id, _| map.images.iter().any(|i| i.id == *id));
-        let limit = self.device.limits().max_texture_dimension_2d;
-        let missing = map.images.iter().filter_map(|image| {
-            let known = self
-                .map
-                .images
-                .get(&image.id)
-                .and_then(|t| t.source.as_ref());
-            let pixels = image.pixels.as_ref()?;
-            let fits = (1..=limit).contains(&image.width) && (1..=limit).contains(&image.height);
-            let new = known.is_none_or(|known| !Arc::ptr_eq(known, pixels));
-            (new && fits).then_some((image, pixels))
-        });
-        let missing: Vec<_> = missing.collect();
-        // A few at a time, so that the prepared copies do not need much memory.
-        for batch in missing.chunks(rayon::current_num_threads()) {
-            let prepare = |(image, pixels): &(&Image, &Arc<Vec<u8>>)| {
-                prepare_image(image.width, image.height, pixels)
-            };
-            let prepared: Vec<_> = batch.par_iter().map(prepare).collect();
-            for ((image, pixels), prepared) in batch.iter().zip(prepared) {
-                let layouts = [&self.tileset_layout, &self.image_layout];
-                let mut texture = create_texture(&self.device, &self.queue, layouts, &prepared);
-                texture.source = Some((*pixels).clone());
-                self.map.images.insert(image.id, texture);
-            }
-        }
         self.map
             .tiles
             .retain(|id, _| *id == BRUSH || id.0 > MORE_BRUSHES || map.layer(*id).is_some());
         self.map
             .quads
             .retain(|id, _| *id == BRUSH || id.0 >= PATHS || map.layer(*id).is_some());
+    }
+
+    /// Uploads new images and layers for as long as there is time. Returns whether nothing is
+    /// missing anymore.
+    fn add_new(&mut self, map: &Map, has_time: impl Fn() -> bool) -> bool {
+        self.prepare_images(map);
+        while let Ok((id, prepared)) = self.map.preparing.receiver.try_recv() {
+            let source = self.map.preparing.images.remove(&id);
+            // It could have been removed or replaced in the meantime.
+            let image = map.images.iter().find(|i| i.id == id);
+            let current = image.and_then(|i| i.pixels.as_ref());
+            if source
+                .as_ref()
+                .zip(current)
+                .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            {
+                let layouts = [&self.tileset_layout, &self.image_layout];
+                let mut texture = create_texture(&self.device, &self.queue, layouts, &prepared);
+                texture.source = source;
+                self.map.images.insert(id, texture);
+            }
+            if !has_time() {
+                return false;
+            }
+        }
         for layer in map.layers() {
             if self.map.tiles.contains_key(&layer.id) || self.map.quads.contains_key(&layer.id) {
                 continue;
@@ -477,8 +513,44 @@ impl Renderer {
             match &layer.content {
                 LayerContent::Tiles(tiles) => self.upload_tiles(layer.id, tiles),
                 LayerContent::Quads(quads) => self.upload_quads(layer.id, quads),
-                LayerContent::Sounds { .. } => {}
+                LayerContent::Sounds { .. } => continue,
             }
+            if !has_time() {
+                return false;
+            }
+        }
+        self.prepare_images(map);
+        self.map.preparing.images.is_empty()
+    }
+
+    /// Gives new images to other threads, but only a few at a time, as the prepared copies need
+    /// much memory.
+    fn prepare_images(&mut self, map: &Map) {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let preparing = &mut self.map.preparing;
+        for image in &map.images {
+            // Some threads stay free for everything else.
+            if preparing.images.len() >= rayon::current_num_threads().div_ceil(2) {
+                return;
+            }
+            let Some(pixels) = &image.pixels else {
+                continue;
+            };
+            let fits = (1..=limit).contains(&image.width) && (1..=limit).contains(&image.height);
+            let known = self.map.images.get(&image.id);
+            let known = known.and_then(|t| t.source.as_ref());
+            if !fits
+                || known.is_some_and(|known| Arc::ptr_eq(known, pixels))
+                || preparing.images.contains_key(&image.id)
+            {
+                continue;
+            }
+            preparing.images.insert(image.id, pixels.clone());
+            let (sender, pixels) = (preparing.sender.clone(), pixels.clone());
+            let (id, width, height) = (image.id, image.width, image.height);
+            rayon::spawn(move || {
+                let _ = sender.send((id, prepare_image(width, height, &pixels)));
+            });
         }
     }
 
@@ -802,6 +874,14 @@ impl Renderer {
         millis: f64,
     ) {
         let p = &layer.props;
+        if self.map.incomplete {
+            // Without its image, a layer would be white until that is ready.
+            let missing = p.image.filter(|id| !self.map.images.contains_key(id));
+            let mut images = map.images.iter();
+            if images.any(|i| Some(i.id) == missing && i.pixels.is_some()) {
+                return;
+            }
+        }
         match &layer.content {
             LayerContent::Tiles(tiles) => {
                 let color_env = p.color_env.and_then(|id| map.envelope(id));
