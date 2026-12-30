@@ -26,6 +26,7 @@ mod ingame;
 mod keybinds;
 mod layer_list;
 mod list_search;
+mod map_check;
 mod map_sizes;
 mod more_settings;
 mod numbers;

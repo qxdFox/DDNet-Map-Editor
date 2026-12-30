@@ -139,6 +139,9 @@ impl Editor {
         if ui.button("Remove unused images").clicked() {
             self.ask_to_remove_images();
         }
+        if ui.button("Check map").clicked() {
+            self.show_map_check();
+        }
         ui.separator();
         if ui.button("Add tile art").clicked() {
             self.choose_art(false);

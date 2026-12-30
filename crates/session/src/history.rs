@@ -422,7 +422,7 @@ fn or(name: &str, otherwise: &str) -> String {
     if name.is_empty() { otherwise } else { name }.into()
 }
 
-fn layer_name(layer: &Layer) -> String {
+pub(crate) fn layer_name(layer: &Layer) -> String {
     let kind = match &layer.content {
         LayerContent::Tiles(tiles) => tiles.kind.name(),
         LayerContent::Quads(_) => "Quads",

@@ -5,13 +5,14 @@ use crate::canvas::outline;
 use crate::envelopes::*;
 use crate::keybinds::Bind;
 use crate::widgets::*;
-use ddmap::{Envelope, Id, LayerContent, Map};
+use ddmap::{Envelope, Id};
 use eframe::egui::{
     Align2, Color32, Context, DragValue, FontId, Grid, Key, Mesh, Order, Painter, PointerButton,
     Popup, PopupCloseBehavior, Pos2, Rect, Response, Sense, Shape, Stroke, TextEdit, Ui, Vec2,
     pos2, style::StyleModifier, vec2,
 };
 use session::Op;
+use session::check::is_envelope_used as is_used;
 
 /// Squared distances in points: how close the mouse has to be to a point, and how far it has to
 /// move before it drags.
@@ -135,17 +136,6 @@ impl State {
             None => self.points.push(point),
         }
     }
-}
-
-pub fn is_used(map: &Map, id: Id) -> bool {
-    let id = Some(id);
-    map.layers().any(|layer| match &layer.content {
-        LayerContent::Tiles(_) => layer.props.color_env == id,
-        LayerContent::Quads(quads) => quads.iter().any(|q| q.pos_env == id || q.color_env == id),
-        LayerContent::Sounds { sources, .. } => {
-            sources.iter().any(|s| s.pos_env == id || s.sound_env == id)
-        }
-    })
 }
 
 fn channel_names(channels: i32) -> &'static [(&'static str, &'static str)] {
@@ -1141,6 +1131,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ddmap::{LayerContent, Map};
 
     #[test]
     fn times_are_as_exact_as_the_grid() {

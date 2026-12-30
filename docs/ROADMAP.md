@@ -34,7 +34,6 @@ stay independent of the interface.
 Ideas, to be decided with people who map:
 
 - Reference layers that stay visible while editing
-- Checks before release: missing start or finish, unused images, teleporters without exit
 
 ## Technical
 

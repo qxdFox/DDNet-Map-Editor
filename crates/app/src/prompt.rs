@@ -433,6 +433,12 @@ impl Editor {
         );
         add(
             true,
+            "Check map",
+            "Look for what is missing, unused or does not work.",
+            Box::new(|e| e.show_map_check()),
+        );
+        add(
+            true,
             "Add tile art",
             "Turn an image into tile layers.",
             Box::new(|e| e.choose_art(false)),

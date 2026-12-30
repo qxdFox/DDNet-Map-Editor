@@ -117,6 +117,10 @@ others would only be at the same place until the view moves.
 While picking tiles of a physics layer, the bar at the bottom explains the one under the mouse. The tiles for
 other games, such as FNG, are under **Settings > Entities**.
 
+**Tools > Check map** lists what is probably forgotten or wrong before a map is released: a missing spawn, start
+or finish, teleporters without an exit, images that are not embedded, and things that are unused. A click goes
+to the place.
+
 **Game tiles** in the options of a tile layer makes game tiles out of its tiles, and can keep both the same
 while painting. This needs a group that moves together with the game.
 

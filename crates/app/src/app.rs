@@ -154,6 +154,7 @@ pub struct Editor {
     pub coop_form: coop::Form,
     pub history: crate::history::State,
     pub autosaves: crate::autosaves::State,
+    pub map_check: crate::map_check::State,
     confirm: Option<Action>,
     pub dialog: Option<crate::tools::Dialog>,
     pub prompt: Option<crate::prompt::Prompt>,
@@ -301,6 +302,7 @@ impl Editor {
             coop_form: Default::default(),
             history: Default::default(),
             autosaves: Default::default(),
+            map_check: Default::default(),
             confirm: None,
             dialog: None,
             prompt: None,
@@ -1001,6 +1003,7 @@ impl eframe::App for Editor {
         self.coop_window();
         self.history_window();
         self.autosaves_window();
+        self.map_check_window();
         self.show_more_settings();
         self.show_prompt();
         self.show_pipette();
