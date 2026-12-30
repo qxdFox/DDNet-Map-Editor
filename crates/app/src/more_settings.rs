@@ -6,8 +6,9 @@ use crate::keybinds::{BINDS, Bind, Chord, Info, Keybinds};
 use crate::list_search::matches;
 use crate::settings::{SCALES, Settings};
 use crate::widgets::{Button, Choice, Corners, Cut, Look, checkbox, set_tooltip};
+use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{
-    Align2, Color32, Context, DragValue, Event, EventFilter, FontId, Grid, Key, PointerButton,
+    Align2, Color32, Context, DragValue, Event, EventFilter, FontId, Frame, Key, PointerButton,
     Response, ScrollArea, Sense, TextEdit, Ui, Window, vec2,
 };
 use session::net::{NAME_BYTES, cut};
@@ -20,6 +21,56 @@ const RESET: f32 = 36.0;
 const GAP: f32 = 4.0;
 const SLOT: f32 = 102.0;
 const INDENT: f32 = 5.0;
+
+/// Where the values of a page start
+const COLUMN: f32 = 150.0;
+
+/// The bar above settings that belong together
+pub fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(4.0);
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(bar, 2.0, Color32::from_white_alpha(26));
+    let at = bar.left_center() + vec2(5.0, 0.0);
+    painter.text(
+        at,
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(10.0),
+        Color32::WHITE,
+    );
+    ui.add_space(1.0);
+}
+
+/// A name with its value, where all values are below each other
+pub fn row(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        // Also for those that are indented
+        let place = ui.clip_rect().left() + COLUMN;
+        ui.add_space((place - ui.cursor().left()).max(0.0));
+        value(ui);
+    });
+}
+
+/// Settings that only matter if the one above is on
+pub fn below(ui: &mut Ui, is_on: bool, settings: impl FnOnce(&mut Ui)) {
+    ui.add_enabled_ui(is_on, |ui| {
+        ui.visuals_mut().indent_has_left_vline = false;
+        ui.spacing_mut().indent = 13.0;
+        let id = ui.next_auto_id();
+        ui.indent(id, settings);
+    });
+}
+
+/// Scrolls if the window is too small for a page.
+fn page(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    let height = (ui.ctx().screen_rect().height() - 150.0).max(100.0);
+    ScrollArea::vertical()
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, show);
+}
 
 fn label_font() -> FontId {
     FontId::proportional(10.0)
@@ -43,6 +94,7 @@ enum Tab {
     General,
     Keybinds,
     Testing,
+    Prediction,
 }
 
 /// Waits for the new key of an action.
@@ -58,6 +110,7 @@ pub struct State {
     pub open: bool,
     tab: Tab,
     filter: String,
+    focus_filter: bool,
     capture: Option<Capture>,
 }
 
@@ -112,7 +165,17 @@ impl Editor {
         let mut open = true;
         let mut settings = self.settings.clone();
         let ctx = self.ctx.clone();
+        let mut chords = self.settings.keys.get(Bind::Search).into_iter().flatten();
+        let writes = chords.any(|c| c.writes_text()) && ctx.wants_keyboard_input();
+        if self.pressed(Bind::Search) && !writes && self.more_settings.capture.is_none() {
+            self.more_settings.tab = Tab::Keybinds;
+            self.more_settings.focus_filter = true;
+        }
+        // The map would make it hard to read.
+        let mut frame = Frame::window(&ctx.style());
+        frame.fill = Color32::from_gray(if settings.dark_mode { 24 } else { 38 });
         Window::new("More settings")
+            .frame(frame)
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -124,17 +187,18 @@ impl Editor {
                     ui.choice_value(tab, Tab::General, "General");
                     ui.choice_value(tab, Tab::Keybinds, "Keybinds");
                     ui.choice_value(tab, Tab::Testing, "Testing");
+                    ui.choice_value(tab, Tab::Prediction, "Prediction");
                 });
-                ui.separator();
                 match self.more_settings.tab {
                     Tab::General => {
                         self.more_settings.capture = None;
-                        self.general_settings(ui, &mut settings);
+                        page(ui, |ui| self.general_settings(ui, &mut settings));
                     }
                     Tab::Keybinds => self.keybind_settings(ui, &mut settings.keys),
-                    Tab::Testing => {
+                    tab => {
                         self.more_settings.capture = None;
-                        self.play_settings(ui, &mut settings);
+                        let predicts = tab == Tab::Prediction;
+                        page(ui, |ui| self.play_settings(ui, &mut settings, predicts));
                     }
                 }
             });
@@ -150,11 +214,8 @@ impl Editor {
                 set_tooltip(&response.ctx, text);
             }
         };
-        let grid = |name| Grid::new(name).num_columns(2).min_col_width(130.0);
-
-        ui.strong("Files");
-        grid("files").show(ui, |ui| {
-            ui.label("Autosave every");
+        heading(ui, "Files");
+        row(ui, "Autosave every", |ui| {
             let minutes = DragValue::new(&mut settings.autosave_minutes)
                 .range(0..=120)
                 .speed(0.1)
@@ -169,96 +230,88 @@ impl Editor {
                 });
             let text = "How often maps with unsaved changes are saved to a folder of the editor. The map file itself stays as it is.";
             tip(ui.add(minutes), text);
-            ui.end_row();
-            ui.label("Autosaves per map");
+        });
+        row(ui, "Autosaves per map", |ui| {
             let count = DragValue::new(&mut settings.autosave_count)
                 .range(1..=100)
                 .speed(0.1);
-            let text = "How many autosaves of each map are kept. The next autosave deletes older ones.";
+            let text =
+                "How many autosaves of each map are kept. The next autosave deletes older ones.";
             tip(ui.add(count), text);
-            ui.end_row();
-            ui.label("Autosave folder");
+        });
+        row(ui, "Autosave folder", |ui| {
             if ui.button("Open").clicked() {
                 self.open_autosaves();
             }
-            ui.end_row();
         });
         let response = checkbox(ui, &mut settings.reopen_maps, "Open the last maps at start");
         tip(
             response,
             "Start with the maps that were open the last time.",
         );
-        ui.separator();
 
-        ui.strong("Look");
-        checkbox(ui, &mut settings.dark_mode, "Dark mode");
-        ui.horizontal(|ui| {
-            ui.label("Interface size");
+        heading(ui, "Look");
+        row(ui, "Interface size", |ui| {
             for scale in SCALES {
                 let text = format!("{scale}%");
                 ui.choice_value(&mut settings.scale, scale, text);
             }
         });
-        ui.separator();
+        checkbox(ui, &mut settings.dark_mode, "Dark mode");
 
-        ui.strong("View");
+        heading(ui, "View");
+        for (label, value, text) in [
+            (
+                "Zoom speed",
+                &mut settings.zoom_speed,
+                "How fast the mouse wheel and the keys zoom the map.",
+            ),
+            (
+                "Move speed",
+                &mut settings.move_speed,
+                "How far the keys move the view. With Shift it is three times as far.",
+            ),
+        ] {
+            row(ui, label, |ui| {
+                let field = DragValue::new(value).range(25..=400).suffix("%");
+                tip(ui.add(field), text);
+            });
+        }
         let response = checkbox(ui, &mut settings.zoom_to_cursor, "Zoom to the cursor");
         tip(
             response,
             "Zoom to where the mouse is. Without this, the view zooms into the middle of the screen, as in DDNet.",
         );
-        grid("view").show(ui, |ui| {
-            for (label, value, text) in [
-                (
-                    "Zoom speed",
-                    &mut settings.zoom_speed,
-                    "How fast the mouse wheel and the keys zoom the map.",
-                ),
-                (
-                    "Move speed",
-                    &mut settings.move_speed,
-                    "How far the keys move the view. With Shift it is three times as far.",
-                ),
-            ] {
-                ui.label(label);
-                let field = DragValue::new(value).range(25..=400).suffix("%");
-                tip(ui.add(field), text);
-                ui.end_row();
-            }
-        });
-        ui.separator();
 
-        ui.strong("Debug");
+        heading(ui, "Coop");
+        row(ui, "Your name", |ui| {
+            let name = TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_BYTES);
+            let text = "What others see. Changes count from the next time you host or join.";
+            tip(ui.add(name.desired_width(150.0)), text);
+            settings.coop_name = cut(&settings.coop_name, NAME_BYTES);
+        });
+        row(ui, "Port", |ui| {
+            let port = DragValue::new(&mut settings.coop_port).range(1024..=65535);
+            tip(ui.add(port), "The TCP port that you host maps on.");
+        });
+
+        heading(ui, "Debug");
         let response = checkbox(ui, &mut settings.show_fps, "Show FPS and frame times");
         tip(
             response,
             "[{debug_info}] Show how fast the editor draws, in the corner of the map.",
         );
-        ui.add_enabled_ui(settings.show_fps, |ui| {
-            ui.horizontal(|ui| {
-                let response = checkbox(ui, &mut settings.debug_graph, "Graph");
-                let text = "One bar for each frame. Blue is what the editor calculates, and the rest is waiting for the next frame.";
-                tip(response, text);
-                let response = checkbox(ui, &mut settings.debug_details, "Details");
-                tip(response, "The window, graphics card, size of the map and coop.");
-            });
+        below(ui, settings.show_fps, |ui| {
+            let response = checkbox(ui, &mut settings.debug_graph, "Graph");
+            let text = "One bar for each frame. Blue is what the editor calculates, and the rest is waiting for the next frame.";
+            tip(response, text);
+            let response = checkbox(ui, &mut settings.debug_details, "Details");
+            tip(
+                response,
+                "The window, graphics card, size of the map and coop.",
+            );
         });
-        ui.separator();
-
-        ui.strong("Coop");
-        grid("coop").show(ui, |ui| {
-            ui.label("Your name");
-            let name = TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_BYTES);
-            let text = "What others see. Changes count from the next time you host or join.";
-            tip(ui.add(name), text);
-            settings.coop_name = cut(&settings.coop_name, NAME_BYTES);
-            ui.end_row();
-            ui.label("Port");
-            let port = DragValue::new(&mut settings.coop_port).range(1024..=65535);
-            tip(ui.add(port), "The TCP port that you host maps on.");
-            ui.end_row();
-        });
-        ui.separator();
+        ui.add_space(6.0);
         let reset = ui.button("Reset to defaults");
         if reset.clicked() {
             let old = settings.clone();
@@ -310,8 +363,16 @@ impl Editor {
         ui.horizontal(|ui| {
             let filter = TextEdit::singleline(&mut self.more_settings.filter)
                 .hint_text("Search by name or key")
-                .desired_width(150.0);
-            ui.add(filter);
+                .desired_width(200.0)
+                .show(ui);
+            if std::mem::take(&mut self.more_settings.focus_filter) {
+                let end = CCursor::new(self.more_settings.filter.chars().count());
+                let all = CCursorRange::two(CCursor::default(), end);
+                let mut state = filter.state;
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), filter.response.id);
+                filter.response.request_focus();
+            }
             if ui.button("Reset all").clicked() {
                 *keys = Keybinds::default();
                 self.more_settings.capture = None;
@@ -348,8 +409,7 @@ impl Editor {
                 for info in &found {
                     if info.section != section {
                         section = info.section;
-                        ui.add_space(3.0);
-                        ui.strong(section);
+                        heading(ui, section);
                     }
                     shown |= self.keybind_row(ui, keys, info);
                 }

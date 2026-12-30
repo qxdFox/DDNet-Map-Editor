@@ -33,6 +33,10 @@ impl Editor {
 
     /// Continues in the search bar, with its text selected so that typing replaces it.
     pub fn start_search(&mut self) {
+        // That window has its own.
+        if self.more_settings.open {
+            return;
+        }
         self.show_interface = true;
         self.focus_search = true;
     }
@@ -146,7 +150,7 @@ impl Editor {
         let old = filter.clone();
         let (mut step, mut clear) = (0, false);
         let mut focus = std::mem::take(&mut self.focus_search);
-        if ui.memory(|m| m.has_focus(id)) {
+        if ui.memory(|m| m.has_focus(id)) && !self.more_settings.open {
             let keys = &self.settings.keys;
             let mut chords = keys.get(Bind::Search).into_iter().flatten();
             let writes = chords.any(|c| c.writes_text());

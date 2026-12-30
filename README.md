@@ -184,10 +184,10 @@ tees of those who test, with their hooks and shots. Changes of the ground count 
 all testers, so that no tee jumps because of ping. It uses the same connection as mapping, so nobody has to forward
 another port. If the connection is lost, your test goes on alone.
 
-**Settings** in that menu, or **More settings > Testing**, can show the hitboxes of
-pickups: a tee gets them when its middle is inside the circle. It also has antiping, its smoothing, and fast input. They start with
-the values from your DDNet settings. What you change there is only used in the editor, and your DDNet files are never
-written.
+**Settings** in that menu, or **More settings > Testing** and **Prediction**, can show the hitboxes of pickups: a tee gets
+them when its middle is inside the circle. There you also choose what the HUD shows, the sounds, antiping with its
+smoothing, and fast input. They start with the values from your DDNet settings. What you change there is only used in the
+editor, and your DDNet files are never written. Ctrl + F in that window searches the keybinds.
 
 ## Mapping together
 

@@ -2,6 +2,7 @@
 //! DDNet, and what is changed here only counts in the editor.
 
 use crate::app::Editor;
+use crate::more_settings::{below, heading, row};
 use crate::settings::Settings;
 use crate::widgets::{Choice, checkbox, set_tooltip};
 use client::Value;
@@ -27,6 +28,26 @@ const NAMES: &[&str] = &[
     "ec_fast_input_amount",
     "ec_flux_input_amount",
     "ec_fast_input_others",
+    "ec_cursor_opacity_spec",
+    "ec_reset_bindwheel_mouse",
+    "cl_showhud",
+    "cl_showhud_ddrace",
+    "cl_showhud_jumps_indicator",
+    "cl_showhud_dummy_actions",
+    "cl_showhud_timer",
+    "cl_showhud_spectator",
+    "cl_showhud_player_position",
+    "cl_showhud_player_speed",
+    "cl_showhud_player_angle",
+    "ec_showhud_player_checkpoint",
+    "ec_showhud_player_compact",
+    "snd_enable",
+    "snd_volume",
+    "snd_game",
+    "snd_game_volume",
+    "snd_gun",
+    "snd_long_pain",
+    "snd_nonactive_mute",
 ];
 
 fn tip(response: Response, text: &str) {
@@ -36,13 +57,14 @@ fn tip(response: Response, text: &str) {
 }
 
 impl Editor {
-    pub fn play_settings(&mut self, ui: &mut Ui, settings: &mut Settings) {
-        ui.strong("View");
-        let response = checkbox(ui, &mut settings.show_hitboxes, "Show pickup hitboxes");
-        let text =
-            "[{hitboxes}] A tee gets a pickup when the middle of the tee is inside its circle.";
-        tip(response, text);
-        ui.separator();
+    pub fn play_settings(&mut self, ui: &mut Ui, settings: &mut Settings, predicts: bool) {
+        if !predicts {
+            heading(ui, "View");
+            let response = checkbox(ui, &mut settings.show_hitboxes, "Show pickup hitboxes");
+            let text =
+                "[{hitboxes}] A tee gets a pickup when the middle of the tee is inside its circle.";
+            tip(response, text);
+        }
         let variables = &mut self.ddnet().variables;
         let get = |name: &str| variables.number(name) as i32;
         let before: Vec<_> = NAMES.iter().map(|name| get(name)).collect();
@@ -52,7 +74,10 @@ impl Editor {
                 values: &mut values,
                 variables,
             };
-            page.show(ui);
+            match predicts {
+                true => page.show_prediction(ui),
+                false => page.show_game(ui),
+            }
         }
         for ((name, old), new) in NAMES.iter().zip(before).zip(values) {
             if old != new {
@@ -60,7 +85,7 @@ impl Editor {
                 settings.ddnet.insert(name.to_string(), new);
             }
         }
-        ui.separator();
+        ui.add_space(6.0);
         ui.add_enabled_ui(!settings.ddnet.is_empty(), |ui| {
             let reset = ui.button("Reset to DDNet");
             if reset.clicked() {
@@ -112,33 +137,98 @@ impl Page<'_> {
             Some(Value::Int { min, max, .. }) => *min..=*max,
             _ => 0..=100,
         };
-        ui.horizontal(|ui| {
-            ui.label(label);
+        row(ui, label, |ui| {
             let field = DragValue::new(self.value(name)).range(range).suffix(suffix);
             tip(ui.add(field), text);
         });
     }
 
-    fn show(&mut self, ui: &mut Ui) {
-        ui.strong("Mouse");
+    fn show_game(&mut self, ui: &mut Ui) {
+        let text = "How well the cursor in the middle of the free view can be seen (ec_cursor_opacity_spec).";
+        self.number(ui, "ec_cursor_opacity_spec", "Free view cursor", "%", text);
+
+        heading(ui, "Mouse");
         let text = "How fast the crosshair moves (inp_mousesens).";
         self.number(ui, "inp_mousesens", "Ingame mouse sens.", "", text);
         let text = "How fast the cursor of the emote wheel moves (ui_mousesens).";
         self.number(ui, "ui_mousesens", "UI mouse sens.", "", text);
-        ui.separator();
+        let label = "Bind wheel starts in the middle";
+        let text = "Move the cursor back to the middle whenever the bind wheel opens.";
+        self.switch(ui, "ec_reset_bindwheel_mouse", label, text);
 
-        ui.strong("AntiPing");
+        heading(ui, "HUD");
+        let is_on = self.switch(
+            ui,
+            "cl_showhud",
+            "Show HUD",
+            "Show what your tee has and does.",
+        );
+        below(ui, is_on, |ui| {
+            ui.columns(2, |sides| {
+                let [left, right] = sides else { return };
+                let text = "Weapons, endless hook, jetpack, freeze and so on.";
+                self.switch(left, "cl_showhud_ddrace", "Weapons and abilities", text);
+                let text = "The jumps you have, and which of them are used.";
+                self.switch(left, "cl_showhud_jumps_indicator", "Jumps", text);
+                let text = "Whether the dummy copies your moves or hammers.";
+                self.switch(left, "cl_showhud_dummy_actions", "Dummy actions", text);
+                let text = "The time since you went through the start.";
+                self.switch(left, "cl_showhud_timer", "Race time", text);
+                let text = "Whether you are in the free view, or whom you follow.";
+                self.switch(left, "cl_showhud_spectator", "Free view", text);
+                let text = "Where your tee is, in tiles.";
+                self.switch(right, "cl_showhud_player_position", "Position", text);
+                let text = "How fast your tee is, in tiles per second.";
+                self.switch(right, "cl_showhud_player_speed", "Speed", text);
+                let text = "Where your tee aims, in degrees.";
+                self.switch(right, "cl_showhud_player_angle", "Angle", text);
+                let text = "The last checkpoint of a teleporter, on maps that have them.";
+                self.switch(right, "ec_showhud_player_checkpoint", "Checkpoint", text);
+                let text = "Show position, speed, angle and checkpoint in less space.";
+                self.switch(right, "ec_showhud_player_compact", "Compact", text);
+            });
+        });
+
+        heading(ui, "Sounds");
+        let is_on = self.switch(ui, "snd_enable", "Sounds", "Play sounds while testing.");
+        below(ui, is_on, |ui| {
+            let text = "The volume of everything (snd_volume).";
+            self.number(ui, "snd_volume", "Volume", "%", text);
+            let is_on = self.switch(
+                ui,
+                "snd_game",
+                "Game sounds",
+                "Jumps, hooks, weapons and so on.",
+            );
+            below(ui, is_on, |ui| {
+                let text = "The volume of the game (snd_game_volume).";
+                self.number(ui, "snd_game_volume", "Game volume", "%", text);
+                let text = "The sound of shooting with weapons.";
+                self.switch(ui, "snd_gun", "Weapon sounds", text);
+                let text = "The sound of a tee that shoots while it is frozen.";
+                self.switch(ui, "snd_long_pain", "Pain in freeze", text);
+            });
+            let text = "No sounds while another window is active.";
+            self.switch(ui, "snd_nonactive_mute", "Mute when inactive", text);
+        });
+    }
+
+    fn show_prediction(&mut self, ui: &mut Ui) {
+        heading(ui, "AntiPing");
         let text = "Show others in coop where they probably are now, instead of where they were when the message was sent.";
         let is_on = self.switch(ui, "cl_antiping", "AntiPing", text);
         let mut predicts = false;
-        ui.add_enabled_ui(is_on, |ui| {
+        below(ui, is_on, |ui| {
             let players = self.value("cl_antiping_players");
-            ui.horizontal(|ui| {
-                ui.label("Predict players");
+            row(ui, "Predict players", |ui| {
                 for (value, label, text) in [
                     (0, "Off", "Only predict weapons."),
                     (1, "All", "Predict everybody."),
-                    (2, "Interact", "Only predict those that your tee hooks, that hook it, or that are close to it."),
+                    (
+                        2,
+                        "Interact",
+                        "Only predict those that your tee hooks, that hook it, or that are close to it.",
+                    ),
                 ] {
                     let chosen = (*players).min(2) == value;
                     let response = ui.choice(chosen, label);
@@ -157,18 +247,18 @@ impl Page<'_> {
             predicts = *players > 0;
             let text = "Show lasers, bullets and what entities shoot as early as your own tee.";
             let weapons = self.switch(ui, "cl_antiping_weapons", "Predict weapons", text);
-            ui.add_enabled_ui(weapons, |ui| {
+            below(ui, weapons, |ui| {
                 let text = "Show grenades as early as your own tee.";
                 self.switch(ui, "cl_antiping_grenade", "Predict grenades", text);
             });
-            let text = "How much of your ping is predicted for others. Less is smoother, but later.";
+            let text =
+                "How much of your ping is predicted for others. Less is smoother, but later.";
             self.number(ui, "cl_antiping_percent", "Amount", "%", text);
         });
         let text = "Send your keys earlier, which helps when the ping changes a lot.";
         self.number(ui, "cl_prediction_margin", "Prediction margin", " ms", text);
-        ui.separator();
 
-        ui.strong("AntiPing smoothing");
+        heading(ui, "AntiPing smoothing");
         ui.add_enabled_ui(is_on && predicts, |ui| {
             let smooth = self.value("cl_antiping_smooth");
             let mut smooths = *smooth != 0;
@@ -180,7 +270,7 @@ impl Page<'_> {
             }
             let text = "Show others closer to where they really were after they did something unexpected, and let them glide there.";
             tip(response, text);
-            ui.add_enabled_ui(smooths, |ui| {
+            below(ui, smooths, |ui| {
                 let text = "Keep predicting along the way somebody keeps moving. Others are shown earlier.";
                 let label = "Optimistic in stable direction";
                 self.switch(ui, "ec_antiping_stable_direction", label, text);
@@ -192,14 +282,13 @@ impl Page<'_> {
                 self.number(ui, "ec_antiping_uncertainty_scale", label, "%", text);
             });
         });
-        ui.separator();
 
-        ui.strong("Fast input");
+        heading(ui, "Fast input");
         let text = "Show your own tee earlier than the next tick.";
         let is_on = self.switch(ui, "ec_fast_input", "Fast input", text);
-        ui.add_enabled_ui(is_on, |ui| {
+        below(ui, is_on, |ui| {
             let mode = self.value("ec_fast_input_mode");
-            ui.horizontal(|ui| {
+            row(ui, "Mode", |ui| {
                 ui.choice_value(mode, 0, "Classic");
                 ui.choice_value(mode, 1, "Flux");
             });
