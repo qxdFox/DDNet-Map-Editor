@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 10;
+const PROTOCOL: u32 = 11;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -104,6 +104,17 @@ pub enum Tool {
     Quads,
 }
 
+/// Which part of the map somebody sees
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub position: [f32; 2],
+    /// Moves everything without affecting parallax
+    pub shift: [f32; 2],
+    pub zoom: f32,
+    /// Whose view this one follows
+    pub following: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cursor {
     /// World position in the coordinates of the game group
@@ -112,6 +123,7 @@ pub struct Cursor {
     pub target: [f32; 2],
     pub layer: Option<Id>,
     pub tool: Tool,
+    pub view: View,
 }
 
 impl Cursor {
@@ -120,8 +132,12 @@ impl Cursor {
             Tool::Grab(from) | Tool::Fill(from) => from,
             _ => [0.0; 2],
         };
-        let mut numbers = self.position.iter().chain(&self.target).chain(&from);
-        numbers.all(|v| v.is_finite() && v.abs() < 1e8)
+        let View {
+            position, shift, ..
+        } = &self.view;
+        let numbers = self.position.iter().chain(&self.target).chain(&from);
+        let mut numbers = numbers.chain(position).chain(shift);
+        numbers.all(|v| v.is_finite() && v.abs() < 1e8) && (0.01..1e4).contains(&self.view.zoom)
     }
 }
 

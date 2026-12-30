@@ -94,6 +94,8 @@ pub struct Coop {
     server: Option<Server>,
     /// Own client number, while connected
     id: Option<u32>,
+    /// Whose view is shown, and where it was last
+    following: Option<(u32, Option<View>)>,
     /// Otherwise the host only lets this one watch.
     can_edit: bool,
     /// How many people were removed by this host
@@ -108,7 +110,30 @@ pub struct Coop {
     fake_ping: u32,
 }
 
+/// Whether following `next` leads back to `own`, so that nobody would decide where to look.
+fn leads_back(own: u32, mut next: u32, following: impl Fn(u32) -> Option<u32>) -> bool {
+    // There can also be such a circle among the others.
+    for _ in 0..64 {
+        match following(next) {
+            Some(id) if id == own => return true,
+            Some(id) => next = id,
+            None => return false,
+        }
+    }
+    false
+}
+
 impl Coop {
+    /// Whom somebody else follows
+    fn followed_by(&self, id: u32) -> Option<u32> {
+        self.peers.get(&id)?.track.latest()?.view.following
+    }
+
+    fn leads_back(&self, id: u32) -> bool {
+        self.id
+            .is_some_and(|own| leads_back(own, id, |id| self.followed_by(id)))
+    }
+
     pub fn is_connected(&self) -> bool {
         self.id.is_some()
     }
@@ -192,6 +217,7 @@ impl Editor {
             failed: 0,
             server: host,
             id: None,
+            following: None,
             can_edit: true,
             removed: 0,
             peers: BTreeMap::new(),
@@ -426,6 +452,7 @@ impl Editor {
         let ops = self.shared_session().map(Session::take_outbox);
         let brush = self.selected_brush().filter(|_| shown);
         let held = brush.map(|b| Held::new(&b.tiles));
+        let view = self.doc.camera.shared(self.following());
         let Some(coop) = &mut self.coop else { return };
         for (seq, op) in ops.unwrap_or_default() {
             coop.client.send(ToServer::Op { seq, op });
@@ -437,7 +464,8 @@ impl Editor {
         coop.last_sent = Instant::now();
         // The others do not see what happens on maps that are not shared.
         let cursor = match shown {
-            true => cursor,
+            // The view can also change while the mouse is somewhere else.
+            true => cursor.or(coop.last_cursor).map(|c| Cursor { view, ..c }),
             false => coop.last_cursor.map(|c| Cursor {
                 layer: None,
                 tool: Tool::Away,
@@ -547,6 +575,8 @@ impl Editor {
         }
         let mut jump = None;
         let mut remove = None;
+        let followed = coop.following.map(|f| f.0);
+        let mut follow = None;
         for (id, peer) in &coop.peers {
             ui.horizontal(|ui| {
                 let server = coop.server.as_ref().filter(|_| coop.id.is_some());
@@ -560,6 +590,17 @@ impl Editor {
                         .clicked()
                         .then_some(cursor.position)
                         .or(jump);
+                    let own = coop.id.is_some() && cursor.view.following == coop.id;
+                    let look = Button::new("Follow")
+                        .small()
+                        .selected(followed == Some(*id));
+                    // Nobody would decide where to look if both followed each other.
+                    if ui.add_enabled(!coop.leads_back(*id), look).clicked() {
+                        follow = Some(*id);
+                    }
+                    if own {
+                        ui.weak("follows you");
+                    }
                 }
                 if let Some(server) = server {
                     let mut can_edit = peer.can_edit;
@@ -596,6 +637,13 @@ impl Editor {
                 }
             }
         }
+        if let Some(id) = follow {
+            coop.following = match followed == Some(id) {
+                true => None,
+                false => Some((id, None)),
+            };
+            show |= coop.following.is_some();
+        }
         if coop.peers.is_empty() && coop.is_connected() {
             ui.weak("Nobody else is here yet.");
         }
@@ -625,6 +673,36 @@ impl Editor {
         }
     }
 
+    /// Whose view is shown instead of an own one
+    pub fn following(&self) -> Option<u32> {
+        Some(self.shown_coop()?.following?.0)
+    }
+
+    pub fn followed_name(&self) -> Option<&str> {
+        let peer = self.shown_coop()?.peers.get(&self.following()?)?;
+        Some(&peer.name)
+    }
+
+    /// Moves the camera to where the one who is followed looks.
+    pub fn follow_view(&mut self) {
+        // Otherwise the tiles that are being painted would end up somewhere else.
+        if self.following().is_none() || !self.canvas.is_idle() {
+            return;
+        }
+        let Some(coop) = &mut self.coop else { return };
+        let Some((id, last)) = coop.following.filter(|_| coop.is_connected()) else {
+            return;
+        };
+        let peer = coop.peers.get(&id).filter(|_| !coop.leads_back(id));
+        let view = peer.and_then(|p| p.cursor).map(|c| c.view);
+        let to = view.map(|v| View {
+            following: Some(id),
+            ..v
+        });
+        let goes_on = to.is_some_and(|to| self.doc.camera.follow(last, to));
+        coop.following = goes_on.then_some((id, to));
+    }
+
     /// The others, if the shared map is shown
     pub fn other_peers(&self) -> impl Iterator<Item = (u32, &Peer)> {
         let coop = self.shown_coop();
@@ -636,6 +714,17 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_follows_in_a_circle() {
+        let following = |id| [None, Some(2), Some(3), Some(1), None, Some(4)][id as usize];
+        assert!(leads_back(1, 2, following));
+        assert!(leads_back(3, 1, following));
+        assert!(!leads_back(1, 4, following));
+        assert!(!leads_back(1, 5, following));
+        // Does not end, but never gets back to the start either
+        assert!(!leads_back(5, 1, following));
+    }
 
     #[test]
     fn changed_tiles_are_combined_into_rectangles() {

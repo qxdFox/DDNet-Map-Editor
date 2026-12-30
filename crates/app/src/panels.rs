@@ -1251,6 +1251,8 @@ impl Editor {
             .message
             .as_ref()
             .filter(|(_, time)| time.elapsed() < shown);
+        let followed = self.followed_name();
+        let followed = followed.map(|n| format!("Following {n}. Move or zoom the view to stop."));
         let tooltip = take_tooltip(ui.ctx());
         let text = if let Some(tooltip) = &tooltip {
             tooltip
@@ -1260,6 +1262,8 @@ impl Editor {
             ui.ctx()
                 .request_repaint_after(shown.saturating_sub(time.elapsed()));
             message
+        } else if let Some(text) = &followed {
+            text
         } else if self.text_mode.is_some() {
             "Type on your keyboard to insert letters and numbers. Press Escape to end text mode."
         } else if self.quads().is_some() {

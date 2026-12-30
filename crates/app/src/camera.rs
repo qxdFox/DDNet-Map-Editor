@@ -1,6 +1,7 @@
 //! Which part of the world the window shows. Follows DDNet, including group parallax.
 
 use ddmap::GroupProps;
+use session::net::View;
 
 pub struct Camera {
     pub position: [f32; 2],
@@ -84,6 +85,27 @@ impl Camera {
         self.anchor = [0.5; 2];
     }
 
+    pub fn shared(&self, following: Option<u32>) -> View {
+        View {
+            position: self.position,
+            shift: self.shift,
+            zoom: self.zoom,
+            following,
+        }
+    }
+
+    /// Shows what somebody else sees. `last` is what this has shown before. If the camera is not
+    /// there any more, the user has moved it, which ends this. Returns whether it goes on.
+    pub fn follow(&mut self, last: Option<View>, to: View) -> bool {
+        let here = self.shared(last.and_then(|l| l.following));
+        if last.is_some_and(|last| last != here || self.zoom != self.target_zoom) {
+            return false;
+        }
+        (self.position, self.shift) = (to.position, to.shift);
+        (self.zoom, self.target_zoom) = (to.zoom, to.zoom);
+        true
+    }
+
     /// Advances the zoom animation. Returns whether it is still running.
     pub fn animate(&mut self, seconds: f32, aspect: f32) -> bool {
         if self.zoom == self.target_zoom {
@@ -106,6 +128,34 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_the_view_ends_following() {
+        let mut other = Camera {
+            position: [50.0, 70.0],
+            zoom: 3.0,
+            ..Default::default()
+        };
+        let first = other.shared(Some(5));
+        other.position = [90.0, 70.0];
+        let second = other.shared(Some(5));
+        let moves: [fn(&mut Camera); 3] = [
+            |c| c.position[0] += 1.0,
+            |c| c.shift[1] += 1.0,
+            |c| c.zoom_by(1.1, [0.5; 2]),
+        ];
+        for by in moves {
+            let mut camera = Camera::default();
+            assert!(camera.follow(None, first));
+            assert!(camera.follow(Some(first), second));
+            assert!(!camera.animate(0.1, 1.5));
+            assert_eq!(camera.shared(Some(5)), second);
+            by(&mut camera);
+            let moved = camera.shared(None);
+            assert!(!camera.follow(Some(second), first));
+            assert_eq!(camera.shared(None), moved);
+        }
+    }
 
     #[test]
     fn maps_of_any_size_can_be_seen_completely() {

@@ -175,6 +175,7 @@ impl Editor {
             ]
         });
         self.doc.camera.set_map_size(map_size, aspect);
+        self.follow_view();
         if !picking {
             self.navigate(&response, window, typing);
         }
@@ -302,6 +303,7 @@ impl Editor {
                     target: world.world(mouse),
                     layer: self.doc.selected,
                     tool,
+                    view: self.doc.camera.shared(self.following()),
                 },
             }
         });
@@ -323,6 +325,9 @@ impl Editor {
         if !picking {
             self.draw_proof(&painter, &game);
             self.draw_peers(&painter, &game, window);
+            if let Some(id) = self.following() {
+                outline(&painter, area, peer_color(id));
+            }
         }
         mouse.map(|m| game.world(m))
     }

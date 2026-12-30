@@ -217,6 +217,12 @@ fn cursor(x: f32) -> Cursor {
         target: [x, 0.0],
         layer: Some(GAME),
         tool: Tool::Brush,
+        view: View {
+            position: [x, 1.0],
+            shift: [0.0; 2],
+            zoom: 2.0,
+            following: None,
+        },
     }
 }
 
@@ -266,6 +272,12 @@ fn others_see_cursor_and_brush() {
     a.send(ToServer::Cursor {
         time: 1,
         cursor: cursor(f32::NAN),
+    });
+    let mut endless = cursor(1.0);
+    endless.view.zoom = f32::INFINITY;
+    a.send(ToServer::Cursor {
+        time: 1,
+        cursor: endless,
     });
     a.send(ToServer::Held(Some(held.clone())));
     a.send(ToServer::Cursor {

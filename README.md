@@ -127,6 +127,7 @@ somebody else has painted since.
   work on your other maps meanwhile, which nobody else sees. Joining opens the map in a new tab.
 - You see the cursors of the others, their brush, what they select, and the tiles they have just
   changed. Dots in the layer list show who works on which layer.
+- **Follow** in the Coop window shows you what somebody else sees, until you move or zoom the view yourself.
 - Set a password when hosting: whoever can connect can edit everything, unless you turn off **Guests can
   edit**. The host can also change this for each person in the Coop window. Those who only watch can still
   save the map for themselves.

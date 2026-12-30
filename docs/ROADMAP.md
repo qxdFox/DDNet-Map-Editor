@@ -5,7 +5,6 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 ## Coop
 
 - Encryption
-- Following somebody's view
 
 ## Testing maps inside of the editor
 

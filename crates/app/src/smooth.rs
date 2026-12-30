@@ -4,7 +4,7 @@
 //! the sender, slightly in the past, so that there usually already is a next position to move to.
 //! How far in the past depends on how uneven the connection currently is.
 
-use session::net::Cursor;
+use session::net::{Cursor, View};
 use std::collections::VecDeque;
 
 /// Seconds between two positions that are sent
@@ -97,6 +97,12 @@ impl Track {
                 true => between(from.target, to.target),
                 false => from.target,
             },
+            view: View {
+                position: between(from.view.position, to.view.position),
+                shift: between(from.view.shift, to.view.shift),
+                zoom: from.view.zoom + (to.view.zoom - from.view.zoom) * part,
+                ..from.view
+            },
             ..from
         })
     }
@@ -113,6 +119,12 @@ mod tests {
             target: [x as f32, 0.0],
             layer: None,
             tool: Tool::Brush,
+            view: View {
+                position: [x as f32, 0.0],
+                shift: [0.0; 2],
+                zoom: 2.0,
+                following: None,
+            },
         }
     }
 
