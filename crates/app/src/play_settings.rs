@@ -29,6 +29,7 @@ const NAMES: &[&str] = &[
     "ec_flux_input_amount",
     "ec_fast_input_others",
     "ec_cursor_opacity_spec",
+    "cl_show_others_alpha",
     "ec_reset_bindwheel_mouse",
     "cl_showhud",
     "cl_showhud_ddrace",
@@ -146,6 +147,8 @@ impl Page<'_> {
     fn show_game(&mut self, ui: &mut Ui) {
         let text = "How well the cursor in the middle of the free view can be seen (ec_cursor_opacity_spec).";
         self.number(ui, "ec_cursor_opacity_spec", "Free view cursor", "%", text);
+        let text = "How well others can be seen while you or they are in solo, or in another team (cl_show_others_alpha).";
+        self.number(ui, "cl_show_others_alpha", "Others in solo", "%", text);
 
         heading(ui, "Mouse");
         let text = "How fast the crosshair moves (inp_mousesens).";

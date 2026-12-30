@@ -147,7 +147,7 @@ impl Play {
         self.effects.shows_freezing = client.variables.is_on("cl_freeze_stars");
         self.effects.update(seconds, collision.map(|c| &**c), view);
         let progress = self.progress();
-        self.effects.trails(&self.game, progress);
+        self.effects.trails(&self.game, progress, |_| 1.0);
         for id in self.tees(client) {
             if let Some(doing) = self.doing(client, id) {
                 self.effects.tee(&doing);

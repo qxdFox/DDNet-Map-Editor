@@ -289,7 +289,6 @@ int	cl_race_ghost_strict_map	0	0	1	Match ghosts by map version instead of only m
 int	cl_race_ghost_save_best	1	0	1	Save only ghosts that are better than the previous record.
 int	cl_race_ghost_alpha	40	0	100	Visibility of ghosts (alpha value, 0 invisible, 100 fully visible)
 int	cl_show_others	0	0	2	Show players in other teams (2 to show own team only)
-int	cl_show_others_alpha	40	0	100	Show players in other teams (alpha value, 0 invisible, 100 fully visible)
 int	cl_showquads	1	0	1	Show background quads (only interesting for mappers, or if your system has extremely bad performance)
 text	cl_background_entities	128		Background (entities)
 text	cl_run_on_join	100		Command to run when joining a server

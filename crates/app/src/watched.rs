@@ -214,6 +214,7 @@ impl Watched {
                 is_invincible: tee.is_invincible,
                 is_ninja: look.weapon == Weapon::Ninja,
                 in_air: look.in_air,
+                strength: 1.0,
             });
         }
     }

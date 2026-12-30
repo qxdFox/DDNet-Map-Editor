@@ -7,6 +7,7 @@ mod early;
 mod emotes;
 mod hook_lines;
 mod hud;
+mod others;
 mod presence;
 pub mod rest;
 mod smoothing;
@@ -370,7 +371,17 @@ impl Play {
             self.effects.draw(painter, t, &self.pictures, order);
         }
         let colors = Colors::new(client);
-        let canvas = |game, progress| items::Canvas {
+        // Everything of those that the player cannot touch is drawn with less strength.
+        let others = self.others(client);
+        let faded = others.painter(painter, true);
+        let painter_of = |id| {
+            if others.are_apart(self, id) {
+                &faded
+            } else {
+                painter
+            }
+        };
+        let canvas = |game, progress, painter| items::Canvas {
             painter,
             t,
             pictures: &self.pictures,
@@ -379,29 +390,34 @@ impl Play {
             team: self.game.team(self.ids[client.active()]),
             colors: &colors,
         };
-        let now = canvas(&self.game, self.progress());
+        let now = canvas(&self.game, self.progress(), painter);
         let predicted = self
             .predicted_game()
-            .map(|(g, progress)| canvas(g, progress));
+            .map(|(g, progress)| canvas(g, progress, painter));
         let early = predicted.as_ref().unwrap_or(&now);
         if !in_editor {
             early.draw_placed();
         }
         // What the own tees or the map shoot is always early, and the rest if the player wants it.
         let is_on = |name| client.variables.is_on(name);
-        let others = is_on("cl_antiping") && is_on("cl_antiping_weapons");
-        let grenades = others && is_on("cl_antiping_grenade");
+        let weapons = is_on("cl_antiping") && is_on("cl_antiping_weapons");
+        let grenades = weapons && is_on("cl_antiping_grenade");
         let is_early = |owner: Option<usize>, weapon: Weapon| {
             let is_own = owner.is_none_or(|id| self.own(id).is_some());
             is_own
                 || if weapon == Weapon::Grenade {
                     grenades
                 } else {
-                    others
+                    weapons
                 }
         };
-        early.draw_shots(is_early);
-        now.draw_shots(|owner, weapon| !is_early(owner, weapon));
+        let is_faded = |owner: Option<usize>| owner.is_some_and(|id| others.are_apart(self, id));
+        for (painter, fades) in [(&faded, true), (painter, false)] {
+            let is_it = |owner| is_faded(owner) == fades;
+            let [early, now] = [early, &now].map(|c| canvas(c.game, c.progress, painter));
+            early.draw_shots(|owner, weapon| is_it(owner) && is_early(owner, weapon));
+            now.draw_shots(|owner, weapon| is_it(owner) && !is_early(owner, weapon));
+        }
         let tees = self.tees(client);
         let count = self.game.world.cores.len();
         let positions = (0..count).map(|id| self.position(id));
@@ -409,7 +425,7 @@ impl Play {
             .map(|p| p.map(|p| physics::vec2(p.x, p.y)))
             .collect();
         for id in tees.iter().filter(|_| !in_editor) {
-            self.draw_hook_line(painter, t, client, *id, &positions);
+            self.draw_hook_line(painter_of(*id), t, client, *id, &positions);
         }
         let look = |id| {
             let mut look = self.look(client, id)?;
@@ -418,11 +434,13 @@ impl Play {
         };
         for id in &tees {
             if let (Some((core, look)), Some(hook)) = (look(*id), self.hook(*id)) {
-                self.pictures.draw_hook(painter, t, core, &look, hook);
+                self.pictures
+                    .draw_hook(painter_of(*id), t, core, &look, hook);
             }
         }
         for id in &tees {
             if let Some((core, look)) = look(*id) {
+                let painter = painter_of(*id);
                 self.pictures.draw_tee(painter, t, core, &look);
                 self.draw_emoticon(painter, t, *id, look.position);
                 presence.draw(painter, t, &self.pictures, *id, look.position);
@@ -437,6 +455,8 @@ impl Play {
     fn draw_front(&self, painter: &Painter, t: &Transform, client: &Client, names: &[TeeName]) {
         let (bars, plates) = (FreezeBars::new(client), Plates::new(client));
         let tees = self.tees(client);
+        let others = self.others(client);
+        let painter_of = |id| others.painter(painter, others.are_apart(self, id));
         for id in &tees {
             if let Some(look) = self.look(client, *id) {
                 let id = *id;
@@ -453,7 +473,7 @@ impl Play {
                 let keys = name_plate::keys(direction, jumps);
                 let is_own = own == Some(client.active());
                 let at = look.position;
-                plates.draw(painter, t, &self.pictures, at, name, keys, is_own);
+                plates.draw(&painter_of(id), t, &self.pictures, at, name, keys, is_own);
             }
         }
         for order in Order::FRONT {
@@ -462,7 +482,7 @@ impl Play {
         for id in tees {
             if let Some(at) = self.position(id) {
                 let freeze = self.state(id).and_then(|s| s.freeze);
-                bars.draw(painter, t, &self.pictures, at, freeze);
+                bars.draw(&painter_of(id), t, &self.pictures, at, freeze);
             }
         }
     }
@@ -1161,7 +1181,12 @@ impl Editor {
         play.effects
             .update(seconds, Some(&play.game.collision), view);
         let progress = play.progress();
-        play.effects.trails(&play.game, progress);
+        let others = play.others(client);
+        let strengths: Vec<f32> = (0..play.game.world.cores.len())
+            .map(|id| others.strength(others.are_apart(play, id)))
+            .collect();
+        let strength = |id: usize| strengths.get(id).copied().unwrap_or(1.0);
+        play.effects.trails(&play.game, progress, strength);
         for id in 0..play.game.world.cores.len() {
             if let Some(doing) = play.doing(client, id) {
                 if play.effects.tee(&doing) {
@@ -1263,31 +1288,36 @@ impl Editor {
         // Clicks next to the buttons do nothing.
         ui.interact(bar, ui.id().with("play menu"), Sense::click());
         let mut bar = bar.shrink(8.0);
+        // All but the slider, which gets what is left. In narrow windows, everything is smaller.
+        let scale = (bar.width() / 645.0).min(1.0);
         let button = |ui: &Ui, rect, text| {
             let button = Button::new(text, Look::Normal, "");
             button.show(ui, rect, text).clicked()
         };
-        let resume = button(ui, bar.cut_left(100.0), "Continue");
-        bar.cut_left(5.0);
-        let respawn = button(ui, bar.cut_left(100.0), "Respawn");
-        bar.cut_left(5.0);
+        let resume = button(ui, bar.cut_left(100.0 * scale), "Continue");
+        bar.cut_left(5.0 * scale);
+        let respawn = button(ui, bar.cut_left(100.0 * scale), "Respawn");
+        bar.cut_left(5.0 * scale);
         let has_dummy = self.play.as_ref().is_some_and(|p| p.has_dummy);
         let text = match has_dummy {
             true => "Disconnect dummy",
             false => "Connect dummy",
         };
-        let dummy = button(ui, bar.cut_left(120.0), text);
-        bar.cut_left(15.0);
+        let dummy = button(ui, bar.cut_left(120.0 * scale), text);
+        bar.cut_left(15.0 * scale);
         let look = Look::selected(self.settings.entities > 0);
         let switch = Button::new("Entities", look, "").corners(Corners::Left);
-        if switch.show(ui, bar.cut_left(60.0), "entities").clicked() {
+        if switch
+            .show(ui, bar.cut_left(60.0 * scale), "entities")
+            .clicked()
+        {
             self.toggle_entities();
         }
         let entities = self.settings.entities;
         let value = DragValue::new(&mut self.settings.entities)
             .range(0..=100)
             .suffix("%");
-        let place = bar.cut_left(45.0);
+        let place = bar.cut_left(45.0 * scale);
         ui.scope(|ui| {
             // It touches the button.
             let widgets = &mut ui.visuals_mut().widgets;
@@ -1301,18 +1331,24 @@ impl Editor {
             }
             ui.put(place, value);
         });
-        bar.cut_left(5.0);
-        let slider = Slider::new(&mut self.settings.entities, 0..=100).show_value(false);
-        ui.spacing_mut().slider_width = 140.0;
-        ui.put(bar.cut_left(140.0), slider);
+        bar.cut_left(5.0 * scale);
+        let leave = button(ui, bar.cut_right(100.0 * scale), "Back to editor");
+        bar.cut_right(5.0 * scale);
+        let settings = button(ui, bar.cut_right(80.0 * scale), "Settings");
+        bar.cut_right(5.0 * scale);
+        let width = bar.width().min(140.0);
+        if width > 40.0 {
+            let slider = Slider::new(&mut self.settings.entities, 0..=100).show_value(false);
+            ui.spacing_mut().slider_width = width;
+            ui.put(bar.cut_left(width), slider);
+        }
         if self.settings.entities != entities {
             self.set_entities_strength(self.settings.entities as i32);
         }
-        if button(ui, bar.cut_right(100.0), "Back to editor") {
+        if leave {
             return self.stop_playing();
         }
-        bar.cut_right(5.0);
-        if button(ui, bar.cut_right(80.0), "Settings") {
+        if settings {
             self.more_settings.show_testing();
         }
         if respawn {
@@ -1384,6 +1420,10 @@ impl Play {
             is_invincible: tee.invincible,
             is_ninja: look.weapon == Weapon::Ninja,
             in_air: look.in_air,
+            strength: {
+                let others = self.others(client);
+                others.strength(others.are_apart(self, id))
+            },
         })
     }
 

@@ -102,6 +102,8 @@ pub struct Doing {
     pub is_invincible: bool,
     pub is_ninja: bool,
     pub in_air: bool,
+    /// How well it can be seen, up to 1
+    pub strength: f32,
 }
 
 /// How often in a second there are new particles of a kind
@@ -118,6 +120,8 @@ pub struct Effects {
     stars: Vec<Star>,
     /// Whether tees that stay frozen have stars, as `cl_freeze_stars`
     pub shows_freezing: bool,
+    /// Of new particles, up to 1
+    strength: f32,
     random: Prng,
     /// How much of a step of the friction is over
     rest: f32,
@@ -134,6 +138,7 @@ impl Effects {
             particles: Default::default(),
             stars: vec![],
             shows_freezing: false,
+            strength: 1.0,
             random: Prng::new([1, 2]),
             rest: 0.0,
             area: Rect::EVERYTHING,
@@ -150,7 +155,8 @@ impl Effects {
         Vec2::angled(self.between(0.0, TAU))
     }
 
-    fn add(&mut self, order: Order, particle: Particle) {
+    fn add(&mut self, order: Order, mut particle: Particle) {
+        particle.tint = particle.tint.gamma_multiply(self.strength);
         let list = &mut self.particles[order as usize];
         if list.len() < MAX {
             list.push(particle);
@@ -319,6 +325,7 @@ impl Effects {
         if !self.area.contains(tee.at.to_pos2()) {
             return false;
         }
+        self.strength = tee.strength;
         let turns = tee.speed.x * (tee.direction as f32) < 0.0;
         let speed = tee.speed.length();
         let skids = turns && !tee.in_air && speed > 10.0;
@@ -368,11 +375,13 @@ impl Effects {
             };
             self.add(Order::Extra, flake);
         }
+        self.strength = 1.0;
         skids
     }
 
-    /// What ninja pickups, and bullets and grenades that fly leave behind
-    pub fn trails(&mut self, game: &Game, progress: f32) {
+    /// What ninja pickups, and bullets and grenades that fly leave behind. `strength` says how well
+    /// the shots of a player can be seen.
+    pub fn trails(&mut self, game: &Game, progress: f32, strength: impl Fn(usize) -> f32) {
         if self.is_due[SHINE] {
             for pickup in &game.entities.pickups {
                 let at = vec2(pickup.position.x, pickup.position.y);
@@ -412,8 +421,10 @@ impl Effects {
                 let life = self.between(0.25, 0.5);
                 self.still(BALL, at, life, 8.0)
             };
+            self.strength = p.owner.map_or(1.0, &strength);
             self.add(Order::Trails, trail);
         }
+        self.strength = 1.0;
     }
 
     /// The view is the part of the world that is in the window.
