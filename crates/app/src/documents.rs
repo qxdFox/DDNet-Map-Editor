@@ -33,6 +33,8 @@ pub struct Document {
     /// Hidden groups and layers, only on this computer
     pub hidden: HashSet<Id>,
     pub collapsed: HashSet<Id>,
+    /// What is searched for in the lists of layers, images and sounds
+    pub filters: [String; 3],
     /// What the automapper of a layer looks at. DDNet does not save this either.
     pub automap_references: HashMap<Id, usize>,
     /// Which game tiles were made of a layer, and whether they follow its changes
@@ -69,6 +71,7 @@ impl Document {
             selected_sound: None,
             hidden: HashSet::new(),
             collapsed: HashSet::new(),
+            filters: Default::default(),
             automap_references: HashMap::new(),
             game_tiles: HashMap::new(),
             text_layers: HashSet::new(),
@@ -163,10 +166,11 @@ impl Document {
         true
     }
 
-    /// Adds the layer next to the one that was selected last.
-    pub fn extend_selection(&mut self, step: i32) {
+    /// Adds the layer next to the one that was selected last, out of those that are listed.
+    pub fn extend_selection(&mut self, step: i32, listed: &[Id]) {
         let mut selection = self.selection();
-        let layers = self.moving_together();
+        let mut layers = self.moving_together();
+        layers.retain(|id| listed.contains(id));
         let last = selection.last();
         let last = last.and_then(|last| layers.iter().position(|id| id == last));
         let next = last.and_then(|index| index.checked_add_signed(step as isize));
@@ -395,12 +399,16 @@ mod tests {
         assert!(doc.toggle_layer(d));
         assert_eq!((doc.selected_layers(), doc.selected), (vec![b], Some(b)));
         // The next one is in another group, and the one that does not fit is left out.
-        doc.extend_selection(1);
+        let all: Vec<Id> = doc.session.map().layers().map(|l| l.id).collect();
+        doc.extend_selection(1, &[a, b, e]);
+        assert_eq!(doc.selected_layers(), [b, e], "only what is listed");
+        doc.select_layers(vec![b]);
+        doc.extend_selection(1, &all);
         assert_eq!(doc.selected_layers(), [b, d]);
-        doc.extend_selection(1);
+        doc.extend_selection(1, &all);
         assert_eq!(doc.selected_layers(), [b, d, e]);
         doc.select_layers(vec![a]);
-        doc.extend_selection(-1);
+        doc.extend_selection(-1, &all);
         assert_eq!(doc.selected_layers(), [a]);
         // From the group at 40, -17 to the one at 0, 0
         assert_eq!(doc.layer_offset(b), [0, 0]);

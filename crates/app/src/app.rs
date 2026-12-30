@@ -112,6 +112,8 @@ pub struct Editor {
     pub picker_pinned: bool,
 
     pub mode: Mode,
+    /// The list has to scroll to what is selected.
+    pub reveal_selected: bool,
     pub panel: Panel,
     pub toolbox_width: f32,
     pub panel_height: f32,
@@ -240,6 +242,7 @@ impl Editor {
             canvas: Default::default(),
             picker_pinned: false,
             mode: Mode::Layers,
+            reveal_selected: false,
             panel: Panel::None,
             toolbox_width: 100.0,
             panel_height: 250.0,
@@ -740,21 +743,11 @@ impl Editor {
         if free_numbers {
             self.use_free_numbers();
         }
-        if layer_step != 0 && self.mode == Mode::Images {
-            self.step_image(layer_step);
-        } else if layer_step != 0 && self.mode == Mode::Sounds {
-            self.step_sound(layer_step);
-        } else if layer_step != 0 {
-            let layers: Vec<Id> = self.doc.session.map().layers().map(|l| l.id).collect();
-            let current = layers
-                .iter()
-                .position(|l| Some(*l) == self.doc.selected)
-                .unwrap_or(0) as i32;
-            let next = (current + layer_step).clamp(0, layers.len() as i32 - 1) as usize;
-            self.doc
-                .select_layers(layers.get(next).copied().into_iter().collect());
+        if layer_step != 0 {
+            self.step_in_list(layer_step);
         } else if more_layers != 0 && self.mode == Mode::Layers {
-            self.doc.extend_selection(more_layers);
+            let listed = self.found_layers();
+            self.doc.extend_selection(more_layers, &listed);
         }
         if mode_step != 0 {
             let modes = [Mode::Layers, Mode::Images, Mode::Sounds];

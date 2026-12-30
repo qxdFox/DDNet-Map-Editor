@@ -4,6 +4,7 @@ use crate::app::{Editor, Mode};
 use crate::assets;
 use crate::audio;
 use crate::images::{MAX_NAME, list_look, menu_item};
+use crate::list_search::matches;
 use crate::panels::popup;
 use crate::tools::{Dialog, cut};
 use crate::widgets::*;
@@ -73,8 +74,11 @@ impl Editor {
         self.doc.session.map().layers().any(uses)
     }
 
+    /// The sounds in the order of the list, only those that the search finds
     fn sorted_sounds(&self) -> Vec<&Sound> {
+        let filter = &self.doc.filters[Mode::Sounds as usize];
         let mut sounds: Vec<_> = self.doc.session.map().sounds.iter().collect();
+        sounds.retain(|s| matches(&s.name, filter));
         sounds.sort_by(|a, b| a.name.cmp(&b.name));
         sounds
     }
@@ -82,7 +86,9 @@ impl Editor {
     /// Selects another sound of the list.
     pub fn step_sound(&mut self, step: i32) {
         let ids: Vec<Id> = self.sorted_sounds().iter().map(|s| s.id).collect();
-        self.doc.selected_sound = crate::images::step(&ids, self.doc.selected_sound, step);
+        if let Some(next) = crate::images::step(&ids, self.doc.selected_sound, step) {
+            self.doc.selected_sound = Some(next);
+        }
     }
 
     pub fn show_sounds(&mut self, ui: &mut Ui) {
@@ -92,11 +98,17 @@ impl Editor {
         // Without copying the data
         let sounds: Vec<Sound> = self.sorted_sounds().into_iter().cloned().collect();
         let mut action = None;
-        ui.vertical_centered(|ui| ui.label("Embedded"));
+        let nothing = sounds.is_empty() && !self.list_filter().is_empty();
+        let title = if nothing { "Nothing found" } else { "Embedded" };
+        ui.vertical_centered(|ui| ui.label(title));
         for sound in &sounds {
             let rect = ui.allocate_space(vec2(width, ROW)).1;
             let used = self.is_sound_used(sound.id);
-            let look = list_look(self.doc.selected_sound == Some(sound.id), used, false);
+            let selected = self.doc.selected_sound == Some(sound.id);
+            if selected && self.reveal_selected {
+                ui.scroll_to_rect(rect, None);
+            }
+            let look = list_look(selected, used, false);
             let tooltip = match used {
                 true => "Select sound.",
                 false => "Select sound. No layer uses it.",
@@ -119,6 +131,7 @@ impl Editor {
             .show(ui, rect, "add")
             .clicked()
         {
+            self.clear_search(Mode::Sounds);
             self.add_sound();
         }
         if let Some((sound, action)) = action {

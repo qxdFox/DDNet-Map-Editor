@@ -1,13 +1,15 @@
 //! The list of groups and layers, where they can be selected and dragged.
 
-use crate::app::Editor;
+use crate::app::{Editor, Mode};
 use crate::coop::peer_color;
+use crate::list_search::{group_label, matches};
 use crate::panels::popup;
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::{Color32, Key, Rect, Response, Ui, pos2, vec2};
 use session::Op;
 use session::layers::{move_group, move_layers};
+use std::collections::HashSet;
 
 const ROW: f32 = 12.0;
 /// From one row to the next
@@ -34,6 +36,8 @@ struct Row {
     id: Id,
     label: String,
     physics: bool,
+    /// Whether the search finds it
+    found: bool,
 }
 
 struct GroupRows {
@@ -48,6 +52,10 @@ impl GroupRows {
         self.layers.iter().map(|l| l.id).collect()
     }
 
+    fn found(&self) -> impl Iterator<Item = &Row> {
+        self.layers.iter().filter(|l| l.found)
+    }
+
     fn rows(&self) -> usize {
         1 + if self.collapsed { 0 } else { self.layers.len() }
     }
@@ -55,11 +63,17 @@ impl GroupRows {
 
 impl Editor {
     fn group_rows(&self) -> Vec<GroupRows> {
+        let filter = self.list_filter();
+        let layers: HashSet<Id> = match filter.is_empty() {
+            true => HashSet::new(),
+            false => self.found_layers().into_iter().collect(),
+        };
         let groups = self.doc.session.map().groups.iter().enumerate();
         let group = |(i, group): (usize, &Group)| GroupRows {
             id: group.id,
-            label: format!("#{i} {}", group.props.name).trim_end().to_owned(),
-            collapsed: self.doc.collapsed.contains(&group.id),
+            label: group_label(i, group),
+            // What was found must not be hidden.
+            collapsed: filter.is_empty() && self.doc.collapsed.contains(&group.id),
             layers: group
                 .layers
                 .iter()
@@ -67,6 +81,7 @@ impl Editor {
                     id: layer.id,
                     label: self.layer_label(layer),
                     physics: layer.tiles().is_some_and(|t| t.kind.is_physics()),
+                    found: filter.is_empty() || layers.contains(&layer.id),
                 })
                 .collect(),
         };
@@ -108,6 +123,9 @@ impl Editor {
             .margin(5.0)
             .corners(Corners::Right);
         let response = button.show(ui, rect, ("group", id));
+        if group.collapsed && active && self.reveal_selected {
+            ui.scroll_to_rect(rect, None);
+        }
         if group.collapsed {
             self.mark_peers(ui, rect, &response, &ids);
         }
@@ -116,11 +134,12 @@ impl Editor {
             if !self.doc.collapsed.remove(&id) {
                 self.doc.collapsed.insert(id);
             }
-        } else if response.clicked() && !ids.is_empty() {
-            if shift {
-                self.doc.select_layers(ids);
-            } else if !active {
-                self.doc.select_layers(vec![ids[0]]);
+        } else if response.clicked() {
+            let found: Vec<Id> = group.found().map(|l| l.id).collect();
+            if shift && !found.is_empty() {
+                self.doc.select_layers(found);
+            } else if let (false, Some(first)) = (active, found.first()) {
+                self.doc.select_layers(vec![*first]);
             }
         }
         self.start_drag(&response, top, Item::Group(id));
@@ -140,6 +159,9 @@ impl Editor {
         rect.cut_left(12.0);
         self.show_eye(ui, rect.cut_left(15.0), id, &group.ids(), Look::Normal);
         let selected = selection.contains(&id);
+        if self.reveal_selected && self.doc.selected == Some(id) {
+            ui.scroll_to_rect(rect, None);
+        }
         let look = match (selected, layer.physics) {
             (true, true) => Look::DimSelected,
             (true, false) => Look::Selected,
@@ -187,7 +209,10 @@ impl Editor {
     fn start_drag(&mut self, response: &Response, top: f32, item: Item) {
         let origin = response.ctx.input(|i| i.pointer.press_origin());
         let started = response.drag_started_by(eframe::egui::PointerButton::Primary);
-        if let (true, Some(origin)) = (started, origin) {
+        if started && !self.list_filter().is_empty() {
+            // It would not be clear where it goes between what is hidden.
+            self.notify("Clear the search to move layers and groups.".into());
+        } else if let (true, Some(origin)) = (started, origin) {
             let grab = origin.y - top;
             self.layer_drag = Some(Drag { item, grab });
         }
@@ -215,7 +240,14 @@ impl Editor {
         // A gap shows where the dragged rows would go: in front of which group, and of which layer.
         let mut target: Option<(Option<Id>, Option<Id>)> = None;
         let mut previous = None;
-        for group in &groups {
+        let filter = self.list_filter();
+        // Also groups without layers, if their name fits
+        let shown = |g: &&GroupRows| matches(&g.label, filter) || g.found().next().is_some();
+        let shown: Vec<_> = groups.iter().filter(shown).collect();
+        if shown.is_empty() && !filter.is_empty() {
+            ui.vertical_centered(|ui| ui.label("Nothing found"));
+        }
+        for group in shown {
             let top = ui.cursor().top();
             match item {
                 Some(Item::Group(id)) if *id == group.id => continue,
@@ -240,7 +272,7 @@ impl Editor {
             }
             let rect = row(ui);
             self.show_group_row(ui, rect, group, &group_ids);
-            for layer in group.layers.iter().filter(|_| !group.collapsed) {
+            for layer in group.found().filter(|_| !group.collapsed) {
                 if let Some(Item::Layers(layers)) = item {
                     if layers.contains(&layer.id) {
                         continue;
@@ -319,6 +351,7 @@ impl Editor {
     }
 
     pub fn add_empty_group(&mut self) {
+        self.clear_search(Mode::Layers);
         let group = Box::new(Group {
             id: self.doc.session.new_id(),
             props: GroupProps::default(),

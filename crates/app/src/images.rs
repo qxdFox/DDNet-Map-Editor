@@ -1,8 +1,9 @@
 //! The list of images, their options, and preparing images for a map.
 
-use crate::app::Editor;
+use crate::app::{Editor, Mode};
 use crate::assets::{self, Pixels};
 use crate::envelope_panel::checker;
+use crate::list_search::matches;
 use crate::panels::popup;
 use crate::tools::{Dialog, cut};
 use crate::widgets::*;
@@ -202,9 +203,12 @@ impl Editor {
         layers.any(|l| l.props.image == Some(id))
     }
 
-    /// The images in the order of the list: embedded ones first, then by name
+    /// The images in the order of the list: embedded ones first, then by name. Only those that
+    /// the search finds.
     fn sorted_images(&self) -> Vec<&Image> {
+        let filter = &self.doc.filters[Mode::Images as usize];
         let mut images: Vec<_> = self.doc.session.map().images.iter().collect();
+        images.retain(|i| matches(&i.name, filter));
         images.sort_by(|a, b| (a.external, &a.name).cmp(&(b.external, &b.name)));
         images
     }
@@ -212,7 +216,9 @@ impl Editor {
     /// Selects another image of the list.
     pub fn step_image(&mut self, step: i32) {
         let ids: Vec<Id> = self.sorted_images().iter().map(|i| i.id).collect();
-        self.doc.selected_image = crate::images::step(&ids, self.doc.selected_image, step);
+        if let Some(next) = crate::images::step(&ids, self.doc.selected_image, step) {
+            self.doc.selected_image = Some(next);
+        }
     }
 
     pub fn show_images(&mut self, ui: &mut Ui) {
@@ -222,7 +228,14 @@ impl Editor {
         // Without copying any pixels
         let images: Vec<Image> = self.sorted_images().into_iter().cloned().collect();
         let mut action = None;
+        let searching = !self.list_filter().is_empty();
+        if searching && images.is_empty() {
+            ui.vertical_centered(|ui| ui.label("Nothing found"));
+        }
         for external in [false, true] {
+            if searching && !images.iter().any(|i| i.external == external) {
+                continue;
+            }
             ui.vertical_centered(|ui| ui.label(if external { "External" } else { "Embedded" }));
             for image in images.iter().filter(|i| i.external == external) {
                 let rect = ui.allocate_space(vec2(width, ROW)).1;
@@ -235,6 +248,9 @@ impl Editor {
                     (_, true) => "Select image. It should be embedded, as not everybody has it.",
                     _ => "Select image.",
                 };
+                if selected && self.reveal_selected {
+                    ui.scroll_to_rect(rect, None);
+                }
                 let button = Button::new(&image.name, look, tooltip).margin(5.0);
                 let response = button.show(ui, rect, ("image", image.id));
                 if response.clicked() || response.secondary_clicked() {
@@ -252,6 +268,7 @@ impl Editor {
         let rect = ui.allocate_space(vec2(width, ROW)).1;
         let button = Button::new("Add image", Look::Normal, "Load a PNG image into the map.");
         if button.show(ui, rect, "add").clicked() {
+            self.clear_search(Mode::Images);
             self.add_image();
         }
         if let Some((image, action)) = action {

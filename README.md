@@ -101,6 +101,10 @@ replacing, removing and exporting it. Unused images are blue, and red ones shoul
 A click on a color opens its popup, with numbers as RGB, HSV or HSL and the color as text (RRGGBBAA). The
 field with two colors shows the one from before and the new one, and a click on it goes back.
 
+The search above the lists finds images and sounds by name, and layers also by their group, type, image or
+sound. Up and Down select a result, and Escape or the X shows everything again. Layers and groups cannot be
+moved while searching.
+
 Layers and groups are moved by dragging them in the list. Shift selects several layers, which are then
 painted, moved and edited together. They can be in different groups if these have the same parallax, as
 others would only be at the same place until the view moves.

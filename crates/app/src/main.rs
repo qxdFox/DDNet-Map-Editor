@@ -19,6 +19,7 @@ mod explanations;
 mod images;
 mod ingame;
 mod layer_list;
+mod list_search;
 mod numbers;
 mod pace;
 mod panels;

@@ -613,7 +613,11 @@ impl Editor {
                 .set_cursor_icon(eframe::egui::CursorIcon::ResizeHorizontal);
         }
         self.toolbox_width = (self.toolbox_width + drag.drag_delta().x).clamp(80.0, 400.0);
-        let inner = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(3.0, 2.0));
+        let mut inner = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(3.0, 2.0));
+        let search = inner.cut_top(13.0);
+        self.show_search(ui, search);
+        inner.cut_top(4.0);
+        let reveal = self.reveal_selected;
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             ScrollArea::vertical()
                 .id_salt(self.mode as u8)
@@ -624,6 +628,8 @@ impl Editor {
                     Mode::Sounds => self.show_sounds(ui),
                 });
         });
+        // What was added meanwhile is shown in the next frame.
+        self.reveal_selected &= !reveal;
     }
 
     pub fn layer_label(&self, layer: &Layer) -> String {
@@ -934,6 +940,7 @@ impl Editor {
             props: LayerProps::default(),
             content,
         });
+        self.clear_search(Mode::Layers);
         let op = Op::InsertLayer {
             group,
             index,
