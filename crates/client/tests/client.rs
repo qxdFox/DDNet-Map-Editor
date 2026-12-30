@@ -281,6 +281,20 @@ fn keys_do_nothing_while_spectating() {
 }
 
 #[test]
+fn keys_work_again_when_a_test_was_left_while_spectating() {
+    let mut c = client(&[]);
+    c.key("a", true);
+    tick(&mut c);
+    c.hold(true);
+    let controls = c.pause();
+    assert_eq!(controls.still()[0].direction, 0);
+    c.resume(controls);
+    assert_eq!(tick(&mut c)[0].direction, 0);
+    c.key("d", true);
+    assert_eq!(tick(&mut c)[0].direction, 1);
+}
+
+#[test]
 fn shots_go_where_the_mouse_was() {
     let mut c = client(&[]);
     for (exact, expected) in [(0, [5, 6]), (1, [50, 60])] {

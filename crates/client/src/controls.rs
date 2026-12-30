@@ -155,6 +155,8 @@ impl Controls {
         (self.left, self.right) = Default::default();
         self.shows_hook_line = Default::default();
         self.aim_of_action = None;
+        // Nobody looks around any more, so the keys have to count again.
+        self.held = Default::default();
     }
 
     /// Nothing is pressed, and the tees look there.
