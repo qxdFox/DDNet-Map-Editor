@@ -148,7 +148,9 @@ fn collect(tiles: &Tiles, freeze: bool, [pictures, lasers]: &mut [Vec<Quad>; 2])
 impl Editor {
     /// Finds the entities again if something about them has changed.
     pub fn update_ingame(&mut self, renderer: &mut Renderer, changes: &[Change]) {
-        if !self.settings.show_ingame {
+        // The game itself always shows them.
+        let plays = self.play.is_some();
+        if !self.settings.show_ingame && !plays {
             self.canvas.ingame.shown = None;
             return;
         }
@@ -157,7 +159,7 @@ impl Editor {
         let kinds = [TilesKind::Game, TilesKind::Front, TilesKind::Switch];
         let layers = kinds.map(|k| {
             map.physics_layer(k)
-                .filter(|l| !self.doc.hidden.contains(&l.id))
+                .filter(|l| plays || !self.doc.hidden.contains(&l.id))
         });
         let key = (self.doc.id, freeze, layers.map(|l| l.map(|l| l.id)));
         let changed = changes.iter().any(|change| match change {

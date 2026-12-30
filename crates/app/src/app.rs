@@ -786,6 +786,8 @@ impl Editor {
             Bind::PhysicsLayers => self.toggle_physics_layers(),
             Bind::Interface => self.show_interface ^= true,
             Bind::Play => self.toggle_play(),
+            // Only while playing, see play.rs
+            Bind::Entities => {}
             Bind::Fullscreen => self.toggle_fullscreen(),
             Bind::DebugInfo => self.toggle_debug_info(),
             Bind::PinPicker => {

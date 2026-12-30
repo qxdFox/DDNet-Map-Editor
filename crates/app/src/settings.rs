@@ -25,6 +25,8 @@ pub struct Settings {
     pub show_paths: bool,
     /// Whether weapons and the like are shown as in the game
     pub show_ingame: bool,
+    /// How visible the entities are while testing a map, in percent. The design fades out for them.
+    pub entities: u32,
     /// Whether the maps of the last time are opened at the start
     pub reopen_maps: bool,
     /// Minutes between autosaves, or 0 for none
@@ -63,6 +65,7 @@ impl Default for Settings {
             brush_colors: true,
             show_paths: false,
             show_ingame: false,
+            entities: 0,
             reopen_maps: false,
             autosave_minutes: 5,
             autosave_count: 10,
@@ -92,7 +95,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 21] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 22] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -102,6 +105,7 @@ impl Settings {
             ("brush_colors", Switch(&mut self.brush_colors)),
             ("show_paths", Switch(&mut self.show_paths)),
             ("show_ingame", Switch(&mut self.show_ingame)),
+            ("entities", Number(&mut self.entities, 0..=100)),
             ("reopen_maps", Switch(&mut self.reopen_maps)),
             (
                 "autosave_minutes",

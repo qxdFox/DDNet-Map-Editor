@@ -146,7 +146,8 @@ for it, and the rest is waiting for the next one.
 ## Testing the map
 
 **Test** in the toolbar, F5 or Ctrl + Shift + E puts a tee on the map at one of its spawn points. Without any, it starts
-in the middle of the view. Layers that are hidden in the editor stay hidden.
+in the middle of the view. The test shows either the design of the map or its entities, and the slider in the menu
+blends between them. Layers of the design that are hidden in the editor stay hidden.
 
 | Input | Action |
 |---|---|
@@ -155,6 +156,7 @@ in the middle of the view. Layers that are hidden in the editor stay hidden.
 | Right mouse button | Hook |
 | K | Give up and start again |
 | Mouse wheel | Zoom |
+| Page Up | Map design or entities |
 | Escape | Menu with Continue, Respawn and Back to editor |
 | F5 or Ctrl + Shift + E | Back to editing |
 

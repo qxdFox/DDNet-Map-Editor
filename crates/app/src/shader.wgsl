@@ -149,7 +149,7 @@ fn vs_quads(@builtin(vertex_index) i: u32, q: QuadInstance) -> QuadVertex {
     var out: QuadVertex;
     out.position = to_clip(q.pivot + vec2f(p.x * c - p.y * s, p.x * s + p.y * c) + movement.xy);
     out.uv = uvs[corner];
-    out.color = colors[corner] * slots[q.slot.y];
+    out.color = colors[corner] * slots[q.slot.y] * draw.color;
     return out;
 }
 

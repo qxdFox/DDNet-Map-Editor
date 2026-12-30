@@ -204,6 +204,8 @@ pub struct Scene<'a> {
     pub show_detail: bool,
     /// Whether to show what was uploaded as `INGAME`
     pub show_ingame: bool,
+    /// How opaque the design is, and the physics layers above it
+    pub opacity: [f32; 2],
     pub millis: f64,
     pub window: [f32; 2],
 }
@@ -827,7 +829,8 @@ impl Renderer {
             .game_group()
             .map(|g| (scene.view)(&g.props))
             .unwrap_or([0.0, 0.0, 1.0, 1.0]);
-        for physics in [false, true] {
+        for (physics, opacity) in [false, true].into_iter().zip(scene.opacity) {
+            let hidden = opacity == 0.0;
             for group in scene.map.groups.iter().filter(|g| (scene.visible)(g.id)) {
                 let view = (scene.view)(&group.props);
                 let clip = (group.props.clipping && !physics).then(|| {
@@ -849,15 +852,15 @@ impl Renderer {
                     let textures = [self.blank.image.clone(), pictures];
                     // Lasers first, as they are behind the weapons.
                     for (id, texture) in INGAME.into_iter().rev().zip(textures) {
-                        self.push_quads(id, texture, view, clip);
+                        self.push_quads(id, texture, view, clip, 1.0);
                     }
                 }
                 for layer in group.layers.iter().filter(|l| (scene.visible)(l.id)) {
-                    if layer.tiles().is_some_and(|t| t.kind.is_physics()) != physics {
+                    if layer.tiles().is_some_and(|t| t.kind.is_physics()) != physics || hidden {
                         continue;
                     }
                     if scene.show_detail || layer.props.flags & 1 == 0 {
-                        self.draw_layer(scene.map, layer, view, clip, scene.millis);
+                        self.draw_layer(scene, layer, view, clip, opacity);
                     }
                 }
             }
@@ -867,12 +870,13 @@ impl Renderer {
 
     fn draw_layer(
         &mut self,
-        map: &Map,
+        scene: &Scene,
         layer: &Layer,
         view: [f32; 4],
         clip: Option<[f32; 4]>,
-        millis: f64,
+        opacity: f32,
     ) {
+        let (map, millis) = (scene.map, scene.millis);
         let p = &layer.props;
         if self.map.incomplete {
             // Without its image, a layer would be white until that is ready.
@@ -887,11 +891,14 @@ impl Renderer {
                 let color_env = p.color_env.and_then(|id| map.envelope(id));
                 let tint = envelope(color_env, p.color_env_offset, millis, [1.0; 4]);
                 let color = normalized(p.color);
-                let color = std::array::from_fn(|i| color[i] * tint[i]);
+                let mut color: [f32; 4] = std::array::from_fn(|i| color[i] * tint[i]);
+                color[3] *= opacity;
                 self.draw_tiles(layer.id, tiles.kind, p.image, color, view, [0.0; 2], clip);
             }
             LayerContent::Quads(_) => {
-                self.draw_quads(layer.id, p.image, view, clip);
+                let texture = p.image.and_then(|id| self.map.images.get(&id));
+                let texture = texture.unwrap_or(&self.blank).image.clone();
+                self.push_quads(layer.id, texture, view, clip, opacity);
             }
             LayerContent::Sounds { .. } => {}
         }
@@ -909,7 +916,7 @@ impl Renderer {
         let texture = image
             .and_then(|id| self.map.images.get(&id))
             .unwrap_or(&self.blank);
-        self.push_quads(id, texture.image.clone(), view, clip);
+        self.push_quads(id, texture.image.clone(), view, clip, 1.0);
         start..self.calls.len()
     }
 
@@ -919,6 +926,7 @@ impl Renderer {
         texture: wgpu::BindGroup,
         view: [f32; 4],
         clip: Option<[f32; 4]>,
+        opacity: f32,
     ) {
         if let Some(quads) = self.map.quads.get(&id).filter(|q| q.count > 0) {
             let item = Item::Quads {
@@ -928,7 +936,7 @@ impl Renderer {
             };
             let uniform = DrawUniform {
                 view,
-                color: [1.0; 4],
+                color: [1.0, 1.0, 1.0, opacity],
                 ..Zeroable::zeroed()
             };
             self.push(item, uniform, clip);

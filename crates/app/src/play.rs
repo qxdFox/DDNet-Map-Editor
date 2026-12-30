@@ -3,10 +3,11 @@
 
 use crate::app::{Editor, load_texture};
 use crate::camera::Camera;
-use crate::canvas::{Transform, checker_colors};
+use crate::canvas::Transform;
 use crate::keybinds::Bind;
 use crate::render::{Paint, Scene};
-use crate::widgets::{Button, Cut, Look};
+use crate::widgets::{Button, Corners, Cut, Look};
+use ddmap::Layer;
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
 use physics::{Core, Game, HookState, Input, Race, TICKS_PER_SECOND};
@@ -21,25 +22,41 @@ const RELOAD: Duration = Duration::from_millis(500);
 /// The own player. There can be others later.
 const ID: usize = 0;
 
-/// DDNet's settings for the mouse. They are only read.
-struct Mouse {
+/// DDNet's settings for the mouse and the background. They are only read.
+struct Client {
     /// In percent
     sensitivity: f32,
     max_distance: f32,
+    /// Behind the design and behind the entities
+    backgrounds: [Color32; 2],
 }
 
-impl Mouse {
+/// DDNet stores colors as hue, saturation and lightness, with a byte for each.
+fn color(packed: u32) -> Color32 {
+    let [_, h, s, l] = packed.to_be_bytes().map(|b| b as f32 / 255.0);
+    let strength = s * l.min(1.0 - l);
+    let [r, g, b] = [0.0, 8.0, 4.0].map(|n| {
+        let k = (n + h * 12.0) % 12.0;
+        let value = l - strength * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+        (value * 255.0).round() as u8
+    });
+    Color32::from_rgb(r, g, b)
+}
+
+impl Client {
     fn new(config: &str) -> Self {
-        let number = |name: &str, default: f32| {
+        fn number<T: std::str::FromStr>(config: &str, name: &str, default: T) -> T {
             let values = config.lines().rev().filter_map(|l| {
                 let (found, value) = l.trim().split_once(' ')?;
                 (found == name).then(|| value.trim().parse().ok())?
             });
             values.into_iter().next().unwrap_or(default)
-        };
+        }
+        let background = |name| color(number(config, name, 128));
         Self {
-            sensitivity: number("inp_mousesens", 200.0),
-            max_distance: number("cl_mouse_max_distance", 400.0),
+            sensitivity: number(config, "inp_mousesens", 200.0),
+            max_distance: number(config, "cl_mouse_max_distance", 400.0),
+            backgrounds: ["cl_background_color", "cl_background_entities_color"].map(background),
         }
     }
 }
@@ -55,7 +72,7 @@ pub struct Play {
     next: Instant,
     /// Where the player looks, seen from the tee
     aim: Vec2,
-    mouse: Mouse,
+    client: Client,
     /// How the editor was before
     editor_camera: Camera,
     position: Vec2,
@@ -140,7 +157,7 @@ impl Editor {
             before: None,
             next: Instant::now(),
             aim: vec2(100.0, 0.0),
-            mouse: Mouse::new(&config.unwrap_or_default()),
+            client: Client::new(&config.unwrap_or_default()),
             editor_camera: self.doc.camera.clone(),
             position: self.doc.camera.position.into(),
             grabbed: false,
@@ -176,6 +193,9 @@ impl Editor {
         let Some(play) = &mut self.play else { return };
         play.menu ^= ctx.input(|i| i.key_pressed(Key::Escape));
         let menu = play.menu;
+        if self.pressed(Bind::Entities) {
+            self.toggle_entities();
+        }
         let wheel = crate::widgets::wheel(&ctx);
         let zoom = self.pressed(Bind::ZoomIn) as i32 - self.pressed(Bind::ZoomOut) as i32;
         // The same steps as in DDNet
@@ -213,7 +233,7 @@ impl Editor {
                 match event {
                     // As the mouse reports it, not in points
                     Event::MouseMoved(delta) => {
-                        play.aim += *delta * play.mouse.sensitivity / 100.0;
+                        play.aim += *delta * play.client.sensitivity / 100.0;
                     }
                     // Scripts only have a position.
                     Event::PointerMoved(at) if cfg!(feature = "script") => {
@@ -224,8 +244,8 @@ impl Editor {
             }
         });
         let length = play.aim.length();
-        if length > play.mouse.max_distance {
-            play.aim *= play.mouse.max_distance / length;
+        if length > play.client.max_distance {
+            play.aim *= play.client.max_distance / length;
         }
 
         if !menu && ctx.input(|i| i.key_pressed(Key::K)) {
@@ -249,6 +269,10 @@ impl Editor {
         ctx.request_repaint();
     }
 
+    fn toggle_entities(&mut self) {
+        self.settings.entities = if self.settings.entities == 0 { 100 } else { 0 };
+    }
+
     /// The map as the player sees it, in the whole window
     pub fn show_play(&mut self, ui: &mut Ui) {
         let window = ui.max_rect();
@@ -264,6 +288,24 @@ impl Editor {
         self.update_ingame(&mut renderer, &changes);
         renderer.begin_frame();
         let painter = ui.painter_at(window);
+        let entities = self.settings.entities;
+        let background = self.play.as_ref().map(|p| p.client.backgrounds);
+        let background = background.unwrap_or_default()[(entities > 0) as usize];
+        let map = self.doc.session.map();
+        let game_group = map.game_group();
+        // The physics layers depend on the entities here, not on what the editor shows.
+        let visible = |id| {
+            let is_physics = |l: &Layer| l.tiles().is_some_and(|t| t.kind.is_physics());
+            let hidden = |id| self.doc.hidden.contains(&id);
+            match game_group {
+                Some(group) if group.id == id => true,
+                Some(group) => match group.layers.iter().find(|l| l.id == id) {
+                    Some(layer) => is_physics(layer) || !hidden(id) && !hidden(group.id),
+                    None => !hidden(id),
+                },
+                None => !hidden(id),
+            }
+        };
         let shared = self.renderer.clone();
         let show = |calls| {
             painter.add(Callback::new_paint_callback(
@@ -274,17 +316,15 @@ impl Editor {
                 },
             ));
         };
-        show(renderer.draw_checker(
-            window.size().into(),
-            checker_colors(self.settings.dark_mode),
-        ));
+        show(renderer.draw_checker(window.size().into(), [background; 2]));
         let pixels = window.size() * ctx.pixels_per_point();
         show(renderer.draw_map(&Scene {
-            map: self.doc.session.map(),
+            map,
             view: &|group| self.doc.camera.view(group, aspect),
-            visible: &|id| !self.doc.hidden.contains(&id),
+            visible: &visible,
             show_detail: self.doc.show_detail,
-            show_ingame: self.settings.show_ingame,
+            show_ingame: true,
+            opacity: [100 - entities, entities].map(|v| v as f32 / 100.0),
             millis: self.doc.millis,
             window: pixels.into(),
         }));
@@ -292,7 +332,6 @@ impl Editor {
         drop(renderer);
 
         let Some(play) = &self.play else { return };
-        let game_group = self.doc.session.map().game_group();
         let group = game_group.map(|g| g.props.clone()).unwrap_or_default();
         let t = Transform {
             view: self.doc.camera.view(&group, aspect),
@@ -338,14 +377,28 @@ impl Editor {
         // Clicks next to the buttons do nothing.
         ui.interact(bar, ui.id().with("play menu"), Sense::click());
         let mut bar = bar.shrink(8.0);
-        let button = |rect, text| {
+        let button = |ui: &Ui, rect, text| {
             let button = Button::new(text, Look::Normal, "");
             button.show(ui, rect, text).clicked()
         };
-        let resume = button(bar.cut_left(100.0), "Continue");
+        let resume = button(ui, bar.cut_left(100.0), "Continue");
         bar.cut_left(5.0);
-        let respawn = button(bar.cut_left(100.0), "Respawn");
-        if button(bar.cut_right(100.0), "Back to editor") {
+        let respawn = button(ui, bar.cut_left(100.0), "Respawn");
+        bar.cut_left(15.0);
+        let look = Look::selected(self.settings.entities > 0);
+        let switch = Button::new("Entities", look, "").corners(Corners::Left);
+        if switch.show(ui, bar.cut_left(60.0), "entities").clicked() {
+            self.toggle_entities();
+        }
+        let value = DragValue::new(&mut self.settings.entities)
+            .range(0..=100)
+            .suffix("%");
+        ui.put(bar.cut_left(45.0), value);
+        bar.cut_left(5.0);
+        let slider = Slider::new(&mut self.settings.entities, 0..=100).show_value(false);
+        ui.spacing_mut().slider_width = 140.0;
+        ui.put(bar.cut_left(140.0), slider);
+        if button(ui, bar.cut_right(100.0), "Back to editor") {
             return self.stop_playing();
         }
         let Some(play) = &mut self.play else { return };
@@ -472,7 +525,16 @@ mod tests {
 
     #[test]
     fn the_mouse_is_set_as_in_ddnet() {
-        let mouse = Mouse::new("inp_mousesens 100\r\ncl_mouse_max_distance x\ninp_mousesens 150\n");
+        let mouse =
+            Client::new("inp_mousesens 100\r\ncl_mouse_max_distance x\ninp_mousesens 150\n");
         assert_eq!((mouse.sensitivity, mouse.max_distance), (150.0, 400.0));
+    }
+
+    #[test]
+    fn colors_are_read_as_in_ddnet() {
+        assert_eq!(color(128), Color32::from_gray(128));
+        assert_eq!(color(0x00ff80), Color32::from_rgb(255, 1, 1));
+        assert_eq!(color(0x55ff80), Color32::from_rgb(1, 255, 1));
+        assert_eq!(color(0xaaff80), Color32::from_rgb(1, 1, 255));
     }
 }

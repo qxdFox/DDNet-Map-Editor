@@ -150,6 +150,7 @@ binds! {
         PhysicsLayers physics_layers "Show physics layers" "Shift+G"
         Interface interface "Show interface" "Tab"
         Play play "Test the map" "F5 Ctrl+Shift+E"
+        Entities entities "Entities while testing" "PageUp"
         Fullscreen fullscreen "Fullscreen" "F11"
         DebugInfo debug_info "Show FPS" "Ctrl+Shift+D"
     }
