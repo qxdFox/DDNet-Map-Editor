@@ -103,6 +103,10 @@ pub struct Coop {
     following: Option<(u32, Option<View>)>,
     /// Otherwise the host only lets this one watch.
     can_edit: bool,
+    /// The session is locked, and the host has not let this one in yet.
+    waiting: bool,
+    /// Who waits for this host to be let in
+    pub requests: Vec<(u32, String)>,
     /// How many people were removed by this host
     removed: usize,
     pub peers: BTreeMap<u32, Peer>,
@@ -147,6 +151,7 @@ impl Coop {
     fn connection_lost(&mut self) {
         self.id = None;
         self.peers.clear();
+        self.requests.clear();
         self.highlights.clear();
         self.retry = Some(Instant::now() + Duration::from_secs(1 << self.failed.min(3)));
         self.failed += 1;
@@ -179,6 +184,8 @@ pub struct Form {
     relay_password: String,
     /// Whether new guests can edit when hosting
     guests_can_edit: bool,
+    /// Whether new guests have to wait until the host lets them in
+    locked: bool,
 }
 
 impl Default for Form {
@@ -189,8 +196,14 @@ impl Default for Form {
             password: String::new(),
             relay_password: String::new(),
             guests_can_edit: true,
+            locked: false,
         }
     }
+}
+
+fn lock_checkbox(ui: &mut Ui, locked: &mut bool) -> Response {
+    checkbox(ui, locked, "Lock session")
+        .on_hover_text("New people have to wait until you let them in.")
 }
 
 pub fn peer_color(id: u32) -> Color32 {
@@ -223,6 +236,8 @@ impl Editor {
             id: None,
             following: None,
             can_edit: true,
+            waiting: false,
+            requests: vec![],
             removed: 0,
             peers: BTreeMap::new(),
             highlights: vec![],
@@ -260,6 +275,7 @@ impl Editor {
         match server {
             Ok(server) => {
                 server.set_guest_access(self.coop_form.guests_can_edit);
+                server.set_locked(self.coop_form.locked);
                 let address = format!("127.0.0.1:{}", server.port());
                 self.start_history(server.history());
                 // From here on, edits are collected for the server.
@@ -335,6 +351,7 @@ impl Editor {
                     peers,
                 }) => {
                     coop.id = Some(client);
+                    coop.waiting = false;
                     let returned = coop.resume.replace(Resume { client, token }).is_some();
                     coop.failed = 0;
                     coop.can_edit = can_edit;
@@ -435,6 +452,15 @@ impl Editor {
                             true => "Coop: The host lets you edit now.".into(),
                             false => "Coop: The host only lets you watch now.".into(),
                         });
+                    }
+                }
+                Ok(ToClient::Waiting) => coop.waiting = true,
+                Ok(ToClient::Requests(requests)) => {
+                    let is_new = |r: &&(u32, String)| !coop.requests.contains(r);
+                    let new = requests.iter().find(is_new).map(|r| r.1.clone());
+                    coop.requests = requests;
+                    if let Some(name) = new {
+                        self.notify(format!("Coop: {name} wants to join"));
                     }
                 }
                 Ok(ToClient::Denied { seq }) => {
@@ -588,6 +614,7 @@ impl Editor {
             host = ui.add_enabled(ready, button).clicked();
         });
         checkbox(ui, &mut form.guests_can_edit, "Guests can edit");
+        lock_checkbox(ui, &mut form.locked);
         ui.small("Only this map is shared, not the ones in other tabs.");
         ui.small(match settings.use_relay {
             true => "Everybody connects to the relay, so no port has to be forwarded and nobody in the session sees your IP address. Others need the code you get and the password at the top, but not the one of the relay.",
@@ -638,6 +665,9 @@ impl Editor {
                 ui.label("Connection lost. Reconnecting...");
                 ui.small("You can go on. The others get your changes once the connection is back.")
             }
+            (_, None) if coop.waiting => {
+                ui.label("The session is locked. Waiting for the host to let you in...")
+            }
             (_, None) => ui.label("Connecting..."),
             (Some(_), _) if relayed.is_some() => ui.label("Hosting through a relay"),
             (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
@@ -676,6 +706,21 @@ impl Editor {
         }
         if let Some(latency) = coop.client.latency().filter(|_| coop.is_connected()) {
             ui.weak(format!("Your ping: {latency} ms"));
+        }
+        if let Some(server) = &coop.server {
+            for (id, name) in &coop.requests {
+                ui.horizontal(|ui| {
+                    ui.strong(name);
+                    ui.label("wants to join");
+                    if ui.small_button("Let in").clicked() {
+                        server.answer(*id, true);
+                    }
+                    if ui.small_button("Decline").clicked() {
+                        server.answer(*id, false);
+                        coop.removed += 1;
+                    }
+                });
+            }
         }
         let mut jump = None;
         let mut remove = None;
@@ -733,6 +778,9 @@ impl Editor {
             .changed()
             {
                 server.set_guest_access(self.coop_form.guests_can_edit);
+            }
+            if lock_checkbox(ui, &mut self.coop_form.locked).changed() {
+                server.set_locked(self.coop_form.locked);
             }
             if coop.removed > 0 {
                 let button = ui.small_button("Let removed people join again");

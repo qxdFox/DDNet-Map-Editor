@@ -52,7 +52,8 @@ Connections are encrypted ([secure.rs](../crates/session/src/secure.rs)). SPAKE2
 a new key for each connection without sending it, and ChaCha20-Poly1305 encrypts everything after that.
 Only the version number and the exchange of keys are readable.
 
-The server decides who can edit. It answers edits of those who can only watch with a refusal, and their
+While the session is locked, the server keeps those who are new apart from the others and only answers
+`Waiting`, until the host decides. The server decides who can edit. It answers edits of those who can only watch with a refusal, and their
 editor takes them back. Only the hosting editor can change this or remove somebody, as it calls the
 server directly. There are no messages for it that others could send.
 
@@ -70,7 +71,7 @@ from one of the snapshots in between, which share all unchanged tiles. To restor
 [diff.rs](../crates/session/src/diff.rs) compares it to the current map and makes operations out of the
 differences. These are done like any other edit, so the others and undo need nothing special. New things in
 `Map` have to be added to `diff` as well. The files contain operations as they are sent, so they depend on
-the same version number.
+their own version number, `HISTORY_FORMAT`.
 
 To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
 ping. It delays both directions, unevenly, and only affects the own connection.

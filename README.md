@@ -152,8 +152,11 @@ somebody else has painted since.
 - Set a password when hosting: whoever can connect can edit everything, unless you turn off **Guests can
   edit**. The host can also change this for each person in the Coop window. Those who only watch can still
   save the map for themselves.
+- The host can lock the session. Whoever is new has to wait then until the host lets them in, and gets
+  nothing of the map before. **[!2]** in the Coop button means that two people are waiting. Unlocking lets
+  in everybody who waits. Those who only lost the connection do not have to ask again.
 - The host can remove somebody. Nobody can join from that address then, until the host allows it again
-  or stops hosting.
+  or stops hosting. The same happens to those who are declined.
 - Connections are encrypted, and the password is never sent. Without a password, nobody can listen in
   either, but anyone can join, and somebody who controls the network in between could pretend to be the
   host.

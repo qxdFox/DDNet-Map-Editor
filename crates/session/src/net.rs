@@ -12,7 +12,7 @@ use crate::secure::{Exchange, Opener, Sealer, read_exactly};
 use crate::session::{CLIENT_SHIFT, highest_id};
 use ddmap::{Id, Map, Tiles};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -25,10 +25,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 13;
-/// Files with the history contain the same operations.
-pub(crate) const HISTORY_FORMAT: u32 = PROTOCOL;
+const PROTOCOL: u32 = 14;
+/// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
+/// history contain both.
+pub(crate) const HISTORY_FORMAT: u32 = 13;
 const MAX_CLIENTS: usize = 32;
+/// How many can wait at the same time until the host lets them in
+const MAX_WAITING: usize = 12;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
 /// Limits of what the server accepts, before and after logging in
@@ -61,6 +64,8 @@ pub(crate) const SILENCE: Duration = Duration::from_secs(15);
 const GOODBYE: Duration = Duration::from_secs(1);
 
 const REMOVED: &str = "The host has removed you from the session.";
+const DECLINED: &str = "The host did not let you in.";
+const FULL: &str = "The session is full.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -274,6 +279,10 @@ pub enum ToClient {
     Denied {
         seq: u64,
     },
+    /// The session is locked. The welcome follows once the host lets this client in.
+    Waiting,
+    /// For the host: everybody who waits to be let in, with their names
+    Requests(Vec<(u32, String)>),
 }
 
 impl ToClient {
@@ -415,6 +424,12 @@ enum Event {
         client: u32,
     },
     ForgetRemoved,
+    Lock(bool),
+    /// Lets somebody in who waits, or not
+    Answer {
+        client: u32,
+        accept: bool,
+    },
     Stop,
 }
 
@@ -476,6 +491,8 @@ impl Server {
                 guests_can_edit: true,
                 watching: HashSet::new(),
                 removed: HashSet::new(),
+                locked: false,
+                waiting: BTreeMap::new(),
                 host_token,
             }
             .run(receiver)
@@ -537,6 +554,17 @@ impl Server {
     /// Lets those who were removed join again.
     pub fn forget_removed(&self) {
         let _ = self.events.send(Event::ForgetRemoved);
+    }
+
+    /// While it is locked, those who are new have to wait for [`Self::answer`]. Unlocking lets in
+    /// everybody who waits.
+    pub fn set_locked(&self, locked: bool) {
+        let _ = self.events.send(Event::Lock(locked));
+    }
+
+    /// Lets somebody in who waits, or declines. The latter is like [`Self::remove`].
+    pub fn answer(&self, client: u32, accept: bool) {
+        let _ = self.events.send(Event::Answer { client, accept });
     }
 }
 
@@ -661,13 +689,53 @@ pub(crate) fn wait_for_end(mut stream: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+/// What is sent to a client
+enum Frame {
+    Encoded(Arc<Vec<u8>>),
+    /// Encoding the whole map takes a while, so it does not happen on the room's thread.
+    Welcome(Box<ToClient>),
+}
+
+/// Somebody who has logged in, but is not part of the session yet
+struct Guest {
+    name: String,
+    origin: Origin,
+    ready: Arc<AtomicBool>,
+    queue: SyncSender<Frame>,
+    stream: TcpStream,
+}
+
+impl Guest {
+    fn send(&self, message: &ToClient) {
+        if let Ok(frame) = encode(message) {
+            let _ = self.queue.try_send(Frame::Encoded(Arc::new(frame)));
+        }
+    }
+
+    /// Ends the connection with a last message.
+    fn refuse(self, reason: &str) {
+        self.send(&ToClient::Rejected(reason.into()));
+        close_later(self.queue, self.stream);
+    }
+}
+
+/// Closes a connection when everything is sent. They normally do it themselves when they get
+/// the last message.
+fn close_later(queue: SyncSender<Frame>, stream: TcpStream) {
+    drop(queue);
+    std::thread::spawn(move || {
+        std::thread::sleep(GOODBYE);
+        let _ = stream.shutdown(Shutdown::Both);
+    });
+}
+
 struct Member {
     name: String,
     cursor: Option<Cursor>,
     held: Option<Held>,
     /// Has received the map. Before that, optional messages would only pile up.
     ready: Arc<AtomicBool>,
-    queue: SyncSender<Arc<Vec<u8>>>,
+    queue: SyncSender<Frame>,
     stream: TcpStream,
     token: u64,
     /// Number of the last edit that has arrived
@@ -695,6 +763,9 @@ struct Room {
     watching: HashSet<Origin>,
     /// Where those come from who may not join any more
     removed: HashSet<Origin>,
+    /// Those who are new have to wait until the host lets them in.
+    locked: bool,
+    waiting: BTreeMap<u32, Guest>,
     host_token: u64,
 }
 
@@ -765,6 +836,26 @@ impl Room {
                 Event::SetGuestAccess(can_edit) => self.guests_can_edit = can_edit,
                 Event::Remove { client } => self.remove(client),
                 Event::ForgetRemoved => self.removed.clear(),
+                Event::Lock(locked) => {
+                    self.locked = locked;
+                    if !locked {
+                        for (client, guest) in std::mem::take(&mut self.waiting) {
+                            self.admit(client, guest, false, None);
+                        }
+                        self.send_requests();
+                    }
+                }
+                Event::Answer { client, accept } => {
+                    if let Some(guest) = self.waiting.remove(&client) {
+                        if accept {
+                            self.admit(client, guest, false, None);
+                        } else {
+                            self.removed.insert(guest.origin);
+                            guest.refuse(DECLINED);
+                        }
+                        self.send_requests();
+                    }
+                }
                 Event::Stop => break,
             }
         }
@@ -780,6 +871,10 @@ impl Room {
         // Without the queues, the writers stop when everything is sent.
         for (client, member) in self.clients {
             streams.insert(client, member.stream);
+        }
+        for (client, guest) in self.waiting {
+            guest.send(&ToClient::Closed);
+            streams.insert(client, guest.stream);
         }
         while !streams.is_empty() {
             match events.recv_timeout(end.saturating_duration_since(Instant::now())) {
@@ -801,7 +896,8 @@ impl Room {
         (stream, mut sealer): (TcpStream, Sealer),
     ) {
         let is_host = login.host_token == Some(self.host_token);
-        let mut known = None;
+        // The client number from before the connection was lost
+        let mut previous = None;
         if let Some(old) = resume {
             // The end of the old connection may not have been noticed yet. Nothing that still
             // arrives through it counts from now on.
@@ -810,14 +906,18 @@ impl Room {
                 self.leave(old.client);
             }
             let departed = self.departed.get(&old.client);
-            known = departed.filter(|d| d.token == old.token);
+            let known = departed.filter(|d| d.token == old.token);
+            previous = known.map(|_| old.client);
         }
+        let waits = self.locked && !is_host && previous.is_none();
         let problem = if self.clients.len() >= MAX_CLIENTS {
-            Some("The session is full.")
-        } else if known.is_none() && !is_host && self.removed.contains(&origin) {
+            Some(FULL)
+        } else if previous.is_none() && !is_host && self.removed.contains(&origin) {
             Some(REMOVED)
-        } else if known.is_none() && resume.is_some() {
+        } else if previous.is_none() && resume.is_some() {
             Some("The host has started a new session.")
+        } else if waits && self.waiting.len() >= MAX_WAITING {
+            Some("Too many people wait to be let in.")
         } else {
             None
         };
@@ -825,10 +925,6 @@ impl Room {
             std::thread::spawn(move || reject(stream, &mut sealer, problem));
             return;
         }
-        let applied = known.map_or(0, |d| d.applied);
-        let by_default = self.guests_can_edit && !self.watching.contains(&origin);
-        let can_edit = is_host || known.map_or(by_default, |d| d.can_edit);
-        let token = random_token();
         let name: String = login
             .name
             .chars()
@@ -840,7 +936,56 @@ impl Room {
         } else {
             name
         };
-        let previous = resume.filter(|_| known.is_some()).map(|r| r.client);
+        let (queue, frames) = sync_channel::<Frame>(QUEUE);
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let ready = Arc::new(AtomicBool::new(false));
+        let is_ready = ready.clone();
+        std::thread::spawn(move || {
+            let result = write_frames(&mut writer, &mut sealer, &frames, &is_ready);
+            // Closing it for both directions could discard what is still on its way.
+            let _ = writer.shutdown(match result {
+                Ok(()) => Shutdown::Write,
+                Err(_) => Shutdown::Both,
+            });
+        });
+        let guest = Guest {
+            name,
+            origin,
+            ready,
+            queue,
+            stream,
+        };
+        if waits {
+            guest.send(&ToClient::Waiting);
+            self.waiting.insert(client, guest);
+        } else {
+            self.admit(client, guest, is_host, previous);
+        }
+        if waits || is_host {
+            self.send_requests();
+        }
+    }
+
+    /// Makes somebody part of the session. `previous` is their number from before the connection
+    /// was lost.
+    fn admit(&mut self, client: u32, guest: Guest, is_host: bool, previous: Option<u32>) {
+        if self.clients.len() >= MAX_CLIENTS {
+            return guest.refuse(FULL);
+        }
+        let Guest {
+            name,
+            origin,
+            ready,
+            queue,
+            stream,
+        } = guest;
+        let known = previous.and_then(|p| self.departed.get(&p));
+        let applied = known.map_or(0, |d| d.applied);
+        let by_default = self.guests_can_edit && !self.watching.contains(&origin);
+        let can_edit = is_host || known.map_or(by_default, |d| d.can_edit);
+        let token = random_token();
         let mut history = self.history.lock().unwrap();
         history.join(client, previous, name.clone());
         drop(history);
@@ -849,7 +994,7 @@ impl Room {
             token,
             applied,
             can_edit,
-            map: (!is_host || resume.is_some()).then(|| Box::new(self.map.clone())),
+            map: (!is_host || previous.is_some()).then(|| Box::new(self.map.clone())),
             peers: self
                 .clients
                 .iter()
@@ -862,28 +1007,7 @@ impl Room {
                 })
                 .collect(),
         };
-        let (queue, frames) = sync_channel::<Arc<Vec<u8>>>(QUEUE);
-        let Ok(mut writer) = stream.try_clone() else {
-            return;
-        };
-        let ready = Arc::new(AtomicBool::new(false));
-        let is_ready = ready.clone();
-        std::thread::spawn(move || {
-            // Encoding the whole map takes a while, so it does not happen on the room's thread.
-            let frame = encode(&welcome);
-            // Otherwise it would share the layers, and the first edit of each had to copy it.
-            drop(welcome);
-            let result = frame.and_then(|f| {
-                writer.write_all(&sealer.seal(&f))?;
-                is_ready.store(true, Ordering::Relaxed);
-                write_frames(&mut writer, &mut sealer, &frames)
-            });
-            // Closing it for both directions could discard what is still on its way.
-            let _ = writer.shutdown(match result {
-                Ok(()) => Shutdown::Write,
-                Err(_) => Shutdown::Both,
-            });
-        });
+        let _ = queue.try_send(Frame::Welcome(Box::new(welcome)));
         self.broadcast(
             None,
             &ToClient::Joined {
@@ -910,7 +1034,21 @@ impl Room {
         );
     }
 
+    /// Tells the host who waits to be let in.
+    fn send_requests(&mut self) {
+        let requests = self.waiting.iter().map(|(id, g)| (*id, g.name.clone()));
+        let message = ToClient::Requests(requests.collect());
+        let host = self.clients.iter().find(|(_, m)| m.is_host);
+        if let Some(host) = host.map(|(id, _)| *id) {
+            self.send(host, &message);
+        }
+    }
+
     fn leave(&mut self, client: u32) {
+        if let Some(guest) = self.waiting.remove(&client) {
+            let _ = guest.stream.shutdown(Shutdown::Both);
+            self.send_requests();
+        }
         if let Some(member) = self.clients.remove(&client) {
             let _ = member.stream.shutdown(Shutdown::Both);
             let departed = Departed {
@@ -943,13 +1081,7 @@ impl Room {
         self.send(client, &ToClient::Rejected(REMOVED.into()));
         if let Some(member) = self.clients.remove(&client) {
             self.removed.insert(member.origin);
-            // They normally close the connection when they get the message.
-            std::thread::spawn(move || {
-                let stream = member.stream;
-                drop(member.queue);
-                std::thread::sleep(GOODBYE);
-                let _ = stream.shutdown(Shutdown::Both);
-            });
+            close_later(member.queue, member.stream);
             self.broadcast(None, &ToClient::Left { client });
         }
     }
@@ -960,7 +1092,8 @@ impl Room {
             return;
         };
         let Ok(frame) = encode(message) else { return };
-        let sent = member.queue.try_send(Arc::new(frame)).is_ok();
+        let frame = Frame::Encoded(Arc::new(frame));
+        let sent = member.queue.try_send(frame).is_ok();
         // Without the answer to an edit, their map would stay different.
         if !sent && matches!(message, ToClient::Denied { .. }) {
             self.leave(client);
@@ -977,7 +1110,7 @@ impl Room {
             if Some(*client) == except || waits {
                 continue;
             }
-            match member.queue.try_send(frame.clone()) {
+            match member.queue.try_send(Frame::Encoded(frame.clone())) {
                 Ok(()) => {}
                 // Nobody may miss an edit, but the rest is outdated soon.
                 Err(TrySendError::Full(_)) if message.is_optional() => {}
@@ -992,11 +1125,20 @@ impl Room {
 fn write_frames(
     stream: &mut TcpStream,
     sealer: &mut Sealer,
-    frames: &Receiver<Arc<Vec<u8>>>,
+    frames: &Receiver<Frame>,
+    ready: &AtomicBool,
 ) -> io::Result<()> {
     loop {
         let frame = match frames.recv_timeout(KEEPALIVE) {
-            Ok(frame) => sealer.seal(&frame),
+            Ok(Frame::Encoded(frame)) => sealer.seal(&frame),
+            Ok(Frame::Welcome(welcome)) => {
+                let frame = encode(&*welcome)?;
+                // Otherwise it would share the layers, and the first edit of each had to copy it.
+                drop(welcome);
+                stream.write_all(&sealer.seal(&frame))?;
+                ready.store(true, Ordering::Relaxed);
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => sealer.seal(&encode(&ToClient::Ping)?),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };

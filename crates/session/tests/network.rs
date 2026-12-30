@@ -663,6 +663,103 @@ fn removed_people_stay_out() {
 }
 
 #[test]
+fn a_locked_session_asks_the_host() {
+    let map = Map::default_map();
+    let localhost = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(map, localhost, 0, "secret".into()).unwrap();
+    let connect = |name, host_token, resume| {
+        let login = Login {
+            host_token,
+            ..login(name, "secret")
+        };
+        let address = format!("127.0.0.1:{}", server.port());
+        Client::connect(address, login, resume, || {})
+    };
+    let host = connect("host", Some(server.host_token()), None);
+    // The next change of who is waiting. Nobody may join meanwhile without being let in.
+    let requests = || {
+        loop {
+            match next(&host).unwrap() {
+                ToClient::Requests(requests) => break requests,
+                ToClient::Joined { .. } => panic!("joined without being asked for"),
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(requests(), []);
+    let early = connect("early", None, None);
+    let Ok(ToClient::Welcome { client, token, .. }) = next(&early) else {
+        panic!("not welcome")
+    };
+    while !matches!(next(&host).unwrap(), ToClient::Joined { .. }) {}
+    server.set_locked(true);
+
+    // Nothing but this arrives until the host decides, whatever happens in the session.
+    let a = connect("a", None, None);
+    assert!(matches!(next(&a), Ok(ToClient::Waiting)));
+    let asking = requests();
+    assert_eq!(asking.len(), 1);
+    assert_eq!(asking[0].1, "a");
+    let edit = Op::RemoveLayer(GAME);
+    a.send(ToServer::Op { seq: 1, op: edit });
+    server.set_access(client, false);
+    server.set_access(client, true);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(a.poll().is_none());
+    server.answer(asking[0].0, true);
+    let Ok(ToClient::Welcome { map, .. }) = next(&a) else {
+        panic!("not let in")
+    };
+    assert!(map.unwrap().layer(GAME).is_some());
+    while !matches!(next(&host).unwrap(), ToClient::Joined { name, .. } if name == "a") {}
+    assert_eq!(requests(), []);
+
+    // Those who were there before the connection broke do not have to wait.
+    drop(early);
+    while !matches!(next(&host).unwrap(), ToClient::Left { .. }) {}
+    let again = connect("early", None, Some(Resume { client, token }));
+    assert!(matches!(next(&again), Ok(ToClient::Welcome { .. })));
+    while !matches!(next(&host).unwrap(), ToClient::Joined { .. }) {}
+
+    // Somebody can give up.
+    let b = connect("b", None, None);
+    assert_eq!(requests().len(), 1);
+    drop(b);
+    assert_eq!(requests(), []);
+
+    // Unlocking lets in who waits.
+    let c = connect("c", None, None);
+    assert!(matches!(next(&c), Ok(ToClient::Waiting)));
+    server.set_locked(false);
+    assert!(matches!(next(&c), Ok(ToClient::Welcome { .. })));
+
+    // Declined, which also counts for the next try
+    server.set_locked(true);
+    let d = connect("d", None, None);
+    assert!(matches!(next(&d), Ok(ToClient::Waiting)));
+    let id = loop {
+        match next(&host).unwrap() {
+            ToClient::Requests(requests) if !requests.is_empty() && requests[0].1 == "d" => {
+                break requests[0].0;
+            }
+            _ => {}
+        }
+    };
+    server.answer(id, false);
+    let declined = "The host did not let you in.";
+    assert!(matches!(next(&d), Err(Ended::Refused(reason)) if reason == declined));
+    let again = connect("d", None, None);
+    assert!(matches!(next(&again), Err(Ended::Refused(_))));
+
+    // Stopping also reaches those who wait.
+    server.forget_removed();
+    let e = connect("e", None, None);
+    assert!(matches!(next(&e), Ok(ToClient::Waiting)));
+    drop(server);
+    assert!(matches!(next(&e), Err(Ended::Refused(_))));
+}
+
+#[test]
 fn nothing_can_be_read_on_the_way() {
     let mut map = Map::default_map();
     map.info.author = "a rather unique author".into();

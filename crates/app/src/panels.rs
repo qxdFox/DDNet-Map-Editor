@@ -173,9 +173,13 @@ impl Editor {
         } else {
             Look::Normal
         };
-        let rect = bar.cut_left(60.0);
+        let requests = self.coop.as_ref().map_or(0, |c| c.requests.len());
+        let rect = bar.cut_left(if requests > 0 { 85.0 } else { 60.0 });
         let text = match &self.coop {
             Some(coop) if !coop.is_connected() => "Coop (...)".into(),
+            Some(coop) if requests > 0 => {
+                format!("Coop ({}) [!{requests}]", coop.peers.len() + 1)
+            }
             Some(coop) => format!("Coop ({})", coop.peers.len() + 1),
             None => "Coop".into(),
         };
