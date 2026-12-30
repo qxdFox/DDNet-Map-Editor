@@ -73,12 +73,14 @@ impl Canvas<'_> {
         self.painter.text(at, align, text, font, color);
     }
 
-    /// A box at the right edge
+    /// A box at the right edge, which can also be at the bottom of the window
     fn shade(&self, y: f32, width: f32, height: f32) {
         let rect = Rect::from_min_size(self.at(-width, y), vec2(width, height) * self.unit);
+        let rounding = (5.0 * self.unit) as u8;
+        let is_lowest = y + height >= HEIGHT;
         let rounding = CornerRadius {
-            nw: (5.0 * self.unit) as u8,
-            sw: (5.0 * self.unit) as u8,
+            nw: rounding,
+            sw: if is_lowest { 0 } else { rounding },
             ..CornerRadius::ZERO
         };
         let color = Color32::from_black_alpha(102);
