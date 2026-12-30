@@ -58,6 +58,15 @@ impl MapSizes {
         self.known.get(data)
     }
 
+    /// Has to be called after a map was saved to its file, as that changes nothing in the map.
+    pub fn file_saved(&mut self, document: u64, path: &std::path::Path) {
+        // It may have looked at the old file.
+        self.running = None;
+        if let Some(all) = self.all.as_mut().filter(|m| m.version.0 == document) {
+            all.saved = std::fs::metadata(path).ok().map(|m| m.len());
+        }
+    }
+
     fn start(
         &mut self,
         ctx: &Context,

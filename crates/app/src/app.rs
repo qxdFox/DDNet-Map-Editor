@@ -486,6 +486,9 @@ impl Editor {
                 Err(e) => format!("Could not save '{path}': {e}"),
             };
             self.notify(text);
+            if saved.result.is_ok() && !saved.is_copy {
+                self.map_sizes.file_saved(saved.document, &saved.path);
+            }
             let Some(document) = self.document_mut(saved.document) else {
                 continue;
             };
