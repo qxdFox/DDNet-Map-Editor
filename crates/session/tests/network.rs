@@ -801,3 +801,29 @@ fn versions_without_encryption_are_told_apart() {
     assert_eq!(answer[4..7], [0, 1, text.len() as u8]);
     assert_eq!(&answer[7..], text.as_bytes());
 }
+
+#[test]
+fn everybody_gets_chat_messages_in_the_same_order() {
+    let localhost = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), localhost, 0, "secret".into()).unwrap();
+    let (a, a_id, _) = join(&server, "a");
+    let (b, b_id, _) = join(&server, "b");
+    // Those who can only watch can write as well.
+    server.set_access(b_id, false);
+    let chat = |client: &Client| {
+        loop {
+            if let ToClient::Chat { client, text } = next(client).unwrap() {
+                break (client, text);
+            }
+        }
+    };
+    a.send(ToServer::Chat(" hi\nthere ".into()));
+    assert_eq!(chat(&a), (a_id, "hi there".into()));
+    // Nothing is sent for those that are empty, and long ones are cut.
+    b.send(ToServer::Chat(" \n ".into()));
+    b.send(ToServer::Chat("é".repeat(1000)));
+    assert_eq!(chat(&b), (a_id, "hi there".into()));
+    let long = (b_id, "é".repeat(CHAT_BYTES / 2));
+    assert_eq!(chat(&a), long);
+    assert_eq!(chat(&b), long);
+}

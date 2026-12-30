@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
+mod chat;
 mod window;
 
 /// How long tiles light up after somebody else has changed them
@@ -110,6 +111,7 @@ pub struct Coop {
     removed: usize,
     pub peers: BTreeMap<u32, Peer>,
     pub highlights: Vec<Highlight>,
+    chat: chat::Chat,
     last_cursor: Option<Cursor>,
     last_held: Option<Held>,
     last_sent: Instant,
@@ -238,6 +240,7 @@ impl Editor {
             removed: 0,
             peers: BTreeMap::new(),
             highlights: vec![],
+            chat: Default::default(),
             last_cursor: None,
             last_held: None,
             last_sent: Instant::now(),
@@ -431,6 +434,7 @@ impl Editor {
                     name,
                     can_edit,
                 }) => {
+                    coop.chat.note(format!("{name} joined"));
                     self.log.push(format!("Coop: {name} joined"));
                     self.message = Some((format!("{name} joined"), Instant::now()));
                     coop.peers
@@ -460,6 +464,7 @@ impl Editor {
                         self.notify(format!("Coop: {name} wants to join"));
                     }
                 }
+                Ok(ToClient::Chat { client, text }) => coop.chat_message(client, &text),
                 Ok(ToClient::Denied { seq }) => {
                     if let Some(session) = self.shared_session() {
                         session.deny(seq);
@@ -467,6 +472,7 @@ impl Editor {
                 }
                 Ok(ToClient::Left { client }) => {
                     if let Some(peer) = coop.peers.remove(&client) {
+                        coop.chat.note(format!("{} left", peer.name));
                         self.notify(format!("Coop: {} left", peer.name));
                     }
                 }

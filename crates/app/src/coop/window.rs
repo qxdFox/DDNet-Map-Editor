@@ -3,7 +3,7 @@
 use super::{Coop, peer_color};
 use crate::app::Editor;
 use crate::settings::ADDRESS_LENGTH;
-use crate::widgets::{Button, Corners, Cut, Look, button_row, icon, set_tooltip};
+use crate::widgets::{Button, Corners, Cut, Look, button_row, checkbox, icon, set_tooltip};
 use eframe::egui::*;
 use session::net::Server;
 use session::net::{NAME_BYTES, cut};
@@ -49,25 +49,21 @@ fn problem(ui: &mut Ui, text: &str) {
 
 /// What the host allows those who join. Returns whether it was changed.
 fn access(ui: &mut Ui, guests_can_edit: &mut bool, locked: &mut bool) -> bool {
-    let buttons = [
-        (
-            "Guests edit",
-            Look::selected(*guests_can_edit),
-            "Whether new guests can edit. Otherwise they only watch.",
-        ),
-        (
-            "Locked",
-            Look::selected(*locked),
-            "New people have to wait until you let them in.",
-        ),
-    ];
-    let clicked = button_row(ui, ROW, "access", &buttons);
-    match clicked {
-        Some(0) => *guests_can_edit ^= true,
-        Some(_) => *locked ^= true,
-        None => {}
-    }
-    clicked.is_some()
+    ui.horizontal(|ui| {
+        let edit = checkbox(ui, guests_can_edit, "Guests can edit");
+        if edit.hovered() {
+            let tooltip = "Whether new guests can edit. Otherwise they only watch.";
+            set_tooltip(ui.ctx(), tooltip);
+        }
+        ui.add_space(6.0);
+        let lock = checkbox(ui, locked, "Locked");
+        if lock.hovered() {
+            let tooltip = "New people have to wait until you let them in.";
+            set_tooltip(ui.ctx(), tooltip);
+        }
+        edit.changed() || lock.changed()
+    })
+    .inner
 }
 
 impl Editor {
@@ -238,11 +234,12 @@ impl Editor {
             Look::selected(self.history.open),
             "See what was changed, and restore earlier states.",
         );
-        let buttons = [history, leave];
-        let buttons = if is_host { &buttons[..] } else { &buttons[1..] };
-        let clicked = button_row(ui, ROW, "end", buttons);
-        // Everything that changes by itself is at the end, so that nothing else moves away from
-        // the mouse.
+        let tooltip = self.settings.keys.fill("[{chat}] Write to the others.");
+        let chat = ("Chat", Look::enabled(shared.is_some()), tooltip.as_str());
+        let buttons = [chat, history];
+        let buttons = if is_host { &buttons[..] } else { &buttons[..1] };
+        let clicked = button_row(ui, ROW, "chat", buttons);
+        // What changes by itself is below, so that these do not move away from the mouse.
         ui.add_space(3.0);
         let jump = coop.show_people(ui, &mut show);
         coop.show_requests(ui);
@@ -254,10 +251,15 @@ impl Editor {
                 coop.removed = 0;
             }
         }
+        ui.add_space(3.0);
+        let leave = button_row(ui, ROW, "end", &[leave]).is_some();
         match clicked {
-            Some(0) if is_host => self.history.open ^= true,
-            Some(_) => self.leave_coop(),
+            Some(0) => self.open_chat(),
+            Some(_) => self.history.open ^= true,
             None => {}
+        }
+        if leave {
+            self.leave_coop();
         }
         if let Some(document) = shared.filter(|_| show || jump.is_some()) {
             self.select_document(document);

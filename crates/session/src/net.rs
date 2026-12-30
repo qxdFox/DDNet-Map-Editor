@@ -26,8 +26,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_PORT: u16 = 8404;
 /// The most bytes of a name, as in DDNet, where 16 include a zero at the end
 pub const NAME_BYTES: usize = 15;
+/// The most bytes of a chat message, also as in DDNet
+pub const CHAT_BYTES: usize = 255;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 14;
+const PROTOCOL: u32 = 15;
 /// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
 /// history contain both.
 pub(crate) const HISTORY_FORMAT: u32 = 13;
@@ -222,6 +224,7 @@ pub enum ToServer {
         login: Login,
         resume: Resume,
     },
+    Chat(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +288,11 @@ pub enum ToClient {
     Waiting,
     /// For the host: everybody who waits to be let in, with their names
     Requests(Vec<(u32, String)>),
+    /// Also sent back to who wrote it
+    Chat {
+        client: u32,
+        text: String,
+    },
 }
 
 impl ToClient {
@@ -824,6 +832,11 @@ impl Room {
                             self.send(client, &ToClient::Pong(time));
                             if let Some(millis) = latency {
                                 self.broadcast(Some(client), &ToClient::Latency { client, millis });
+                            }
+                        }
+                        ToServer::Chat(text) => {
+                            if let Some(text) = clean_chat(&text) {
+                                self.broadcast(None, &ToClient::Chat { client, text });
                             }
                         }
                         ToServer::Hello { .. }
@@ -1434,6 +1447,13 @@ fn run_client(
     };
     let _ = stream.shutdown(Shutdown::Both);
     result
+}
+
+/// A chat message in one line, unless there is nothing in it
+pub fn clean_chat(text: &str) -> Option<String> {
+    let text = text.replace(char::is_control, " ");
+    let text = cut(text.trim(), CHAT_BYTES);
+    (!text.is_empty()).then_some(text)
 }
 
 /// The part of a text that has at most this many bytes

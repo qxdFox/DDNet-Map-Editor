@@ -21,7 +21,6 @@ network protocol.
   channel next to the TCP connection for editing, where one lost packet would hold up all others.
   Only the host has to forward it, with the same port number as for TCP.
   It should also work through the relay.
-- A simple chat in coop, at the bottom left of the map or opened
 
 Not needed: skins, scoreboard, kill messages and other things that only make the game look nicer.
 

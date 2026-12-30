@@ -155,8 +155,11 @@ somebody else has painted since.
   changed. Dots in the layer list show who works on which layer.
 - Click a name in the Coop window to go there. The eye next to it follows somebody, so you see the same
   until you move or zoom the view yourself.
+- Enter opens the chat at the bottom left of the map, and sends what you wrote. New messages stay there for 16
+  seconds, and the open chat also has older ones.
+- What only changes your view is not shared, such as hidden layers, collapsed groups, the grid and high detail.
 - Set a password when hosting: whoever can connect can edit everything, unless you turn off **Guests
-  edit**. The pencil next to a name changes this for one person. Those who only watch can still
+  can edit**. The pencil next to a name changes this for one person. Those who only watch can still
   save the map for themselves.
 - The host can lock the session with **Locked**. Whoever is new has to wait then until the host lets them in, and gets
   nothing of the map before. **[!2]** in the Coop button means that two people are waiting. Unlocking lets

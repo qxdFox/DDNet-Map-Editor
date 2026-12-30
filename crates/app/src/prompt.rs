@@ -408,6 +408,12 @@ impl Editor {
             Box::new(|e| e.start_search()),
         );
         add(
+            self.shared_document().is_some(),
+            "Chat",
+            "[{chat}] Write to the others in the coop session.",
+            Box::new(|e| e.open_chat()),
+        );
+        add(
             true,
             "Pipette",
             "[{pipette}] Pick a color from the screen by clicking on it.",

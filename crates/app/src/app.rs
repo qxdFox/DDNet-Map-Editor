@@ -757,6 +757,7 @@ impl Editor {
             Bind::Redo => self.redo(),
             Bind::Prompt => self.open_prompt(),
             Bind::Search => self.start_search(),
+            Bind::Chat => self.open_chat(),
             Bind::LayerUp => self.step_in_list(-1),
             Bind::LayerDown => self.step_in_list(1),
             Bind::ExtendUp | Bind::ExtendDown if self.mode == Mode::Layers => {
@@ -996,6 +997,7 @@ impl eframe::App for Editor {
                     }
                 }
                 self.show_debug_info(ui, area);
+                self.show_chat(ui, area);
                 self.send_coop(self.canvas.cursor);
             });
         self.quad_menu();

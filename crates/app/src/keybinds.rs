@@ -124,6 +124,7 @@ binds! {
         Redo redo "Redo" "Ctrl+Y Ctrl+Shift+Z"
         Prompt prompt "Find an action" "Ctrl+P"
         Search search "Search in list" "Ctrl+F"
+        Chat chat "Coop chat" "Enter"
         LayerUp layer_up "Previous in list" "Up"
         LayerDown layer_down "Next in list" "Down"
         ExtendUp extend_up "Also select layer above" "Shift+Up"
