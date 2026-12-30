@@ -361,6 +361,12 @@ impl Editor {
         );
         add(
             true,
+            "Fullscreen",
+            "[{fullscreen}] Toggle fullscreen.",
+            Box::new(|e| e.toggle_fullscreen()),
+        );
+        add(
+            true,
             "Show FPS",
             "[{debug_info}] Toggle showing FPS, frame times and other debug information.",
             Box::new(|e| e.toggle_debug_info()),

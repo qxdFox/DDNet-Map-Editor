@@ -4,7 +4,7 @@ use crate::app::{Editor, TileInfo};
 use crate::coop::peer_color;
 use crate::explanations::explain;
 use crate::keybinds::Bind;
-use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, Renderer, Scene, peer_brush};
+use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, QUAD_IMAGE, Renderer, Scene, peer_brush};
 use crate::widgets::{is_free, line_width, set_tooltip, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
@@ -135,13 +135,28 @@ fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
         Color32::from_rgba_unmultiplied(255, 255, 255, 102),
     );
     let text = format!("{}⨯{}", area[2], area[3]);
+    // DDNet's size on the tileset, where tiles are always big
+    let size = (rect.width() / area[2] as f32 * 15.0 / TILE).max(10.0);
     painter.text(
         rect.min + vec2(3.0, 3.0),
         Align2::LEFT_TOP,
         text,
-        FontId::proportional(10.0),
+        FontId::proportional(size.min(17.0)),
         Color32::WHITE,
     );
+}
+
+/// A quad with a whole image that fills an area
+fn whole_image(area: Rect) -> Quad {
+    let fixed = |v: f32| (v * 1024.0) as i32;
+    let corners = [
+        area.left_top(),
+        area.right_top(),
+        area.left_bottom(),
+        area.right_bottom(),
+        area.center(),
+    ];
+    Quad::new(QUAD_IMAGE, corners.map(|p| [fixed(p.x), fixed(p.y)]))
 }
 
 impl Editor {
@@ -171,6 +186,9 @@ impl Editor {
         self.update_source_layer();
         let on_sources = self.sources().is_some();
         let picking = (space || self.picker_pinned) && on_tiles;
+        // The image of a quads layer is shown in the place of the map, as in DDNet.
+        let on_image = space && on_quads && self.canvas.is_idle();
+        let on_map = !picking && !on_image;
         let sizes = self.doc.session.map().layers().filter_map(Layer::tiles);
         let map_size = sizes.fold([0.0f32; 2], |size, t| {
             [
@@ -180,7 +198,7 @@ impl Editor {
         });
         self.doc.camera.set_map_size(map_size, aspect);
         self.follow_view();
-        if !picking {
+        if on_map {
             self.navigate(&response, window, typing);
         }
         if self.doc.camera.animate(seconds, aspect) {
@@ -224,10 +242,10 @@ impl Editor {
         let active = if picking { picker } else { world };
         self.use_layer_tools(&response);
         let mut at = [0.0; 2];
-        let on_proof = !picking && self.use_proof(&response, &game);
+        let on_proof = on_map && self.use_proof(&response, &game);
         self.click_in_text(&response, mouse.map(|m| world.world(m)));
-        let on_path = !on_proof && self.use_paths(&response, &world);
-        if self.text_mode.is_some() || on_proof || on_path {
+        let on_path = on_map && !on_proof && self.use_paths(&response, &world);
+        if self.text_mode.is_some() || on_proof || on_path || on_image {
             self.canvas.quads.hot = None;
             self.canvas.sources.stop_pointing();
         } else if let (true, Some(mouse)) = (on_tiles, mouse) {
@@ -275,6 +293,11 @@ impl Editor {
         show(renderer.draw_checker(window.size().into(), checker));
         if picking {
             self.draw_picker(&mut renderer, &picker, &mut show);
+        } else if on_image {
+            let image = self.selected_layer().and_then(|l| l.props.image);
+            renderer.upload_quads(QUAD_IMAGE, &[whole_image(area)]);
+            let view = [window.min.x, window.min.y, window.width(), window.height()];
+            show(renderer.draw_quads(QUAD_IMAGE, image, view, None));
         } else {
             let pixels = window.size() * ctx.pixels_per_point();
             show(renderer.draw_map(&Scene {
@@ -304,7 +327,7 @@ impl Editor {
             };
             match self.canvas.cursor {
                 // The mouse is on the tileset, not on the map.
-                Some(last) if picking => Cursor { tool, ..last },
+                Some(last) if !on_map => Cursor { tool, ..last },
                 _ => Cursor {
                     position: game.world(mouse),
                     target: world.world(mouse),
@@ -314,12 +337,12 @@ impl Editor {
                 },
             }
         });
-        if !picking {
+        if on_map {
             self.draw_peer_tools(&mut renderer, &painter, window, &mut show);
         }
         if let Some(mouse) = mouse {
             if on_quads {
-                if hovered {
+                if hovered && on_map {
                     let at = world.world(mouse);
                     self.draw_quad_tool(&mut renderer, &painter, &world, at, &mut show);
                 }
@@ -329,7 +352,7 @@ impl Editor {
         }
         renderer.end_frame();
         drop(renderer);
-        if !picking {
+        if on_map {
             self.draw_proof(&painter, &game);
             self.draw_peers(&painter, &game, window);
             if let Some(id) = self.following() {
@@ -657,7 +680,13 @@ impl Editor {
     ) {
         let [x, y] = tile_at(mouse);
         if let Drag::Grab(start) | Drag::Fill(start) = self.canvas.drag {
-            return show_selection(painter, t, tiles_between(start, mouse));
+            let area = tiles_between(start, mouse);
+            show_selection(painter, t, area);
+            if picking {
+                // The tint is hard to see on bright tilesets.
+                outline(painter, t.tiles(area), Color32::WHITE);
+            }
+            return;
         }
         if picking {
             if (0..16).contains(&x) && (0..16).contains(&y) {

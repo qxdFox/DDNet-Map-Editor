@@ -148,10 +148,11 @@ binds! {
         TileInfoHex tile_info_hex "Tile information in hex" "Ctrl+Shift+I"
         PhysicsLayers physics_layers "Show physics layers" "Shift+G"
         Interface interface "Show interface" "Tab"
+        Fullscreen fullscreen "Fullscreen" "F11"
         DebugInfo debug_info "Show FPS" "Ctrl+Shift+D"
     }
     "Brush" {
-        PickTiles pick_tiles "Pick tiles (hold)" "Space"
+        PickTiles pick_tiles "Pick tiles or show quad image (hold)" "Space"
         PinPicker pin_picker "Keep tile picker open" "Ctrl+Space"
         FlipX flip_x "Flip horizontally" "N"
         FlipY flip_y "Flip vertically" "M"

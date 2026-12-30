@@ -154,6 +154,15 @@ impl Editor {
                 self.change_settings(settings);
             }
             ui.separator();
+            let fullscreen = ui.button("Fullscreen");
+            if fullscreen.hovered() {
+                let text = self.settings.keys.fill("[{fullscreen}] Toggle fullscreen.");
+                set_tooltip(ui.ctx(), &text);
+            }
+            if fullscreen.clicked() {
+                self.toggle_fullscreen();
+                ui.close();
+            }
             if ui.button("More settings").clicked() {
                 self.more_settings.open = true;
                 ui.close();

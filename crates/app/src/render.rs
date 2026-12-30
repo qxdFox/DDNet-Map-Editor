@@ -480,7 +480,7 @@ impl Renderer {
             .retain(|id, _| *id == BRUSH || id.0 > MORE_BRUSHES || map.layer(*id).is_some());
         self.map
             .quads
-            .retain(|id, _| *id == BRUSH || id.0 >= PATHS || map.layer(*id).is_some());
+            .retain(|id, _| *id == BRUSH || id.0 >= QUAD_IMAGE.0 || map.layer(*id).is_some());
     }
 
     /// Uploads new images and layers for as long as there is time. Returns whether nothing is
@@ -1098,6 +1098,9 @@ pub fn brush(index: usize) -> Id {
 }
 
 const PATHS: u64 = MORE_BRUSHES - 2 - MAX_BRUSHES as u64;
+
+/// The quad that shows the whole image of a layer
+pub const QUAD_IMAGE: Id = Id(PATHS - 1);
 
 /// Id for the ways of the quads in one of several layers
 pub fn paths(index: usize) -> Id {

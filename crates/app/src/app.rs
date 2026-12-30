@@ -741,6 +741,7 @@ impl Editor {
             Bind::TileInfoHex => toggle_info(self, TileInfo::Hex),
             Bind::PhysicsLayers => self.toggle_physics_layers(),
             Bind::Interface => self.show_interface ^= true,
+            Bind::Fullscreen => self.toggle_fullscreen(),
             Bind::DebugInfo => self.toggle_debug_info(),
             Bind::PinPicker => {
                 if self.selected_layer().is_some_and(|l| l.tiles().is_some()) {
@@ -790,6 +791,12 @@ impl Editor {
                 _ => (0..self.quarter_turns).for_each(|_| brush.rotate_cw()),
             }
         }
+    }
+
+    pub fn toggle_fullscreen(&self) {
+        let is_fullscreen = self.ctx.input(|i| i.viewport().fullscreen == Some(true));
+        self.ctx
+            .send_viewport_cmd(ViewportCommand::Fullscreen(!is_fullscreen));
     }
 
     fn toggle_physics_layers(&mut self) {

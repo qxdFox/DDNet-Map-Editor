@@ -25,7 +25,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Left mouse button | Pick up tiles as a brush, then paint with it |
 | Right mouse button | Clear the brush |
 | Shift + drag | Fill an area with the brush, or clear it without one |
-| Space (hold) | Pick tiles from the tileset |
+| Space (hold) | Pick tiles from the tileset. On a layer with quads: show its whole image |
 | Ctrl + left or middle mouse button | Move the view (with Shift: the editor offset) |
 | Wheel, `+`, `-`, Home, WASD | Zoom and move |
 | Ctrl + right click | Select the layer under the mouse |
@@ -35,6 +35,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Ctrl + A | Add everything of another map |
 | Ctrl + U | Allow tiles that DDNet does not use in the physics layers |
 | Alt (hold) | Move the brush in a straight line |
+| F11 | Fullscreen |
 | F1 | Open the DDNet Wiki page about mapping |
 | Ctrl + T | Show the values of new tele, switch, tune and speedup tiles |
 | Shift + Ctrl + I | Tile numbers in hexadecimal |
