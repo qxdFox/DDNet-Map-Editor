@@ -1,7 +1,7 @@
 //! What somebody sees of a game who does not take part in it. This is much less than the whole game,
 //! and nothing has to be computed to show it.
 
-use crate::{Core, Eyes, Game, HookState, Kind, TICKS_PER_SECOND, Vec2, Weapon, tile};
+use crate::{Core, Event, Eyes, Game, HookState, Kind, TICKS_PER_SECOND, Vec2, Weapon, tile};
 use serde::{Deserialize, Serialize};
 
 /// Ticks between two of them
@@ -15,6 +15,8 @@ pub struct Seen {
     pub tees: Vec<SeenTee>,
     pub bullets: Vec<SeenBullet>,
     pub lasers: Vec<SeenLaser>,
+    /// What happened since the last one
+    pub events: Vec<Event>,
 }
 
 /// How long a tee stays frozen
@@ -78,9 +80,12 @@ impl Seen {
             [t.position, t.velocity].iter().chain(&t.hook).all(finite)
                 && t.emote.is_none_or(|(picture, _)| picture < 16)
         };
+        let events = self.events.iter().map(Event::position);
         let bullets = self.bullets.iter().map(|b| [b.from, b.to]);
         let lasers = self.lasers.iter().map(|l| [l.from, l.to]);
-        self.tees.iter().all(tee) && bullets.chain(lasers).all(|v| v.iter().all(finite))
+        self.tees.iter().all(tee)
+            && events.into_iter().all(|at| finite(&at))
+            && bullets.chain(lasers).all(|v| v.iter().all(finite))
     }
 }
 
@@ -206,6 +211,7 @@ impl Game {
                 .collect(),
             bullets: bullets.collect(),
             lasers: lasers.collect(),
+            events: self.events.clone(),
         }
     }
 }

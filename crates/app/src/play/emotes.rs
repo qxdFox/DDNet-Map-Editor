@@ -11,7 +11,7 @@ use std::f32::consts::{PI, TAU};
 
 const PICTURES: usize = 16;
 /// How far the mouse goes from the middle, and from where on it chooses something
-const REACH: f32 = 170.0;
+pub const REACH: f32 = 170.0;
 const FROM_PICTURES: f32 = 110.0;
 const FROM_EYES: f32 = 40.0;
 

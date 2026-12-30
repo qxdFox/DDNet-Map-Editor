@@ -366,3 +366,36 @@ fn color_codes_change_parts_of_a_text() {
     assert_eq!(parts, expected);
     assert!(client::color_codes("&35").is_empty());
 }
+
+#[test]
+fn the_bind_wheel_is_read_and_changed() {
+    let file = "add_bindwheel \"Kill\" \"kill\"\nadd_bindwheel a \"echo b\"\n";
+    let mut c = client(&[("entity_bindwheel.cfg", file)]);
+    let kill = client::WheelBind::new("Kill", "kill");
+    assert_eq!(c.wheel, [kill, client::WheelBind::new("a", "echo b")]);
+    c.run("remove_bindwheel Kill kill; bindwheel 2 c say d");
+    let names: Vec<&str> = c.wheel.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["a", "", "c"]);
+    c.run("bindwheel 9999 x y; bindwheel -1 x y; delete_all_bindwheel_binds");
+    assert!(c.wheel.is_empty());
+}
+
+#[test]
+fn the_bind_wheel_is_open_while_its_key_is_held() {
+    let mut c = client(&[]);
+    c.run("bind q +bindwheel");
+    c.key("q", true);
+    assert!(c.shows_wheel());
+    c.key("q", false);
+    assert!(!c.shows_wheel());
+}
+
+#[test]
+fn parts_of_the_hud_can_be_moved() {
+    let mut c = client(&[]);
+    c.run("hud_scale movement_info 0.9; hud_move movement_info 0 19; hud_scale score 1000");
+    let place = c.hud("movement_info");
+    assert_eq!((place.scale, place.offset), (0.9, [0.0, 19.0]));
+    assert_eq!(c.hud("score").scale, 5.0);
+    assert_eq!(c.hud("player_state"), client::HudPlace::default());
+}

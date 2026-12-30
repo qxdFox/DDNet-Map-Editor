@@ -71,3 +71,15 @@ int	ec_antiping_stable_direction	1	0	1	Predicts optimistically along the tees st
 int	ec_antiping_uncertainty_scale	150	25	400	Determines uncertainty duration as a factor of ping, 100 = 1.0
 int	cl_show_freeze_bars	1	0	1	Whether to show a freeze bar under frozen players to indicate the thaw time
 int	cl_freezebars_alpha_inside_freeze	0	0	100	Opacity of freeze bars inside freeze (0 invisible, 100 fully visible)
+int	cl_showhud	1	0	1	Show ingame HUD
+int	cl_showhud_timer	1	0	1	Show ingame HUD (Timer)
+int	cl_showhud_dummy_actions	1	0	1	Show ingame HUD (Dummy Actions)
+int	cl_showhud_player_position	0	0	1	Show ingame HUD (Player Position)
+int	cl_showhud_player_speed	0	0	1	Show ingame HUD (Player Speed)
+int	cl_showhud_player_angle	0	0	1	Show ingame HUD (Player Aim Angle)
+int	cl_showhud_ddrace	1	0	1	Show ingame HUD (DDRace HUD)
+int	cl_showhud_jumps_indicator	1	0	1	Show ingame HUD (Jumps you have and have used)
+int	ec_showhud_player_checkpoint	0	0	1	Show ingame HUD (Player Checkpoint)
+int	ec_showhud_player_compact	0	0	1	Player Hud compact version
+int	ec_animate_wheel_time	0	0	1000	Duration of wheel animations, in milliseconds
+int	ec_reset_bindwheel_mouse	0	0	1	Reset position of mouse when opening bindwheel

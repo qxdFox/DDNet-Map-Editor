@@ -3,7 +3,7 @@
 
 use crate::net::ToClient;
 use ddmap::Map;
-use physics::{Act, Game, Input, NextMap, Seen, Step, TICKS_PER_SECOND, playable, vec2};
+use physics::{Act, Event, Game, Input, NextMap, Seen, Step, TICKS_PER_SECOND, playable, vec2};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -28,6 +28,9 @@ const MAX_LAG: Duration = Duration::from_millis(600);
 /// How often somebody can ask for the whole game
 const RESEND: Duration = Duration::from_millis(500);
 
+/// Nobody may look for a long time, and then the oldest events are enough.
+const MAX_EVENTS: usize = 64;
+
 struct Member {
     client: u32,
     /// The inputs that are not used yet, by tick
@@ -44,6 +47,8 @@ pub(crate) struct Arena {
     /// the dummy
     members: BTreeMap<u8, Member>,
     acts: Vec<(u8, Act)>,
+    /// What has happened since somebody looked at it
+    events: Vec<Event>,
     next: Instant,
     /// What the game has read of the map, or will have soon
     map: Map,
@@ -80,6 +85,7 @@ impl Arena {
             game,
             members: BTreeMap::new(),
             acts: vec![],
+            events: vec![],
             next: Instant::now() + TICK,
             map: playable(map),
             changed: None,
@@ -185,8 +191,11 @@ impl Arena {
     }
 
     /// What those see who do not take part
-    pub fn seen(&self) -> Seen {
-        self.game.seen()
+    pub fn seen(&mut self) -> Seen {
+        Seen {
+            events: std::mem::take(&mut self.events),
+            ..self.game.seen()
+        }
     }
 
     pub fn map_changed(&mut self) {
@@ -256,6 +265,9 @@ impl Arena {
                 check: None,
             };
             self.game.step(&step);
+            if self.events.len() < MAX_EVENTS {
+                self.events.extend_from_slice(&self.game.events);
+            }
             if tick % CHECK_INTERVAL == 0 {
                 step.check = Some(self.game.check());
             }

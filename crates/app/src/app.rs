@@ -1045,8 +1045,11 @@ impl eframe::App for Editor {
                 self.show_chat(ui, area);
                 self.send_coop(self.canvas.cursor);
             });
-        if self.play.is_some() {
-            self.show_more_settings();
+        if let Some(play) = &self.play {
+            // While playing it stays open, but only the menu shows it.
+            if play.shows_menu() {
+                self.show_more_settings();
+            }
             outline_text(ctx, background.0, background.1);
             self.held_mouse.update(ctx);
             self.show_mouse_cursor();

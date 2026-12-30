@@ -1,16 +1,28 @@
 //! The particles of DDNet, for what would be hard to notice without them
 
 use crate::canvas::Transform;
-use crate::tee::{Pictures, Sheet};
+use crate::tee::{Pictures, Sheet, WEAPONS};
 use eframe::egui::*;
-use physics::{Collision, Event, Game, Prng, Weapon};
+use physics::{Collision, Event, Game, PickupKind, Prng, Weapon};
 use std::f32::consts::TAU;
 
+const SLICE: Part = [0, 0, 1, 1];
 const BALL: Part = [1, 0, 1, 1];
 const SMOKE: Part = [0, 1, 1, 1];
 const SHELL: Part = [0, 2, 2, 2];
 const EXPLOSION: Part = [0, 4, 4, 4];
+const AIR_JUMP: Part = [2, 2, 2, 2];
 const HIT: Part = [4, 1, 2, 2];
+/// In the picture with the extras
+const SNOWFLAKE: Part = [0, 0, 2, 2];
+const CONFETTI: [Color32; 6] = [
+    Color32::from_rgb(255, 102, 102),
+    Color32::from_rgb(102, 255, 102),
+    Color32::from_rgb(102, 102, 255),
+    Color32::from_rgb(255, 255, 102),
+    Color32::from_rgb(102, 255, 255),
+    Color32::from_rgb(255, 102, 255),
+];
 pub const SPLATS: [Sprite; 3] = [
     (Sheet::Particles, [2, 0, 1, 1]),
     (Sheet::Particles, [3, 0, 1, 1]),
@@ -30,8 +42,12 @@ struct Particle {
     speed: Vec2,
     age: f32,
     life: f32,
-    /// It shrinks until it is gone.
-    size: f32,
+    /// At the start and at the end
+    size: [f32; 2],
+    /// Whether it disappears slowly
+    fades: bool,
+    /// Whether walls stop it
+    collides: bool,
     angle: f32,
     rotation: f32,
     gravity: f32,
@@ -45,18 +61,49 @@ pub enum Order {
     /// Behind bullets and tees
     Trails,
     Explosions,
+    /// Those that are in the picture with the extras
+    Extra,
     General,
 }
 
+impl Order {
+    /// Everything that is in front of tees
+    pub const FRONT: [Self; 3] = [Self::Explosions, Self::Extra, Self::General];
+}
+
+/// What a tee does that makes particles
+pub struct Doing {
+    pub at: Vec2,
+    /// Pixels in a tick
+    pub speed: Vec2,
+    /// Where it wants to go
+    pub direction: i32,
+    /// Whether it looks to the left
+    pub mirrored: bool,
+    pub is_frozen: bool,
+    pub is_ninja: bool,
+    pub in_air: bool,
+}
+
+/// How often in a second there are new particles of a kind
+const RATES: [f32; 4] = [100.0, 50.0, 50.0, 5.0];
+const BULLETS: usize = 0;
+const GRENADES: usize = 1;
+/// Dust uses the same as bullets.
+const DUST: usize = BULLETS;
+const SHINE: usize = 2;
+const FLAKES: usize = 3;
+
 pub struct Effects {
-    particles: [Vec<Particle>; 3],
+    particles: [Vec<Particle>; 4],
     random: Prng,
     /// How much of a step of the friction is over
     rest: f32,
     /// What is near the view. There are no effects elsewhere, as huge maps have many bullets.
     area: Rect,
-    /// Seconds until bullets and grenades leave something behind again
-    next_trail: [f32; 2],
+    /// Seconds until there are new particles of each kind
+    next: [f32; RATES.len()],
+    is_due: [bool; RATES.len()],
 }
 
 impl Effects {
@@ -66,7 +113,8 @@ impl Effects {
             random: Prng::new([1, 2]),
             rest: 0.0,
             area: Rect::EVERYTHING,
-            next_trail: [0.0; 2],
+            next: [0.0; RATES.len()],
+            is_due: [false; RATES.len()],
         }
     }
 
@@ -93,7 +141,9 @@ impl Effects {
             speed: Vec2::ZERO,
             age: 0.0,
             life,
-            size,
+            size: [size, 0.0],
+            fades: false,
+            collides: true,
             angle: self.between(0.0, TAU),
             rotation: 0.0,
             gravity: 0.0,
@@ -102,18 +152,52 @@ impl Effects {
         }
     }
 
-    pub fn happen(&mut self, event: Event, collision: &Collision) {
-        let (Event::Explosion(at) | Event::HammerHit(at) | Event::Spawn(at) | Event::Gone(_, at)) =
-            event;
+    pub fn happen(&mut self, event: Event, collision: Option<&Collision>) {
+        let at = event.position();
         if !self.area.contains(pos2(at.x, at.y)) {
             return;
         }
         match event {
+            Event::Sound(..) => {}
+            Event::AirJump(at) => {
+                for side in [-6.0, 6.0] {
+                    let puff = Particle {
+                        speed: vec2(0.0, -200.0),
+                        rotation: TAU,
+                        gravity: 500.0,
+                        friction: 0.7,
+                        ..self.still(AIR_JUMP, vec2(at.x + side, at.y + 16.0), 0.5, 48.0)
+                    };
+                    self.add(Order::General, puff);
+                }
+            }
+            Event::Finish(at) => {
+                for i in 0..64 {
+                    // Half of them go up, the others also to the sides.
+                    let (wide, speed, life) = match i % 2 {
+                        0 => (0.2, 2000.0, 1.0),
+                        _ => (0.8, 1500.0, 0.8),
+                    };
+                    let way = Vec2::angled(-TAU / 4.0 + self.between(-wide, wide));
+                    let color = self.random.bits() as usize % CONFETTI.len();
+                    let piece = Particle {
+                        speed: way * self.between(0.01, 1.0) * speed,
+                        rotation: self.between(-0.25, 0.25) * TAU,
+                        gravity: -700.0,
+                        friction: 0.6,
+                        life: self.between(life, life + 0.2),
+                        size: [self.between(12.0, 24.0), 0.0],
+                        tint: CONFETTI[color],
+                        ..self.still(SPLATS[i / 2 % 3].1, vec2(at.x, at.y), 0.0, 0.0)
+                    };
+                    self.add(Order::General, piece);
+                }
+            }
             Event::Explosion(at) => {
                 let at = vec2(at.x, at.y);
                 let flash = self.still(EXPLOSION, at, 0.4, 150.0);
                 self.add(Order::Explosions, flash);
-                let at = outside(at, collision);
+                let at = collision.map_or(at, |c| outside(at, c));
                 for _ in 0..24 {
                     let gray = self.between(0.5, 0.75);
                     let smoke = Particle {
@@ -123,7 +207,7 @@ impl Effects {
                         angle: 0.0,
                         tint: Rgba::from_gray(1.0).into(),
                         life: self.between(0.5, 0.9),
-                        size: self.between(32.0, 40.0),
+                        size: [self.between(32.0, 40.0), 0.0],
                         ..self.still(SMOKE, at, 0.0, 0.0)
                     };
                     let tint = Color32::from_gray((gray * 255.0) as u8);
@@ -142,7 +226,7 @@ impl Effects {
                         gravity: self.between(-400.0, 0.0),
                         friction: 0.7,
                         life: self.between(0.3, 0.6),
-                        size: self.between(64.0, 96.0),
+                        size: [self.between(64.0, 96.0), 0.0],
                         tint: Color32::from_rgb(0xb5, 0x50, 0xcb),
                         ..self.still(SHELL, vec2(at.x, at.y), 0.0, 0.0)
                     };
@@ -160,7 +244,7 @@ impl Effects {
                         gravity: 800.0,
                         friction: 0.8,
                         life: self.between(0.3, 0.6),
-                        size: self.between(24.0, 40.0),
+                        size: [self.between(24.0, 40.0), 0.0],
                         tint: Color32::from_rgb(r, g, b),
                         ..self.still(SPLATS[i % 3].1, vec2(at.x, at.y), 0.0, 0.0)
                     };
@@ -170,17 +254,74 @@ impl Effects {
         }
     }
 
-    /// What bullets and grenades leave behind while they fly. `seconds` is how long a frame took.
-    pub fn trails(&mut self, game: &Game, progress: f32, seconds: f32) {
-        let due = [0.01, 0.02].map(|every| every);
-        let mut leaves = [false; 2];
-        for (i, every) in due.into_iter().enumerate() {
-            self.next_trail[i] -= seconds;
-            if self.next_trail[i] <= 0.0 {
-                leaves[i] = true;
-                self.next_trail[i] = (self.next_trail[i] + every).max(0.0);
+    fn shine(&mut self, at: Vec2, size: Vec2) {
+        let place = vec2(self.between(-0.5, 0.5), self.between(-0.5, 0.5));
+        let slice = Particle {
+            rotation: TAU,
+            gravity: 500.0,
+            friction: 0.9,
+            ..self.still(SLICE, at + place * size, 0.5, 16.0)
+        };
+        self.add(Order::General, slice);
+    }
+
+    /// Dust, snowflakes and so on of a tee
+    pub fn tee(&mut self, tee: &Doing) {
+        if !self.area.contains(tee.at.to_pos2()) {
+            return;
+        }
+        let turns = tee.speed.x * (tee.direction as f32) < 0.0;
+        let speed = tee.speed.length();
+        if self.is_due[DUST] && turns && !tee.in_air && speed > 10.0 {
+            let back = -tee.direction as f32;
+            let gray = Color32::from_gray(191);
+            let dust = Particle {
+                speed: vec2(back * 100.0 * speed, -50.0) + self.somewhere() * 50.0,
+                gravity: self.between(-500.0, 0.0),
+                friction: 0.7,
+                life: self.between(0.5, 1.0),
+                size: [self.between(24.0, 36.0), 0.0],
+                angle: 0.0,
+                tint: gray,
+                ..self.still(SMOKE, tee.at + vec2(back * 6.0, 12.0), 0.0, 0.0)
+            };
+            self.add(Order::General, dust);
+        }
+        if self.is_due[SHINE] && tee.is_ninja && !tee.is_frozen {
+            let offset = WEAPONS[Weapon::Ninja as usize].offset;
+            let x = if tee.mirrored { 32.0 - offset.x } else { -32.0 };
+            self.shine(tee.at + vec2(x, offset.y), vec2(32.0, 12.0));
+        }
+        if self.is_due[FLAKES] && tee.is_frozen {
+            let place = vec2(self.between(-16.0, 16.0), self.between(-16.0, 16.0));
+            let size = self.between(8.0, 24.0);
+            let flake = Particle {
+                size: [size, size / 2.0],
+                fades: true,
+                collides: false,
+                rotation: TAU / 2.0,
+                gravity: self.between(0.0, 250.0),
+                friction: 0.9,
+                ..self.still(SNOWFLAKE, tee.at + place, 1.5, 0.0)
+            };
+            self.add(Order::Extra, flake);
+        }
+    }
+
+    /// What ninja pickups, and bullets and grenades that fly leave behind
+    pub fn trails(&mut self, game: &Game, progress: f32) {
+        if self.is_due[SHINE] {
+            for pickup in &game.entities.pickups {
+                let at = vec2(pickup.position.x, pickup.position.y);
+                let is_ninja = pickup.kind == PickupKind::Give(Weapon::Ninja);
+                if is_ninja && self.area.contains(at.to_pos2()) {
+                    let is_turned = pickup.flags & ddmap::TILEFLAG_ROTATE != 0;
+                    let size = vec2(96.0, 18.0);
+                    self.shine(at, if is_turned { size.yx() } else { size });
+                }
             }
         }
+        let leaves = [self.is_due[BULLETS], self.is_due[GRENADES]];
         for p in &game.entities.projectiles {
             let grenade = p.weapon == Weapon::Grenade;
             if !leaves[grenade as usize] {
@@ -199,7 +340,7 @@ impl Effects {
                     speed: way + self.somewhere() * 50.0,
                     gravity: self.between(-500.0, 0.0),
                     life: self.between(0.5, 1.0),
-                    size: self.between(12.0, 20.0),
+                    size: [self.between(12.0, 20.0), 0.0],
                     angle: 0.0,
                     friction: 0.7,
                     ..self.still(SMOKE, at, 0.0, 0.0)
@@ -213,10 +354,17 @@ impl Effects {
     }
 
     /// The view is the part of the world that is in the window.
-    pub fn update(&mut self, seconds: f32, collision: &Collision, view: Rect) {
+    pub fn update(&mut self, seconds: f32, collision: Option<&Collision>, view: Rect) {
         // What comes into view should have its trail already.
         self.area = view.expand2(view.size());
         let seconds = seconds.min(0.1);
+        for (i, rate) in RATES.into_iter().enumerate() {
+            self.next[i] -= seconds;
+            self.is_due[i] = self.next[i] <= 0.0;
+            if self.is_due[i] {
+                self.next[i] = (self.next[i] + 1.0 / rate).max(0.0);
+            }
+        }
         if seconds <= 0.0 {
             return;
         }
@@ -229,8 +377,12 @@ impl Effects {
                 p.speed *= p.friction.powf(steps);
                 let mut at = physics::vec2(p.at.x, p.at.y);
                 let mut way = physics::vec2(p.speed.x * seconds, p.speed.y * seconds);
-                if p.speed != Vec2::ZERO {
-                    collision.move_point(&mut at, &mut way);
+                match collision.filter(|_| p.collides) {
+                    Some(_) if p.speed == Vec2::ZERO => {}
+                    Some(collision) => {
+                        collision.move_point(&mut at, &mut way);
+                    }
+                    None => at = physics::vec2(at.x + way.x, at.y + way.y),
                 }
                 p.at = vec2(at.x, at.y);
                 p.speed = vec2(way.x, way.y) / seconds;
@@ -244,10 +396,21 @@ impl Effects {
     pub fn draw(&self, painter: &Painter, t: &Transform, pictures: &Pictures, order: Order) {
         let particles = self.particles[order as usize].iter().rev();
         let particles = particles.map(|p| {
-            let size = p.size * (1.0 - p.age / p.life);
-            (p.part, p.at, size, p.angle, p.tint)
+            let time = p.age / p.life;
+            let size = p.size[0] + (p.size[1] - p.size[0]) * time;
+            let tint = if p.fades {
+                p.tint.gamma_multiply(1.0 - time)
+            } else {
+                p.tint
+            };
+            (p.part, p.at, size, p.angle, tint)
         });
-        pictures.draw_particles(painter, t, particles);
+        let sheet = if order == Order::Extra {
+            Sheet::Extras
+        } else {
+            Sheet::Particles
+        };
+        pictures.draw_particles(painter, t, sheet, particles);
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::math::{pow, round, saturated_add};
+use crate::math::{round, saturated_add};
 use crate::{
     Collision, MAX_PLAYERS, Prng, Restrictions, TICKS_PER_SECOND, Tuning, Vec2, tile, vec2,
 };
@@ -411,14 +411,7 @@ impl Core {
     fn advance(&mut self, world: &World, collision: &Collision) {
         let t = &self.tuning;
         let speed = self.velocity.length() * 50.0;
-        let ramp = if speed < t.velramp_start {
-            1.0
-        } else {
-            1.0 / pow(
-                t.velramp_curvature,
-                (speed - t.velramp_start) / t.velramp_range,
-            )
-        };
+        let ramp = t.velocity_ramp(speed);
         self.velocity.x *= ramp;
         let old_velocity = self.velocity;
         let mut new = self.position;

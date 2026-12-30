@@ -930,7 +930,14 @@ fn those_who_do_not_play_see_the_tees() {
                 seen_bullet |= !seen.bullets.is_empty();
                 assert!(seen.tees.iter().all(|t| t.id == 0));
                 if last == game.tick {
-                    assert_eq!(seen, game.seen());
+                    let events = seen.events.clone();
+                    assert_eq!(
+                        seen,
+                        physics::Seen {
+                            events,
+                            ..game.seen()
+                        }
+                    );
                 }
             }
             ToClient::Step(_) | ToClient::Game { .. } => panic!("not for those who watch"),

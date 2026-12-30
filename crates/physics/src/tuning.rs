@@ -1,4 +1,5 @@
 /// Rounds like DDNet, which stores all values as hundredths.
+use crate::math::pow;
 use serde::{Deserialize, Serialize};
 const fn hundredths(value: f32) -> f32 {
     let fixed = value * 100.0;
@@ -27,6 +28,15 @@ macro_rules! tuning {
         }
 
         impl Tuning {
+    /// How much of a speed to the sides is used, where fast tees get less
+    pub fn velocity_ramp(&self, speed: f32) -> f32 {
+        if speed < self.velramp_start {
+            return 1.0;
+        }
+        let over = (speed - self.velramp_start) / self.velramp_range;
+        1.0 / pow(self.velramp_curvature, over)
+    }
+
             pub const NAMES: &[&str] = &[$(stringify!($name)),*];
 
             /// Sets a value by its name in commands. Says whether it exists.

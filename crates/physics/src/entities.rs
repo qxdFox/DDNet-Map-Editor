@@ -14,14 +14,54 @@ use crate::{Collision, Game, SIZE, Settings, TICKS_PER_SECOND, Vec2, Weapon, til
 const STEP: i32 = 7;
 const PICKUP_REACH: f32 = 14.0 + 6.0;
 
-/// Something to draw for a moment
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What can be heard, besides what comes with another [`Event`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Sound {
+    Fire(Weapon),
+    Explosion,
+    LaserBounce,
+    NinjaHit,
+    Switch,
+    Pain,
+    Jump,
+    HookGround,
+    HookPlayer,
+    HookNothing,
+    /// A heart that freezes
+    PickupFreeze,
+    /// A shield that takes weapons
+    PickupShield,
+    PickupWeapon(Weapon),
+    /// Where a teleport gun takes the tee to
+    Teleport,
+}
+
+/// Something to draw or hear for a moment
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Event {
+    AirJump(Vec2),
+    /// Somebody reached the finish.
+    Finish(Vec2),
+    Sound(Sound, Vec2),
     Explosion(Vec2),
     HammerHit(Vec2),
     Spawn(Vec2),
     /// A tee is gone from here, by dying or by a teleport gun.
     Gone(usize, Vec2),
+}
+
+impl Event {
+    pub fn position(&self) -> Vec2 {
+        match self {
+            Self::AirJump(at)
+            | Self::Finish(at)
+            | Self::Sound(_, at)
+            | Self::Explosion(at)
+            | Self::HammerHit(at)
+            | Self::Spawn(at)
+            | Self::Gone(_, at) => *at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -750,6 +790,7 @@ impl Game {
                     || !p.freezes
                     || p.weapon == Weapon::Shotgun && wall.is_some());
             if explodes {
+                self.events.push(Event::Sound(Sound::Explosion, hit_at));
                 let team = target.map(|t| self.team(t));
                 self.explode(hit_at, p.owner, p.owner.is_none(), team);
             } else if p.freezes {
@@ -791,6 +832,7 @@ impl Game {
         }
         if p.life == -1 {
             if p.explodes {
+                self.events.push(Event::Sound(Sound::Explosion, hit_at));
                 let team = owner.map(|o| self.team(o));
                 self.explode(hit_at, p.owner, p.owner.is_none(), team);
             }
@@ -1056,6 +1098,8 @@ impl Game {
                 Some(exit) => shot.tele_exit = exit,
                 None => shot.bounces += 1,
             }
+            let event = Event::Sound(Sound::LaserBounce, *position);
+            self.events.push(event);
             if shot.bounces > max_bounces {
                 shot.energy = -1.0;
             }
@@ -1303,25 +1347,39 @@ impl Game {
             }
             for id in self.tees_near(pickup.position, PICKUP_REACH) {
                 if self.is_enabled_for(pickup.switch, id) {
-                    self.pick_up(id, pickup.kind);
+                    self.pick_up(id, pickup.position, pickup.kind);
                 }
             }
         }
     }
 
-    fn pick_up(&mut self, id: usize, kind: PickupKind) {
+    fn pick_up(&mut self, id: usize, at: Vec2, kind: PickupKind) {
         let tick = self.tick;
+        let frozen = |game: &Self| game.tee(id).map(|t| t.freeze_start);
         if kind == PickupKind::Freeze {
-            return self.freeze(id);
+            let before = frozen(self);
+            self.freeze(id);
+            if frozen(self) != before {
+                self.events.push(Event::Sound(Sound::PickupFreeze, at));
+            }
+            return;
         }
         let Some(tee) = self.tee_mut(id) else {
             return;
         };
+        let before = tee.weapons.got;
         match kind {
             PickupKind::Freeze => {}
             PickupKind::Give(weapon) => tee.weapons.give(weapon, tick),
             PickupKind::Take(weapon) => tee.weapons.take(weapon),
             PickupKind::TakeAll => tee.weapons.take_all(),
+        }
+        if tee.weapons.got != before {
+            let sound = match kind {
+                PickupKind::Give(weapon) => Sound::PickupWeapon(weapon),
+                _ => Sound::PickupShield,
+            };
+            self.events.push(Event::Sound(sound, at));
         }
     }
 

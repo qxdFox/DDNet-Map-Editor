@@ -2,15 +2,17 @@
 //! client does with keys in the crate `client`; this gives them the keyboard, the mouse and the
 //! time, and draws the tees.
 
+mod bind_wheel;
 mod emotes;
 mod hook_lines;
+mod hud;
 mod smoothing;
 mod together;
 
 use crate::app::Editor;
 use crate::camera::Camera;
 use crate::canvas::Transform;
-use crate::effects::{Effects, Order};
+use crate::effects::{Doing, Effects, Order};
 use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
 use crate::keybinds::Bind;
@@ -35,6 +37,8 @@ const RELOAD: Duration = Duration::from_millis(500);
 /// How much closer one step of the zoom gets, and the level without zoom, as in DDNet
 const ZOOM_STEP: f32 = 0.866025;
 const ZOOM_NORMAL: f32 = 10.0;
+/// The height of the bar with buttons that Escape opens
+const MENU: f32 = 38.0;
 
 type Cores = Vec<Option<Core>>;
 
@@ -70,6 +74,7 @@ pub struct Play {
     zoom: f32,
     /// The wheel to choose an emote from
     wheel: emotes::Wheel,
+    bind_wheel: bind_wheel::BindWheel,
     /// How the editor was before
     editor_camera: Camera,
     grabbed: bool,
@@ -178,7 +183,7 @@ impl Play {
             }
         }
         for event in &self.game.events {
-            self.effects.happen(*event, &self.game.collision);
+            self.effects.happen(*event, Some(&self.game.collision));
         }
     }
 
@@ -383,6 +388,10 @@ impl Play {
         }
     }
 
+    pub fn shows_menu(&self) -> bool {
+        self.menu
+    }
+
     /// The place in the world where the mouse is, or the middle of the free camera
     fn cursor(&self, client: &Client) -> Vec2 {
         if self.is_free {
@@ -395,6 +404,7 @@ impl Play {
     fn set_free(&mut self, is_free: bool) {
         self.is_free = is_free;
         self.wheel.close();
+        self.bind_wheel.close();
     }
 }
 
@@ -459,6 +469,7 @@ impl Editor {
             is_free: false,
             zoom,
             wheel: Default::default(),
+            bind_wheel: Default::default(),
             editor_camera: self.doc.camera.clone(),
             grabbed: false,
             menu: false,
@@ -564,6 +575,12 @@ impl Editor {
             }
             Action::SetZoom(level) => self.doc.camera.zoom_to(zoom_at(level)),
             Action::Rcon(text) => self.play_command(&text),
+            Action::RunHovered => {
+                if let Some(bind) = play.bind_wheel.hovered(&client.wheel) {
+                    let command = bind.command.clone();
+                    client.run(&command);
+                }
+            }
             Action::Emoticon(number) => self.show_emote(&format!("emoticon {number}")),
             Action::TeleportToCursor { other: false } => self.play_command("tc"),
             Action::TeleportToCursor { other: true } => {
@@ -675,12 +692,19 @@ impl Editor {
                     let sensitivity = number("inp_mousesens");
                     if play.wheel.is_open {
                         play.wheel.move_by(delta * number("ui_mousesens"));
+                    } else if play.bind_wheel.is_open {
+                        play.bind_wheel.move_by(delta * number("ui_mousesens"));
                     } else if play.is_free {
                         play.position += delta * sensitivity * play.zoom;
                     } else {
                         let aim = Vec2::from(client.aim()) + delta * sensitivity;
                         client.set_aim(limit_aim(client, aim).into());
                     }
+                }
+                #[cfg(feature = "script")]
+                Raw::Position(at) if aims && play.bind_wheel.is_open => {
+                    play.bind_wheel.mouse = Vec2::ZERO;
+                    play.bind_wheel.move_by(at);
                 }
                 #[cfg(feature = "script")]
                 Raw::Position(at) if aims => match play.wheel.is_open {
@@ -699,7 +723,10 @@ impl Editor {
                 Raw::Key("escape", true) => {
                     if self.chat.is_open() {
                         self.chat.close();
-                    } else if !play.wheel.close() && !self.console.open {
+                    } else if play.wheel.close() | play.bind_wheel.close() {
+                        // The key may still be held.
+                        client.close_wheels();
+                    } else if !self.console.open {
                         play.menu ^= true;
                     }
                 }
@@ -719,6 +746,16 @@ impl Editor {
             } else if !client.shows_emotes() {
                 if let Some(command) = play.choose_emote(client) {
                     self.show_emote(&command);
+                }
+            }
+            let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+                return used;
+            };
+            if client.shows_wheel() && aims {
+                play.bind_wheel.is_open = true;
+            } else if !client.shows_wheel() {
+                if let Some(command) = play.bind_wheel.choose(client) {
+                    client.run(&command);
                 }
             }
             // The next key can depend on what this one has done.
@@ -899,17 +936,23 @@ impl Editor {
         };
         let [x, y, w, h] = t.view;
         let view = Rect::from_min_size(pos2(x, y), vec2(w, h));
-        play.effects.update(seconds, &play.game.collision, view);
+        play.effects
+            .update(seconds, Some(&play.game.collision), view);
         let progress = play.progress();
-        play.effects.trails(&play.game, progress, seconds);
+        play.effects.trails(&play.game, progress);
+        for id in 0..play.game.world.cores.len() {
+            if let Some(doing) = play.doing(client, id) {
+                play.effects.tee(&doing);
+            }
+        }
         let play = &*play;
         play.draw(&painter, &t, client, &names);
         show(in_front);
-        for order in [Order::Explosions, Order::General] {
+        for order in Order::FRONT {
             play.effects.draw(&painter, &t, &play.pictures, order);
         }
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
-        if !play.menu && !play.is_free && !play.wheel.is_open {
+        if !play.menu && !play.is_free && !play.wheel.is_open && !play.bind_wheel.is_open {
             let points = window.width() / crate::camera::screen_size(aspect)[0];
             let at = window.center() + (Vec2::from(client.aim()) - camera_offset(client)) * points;
             // DDNet makes the diagonal of the picture that long.
@@ -928,13 +971,24 @@ impl Editor {
             };
             play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
-        play.draw_time(&painter, window, client);
+        let mut inside = window;
+        if play.menu {
+            inside.cut_top(MENU);
+        }
+        play.draw_hud(&painter, inside, client);
+        play.draw_time(&painter, inside, client);
         if play.wheel.is_open {
             let has_eyes = client.variables.is_on("cl_eye_wheel");
             let cursor = &self.mouse_cursor;
             play.wheel
                 .draw(&painter, window, &play.pictures, cursor, has_eyes);
         }
+        if let Some(play) = &mut self.play {
+            let cursor = &self.mouse_cursor;
+            play.bind_wheel
+                .draw(&painter, window, client, cursor, seconds);
+        }
+        let Some(play) = &self.play else { return };
         if play.grabbed {
             ctx.set_cursor_icon(CursorIcon::None);
         }
@@ -955,7 +1009,7 @@ impl Editor {
 
     /// The bar with buttons at the top that DDNet has as well
     fn play_menu(&mut self, ui: &mut Ui, mut window: Rect) {
-        let bar = window.cut_top(38.0);
+        let bar = window.cut_top(MENU);
         let below = CornerRadius {
             sw: 8,
             se: 8,
@@ -1072,8 +1126,26 @@ impl Play {
         })
     }
 
+    fn doing(&self, client: &Client, id: usize) -> Option<Doing> {
+        let look = self.look(client, id)?;
+        let core = self.shown_core(id)?;
+        Some(Doing {
+            at: look.position,
+            speed: to_egui(core.velocity),
+            direction: core.direction,
+            mirrored: look.direction.x < 0.0,
+            is_frozen: look.frozen,
+            is_ninja: look.weapon == Weapon::Ninja,
+            in_air: look.in_air,
+        })
+    }
+
     /// The time of the race, and how long the tee stays frozen
     fn draw_time(&self, painter: &Painter, window: Rect, client: &Client) {
+        let is_on = |name| client.variables.is_on(name);
+        if !is_on("cl_showhud") || !is_on("cl_showhud_timer") {
+            return;
+        }
         let ticks = match self.game.tee(self.ids[client.active()]).map(|t| t.race) {
             Some(Race::Started { tick }) => self.game.tick - tick,
             Some(Race::Finished { ticks }) => ticks,
@@ -1082,7 +1154,7 @@ impl Play {
         let hundredths = ticks * 100 / TICKS_PER_SECOND;
         let (minutes, rest) = (hundredths / 6000, hundredths % 6000);
         painter.text(
-            window.center_top() + vec2(0.0, if self.menu { 42.0 } else { 4.0 }),
+            window.center_top() + vec2(0.0, 4.0),
             Align2::CENTER_TOP,
             format!("{minutes:02}:{:02}.{:02}", rest / 100, rest % 100),
             FontId::proportional(16.0),

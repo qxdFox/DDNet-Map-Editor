@@ -1,6 +1,6 @@
 //! What a tee does with its weapons
 
-use crate::entities::{Event, Projectile};
+use crate::entities::{Event, Projectile, Sound};
 use crate::math::truncate;
 use crate::{Game, Input, SIZE, TICKS_PER_SECOND, Tuning, Vec2, tile, vec2};
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,8 @@ pub struct Weapons {
     pub(crate) teleport: Option<(Vec2, bool)>,
     /// A held button shoots again after freezing.
     pub(crate) was_frozen: bool,
+    /// From when on it can be heard again that a frozen tee cannot shoot
+    next_pain: i32,
     input: Input,
     previous: Input,
     /// Of the last tick, which is the one that counts for choosing a weapon
@@ -102,6 +104,7 @@ impl Weapons {
             harmless: [!hits; 6],
             teleport: None,
             was_frozen: false,
+            next_pain: 0,
             input,
             previous: input,
             wanted: input.wanted_weapon,
@@ -404,6 +407,7 @@ impl Game {
             if !tee.weapons.ninja.hit.contains(&other) {
                 tee.weapons.ninja.hit.push(other);
                 self.push_tee(other, vec2(0.0, -10.0), true);
+                self.events.push(Event::Sound(Sound::NinjaHit, position));
             }
         }
     }
@@ -419,14 +423,20 @@ impl Game {
         }
         weapons.try_switch();
         let weapon = weapons.active;
+        let pressed = presses(weapons.previous.fire, weapons.input.fire) > 0;
+        if pressed && tee.freeze_ticks != 0 && tick >= weapons.next_pain {
+            weapons.next_pain = tick + TICKS_PER_SECOND;
+            let event = Event::Sound(Sound::Pain, tee.position);
+            self.events.push(event);
+            return;
+        }
         let is_automatic = [Weapon::Grenade, Weapon::Shotgun, Weapon::Laser].contains(&weapon)
             || weapons.jetpack && weapon == Weapon::Gun
             || weapons.was_frozen;
         if !deep_fly && weapon == Weapon::Hammer && tee.deep_frozen {
             return;
         }
-        let shoots = presses(weapons.previous.fire, weapons.input.fire) > 0
-            || is_automatic && weapons.holds_fire();
+        let shoots = pressed || is_automatic && weapons.holds_fire();
         if !shoots || tee.freeze_ticks != 0 || !weapons.has_ammo[weapon as usize] {
             return;
         }
@@ -435,6 +445,8 @@ impl Game {
         let (position, zone) = (tee.position, tee.tune_zone);
         let start = position + direction * SIZE * 0.75;
         let tuning = self.settings.tunings[zone as usize].clone();
+        self.events
+            .push(Event::Sound(Sound::Fire(weapon), position));
         match weapon {
             Weapon::Hammer => self.hammer(id, position, start, &tuning),
             Weapon::Gun | Weapon::Grenade => {

@@ -162,7 +162,7 @@ pub struct WeaponLook {
     pub part: [u8; 4],
     pub size: f32,
     /// From the middle of the tee
-    offset: Vec2,
+    pub offset: Vec2,
     /// The first of three pictures of the flash next to each other or below, and where it is
     muzzle: Option<([u8; 4], Vec2)>,
     /// The turn of the hand and its place, seen from the weapon
@@ -212,6 +212,7 @@ pub enum Sheet {
     Particles,
     Extras,
     Emoticons,
+    Hud,
 }
 
 /// Where a part is at a time, as x, y and angle
@@ -304,6 +305,20 @@ impl Pictures {
         }
     }
 
+    /// Draws a part of a picture on the screen.
+    pub fn draw_flat(
+        &self,
+        painter: &Painter,
+        (sheet, part): (Sheet, [u8; 4]),
+        at: Pos2,
+        size: Vec2,
+        angle: f32,
+        tint: Color32,
+    ) {
+        let (picture, squares) = self.sheet(sheet);
+        sprite(painter, picture, squares, part, at, size, angle, tint);
+    }
+
     /// Draws a part of game.png, given in its 32 x 16 squares.
     pub fn game_sprite(&self, painter: &Painter, part: [u8; 4], at: Pos2, size: Vec2, angle: f32) {
         let squares = [32.0, 16.0];
@@ -323,15 +338,21 @@ impl Pictures {
         angle: f32,
         tint: Color32,
     ) {
-        let (picture, squares) = match sheet {
+        let (picture, squares) = self.sheet(sheet);
+        let at = t.screen(at.into());
+        let size = size / t.scale();
+        sprite(painter, picture, squares, part, at, size, angle, tint);
+    }
+
+    /// A picture and how many squares it has
+    fn sheet(&self, sheet: Sheet) -> (&TextureHandle, [f32; 2]) {
+        match sheet {
             Sheet::Game => (&self.game, [32.0, 16.0]),
             Sheet::Particles => (&self.particles, [8.0; 2]),
             Sheet::Extras => (&self.extras, [16.0; 2]),
             Sheet::Emoticons => (&self.emoticons, [4.0; 2]),
-        };
-        let at = t.screen(at.into());
-        let size = size / t.scale();
-        sprite(painter, picture, squares, part, at, size, angle, tint);
+            Sheet::Hud => (&self.hud, [16.0; 2]),
+        }
     }
 
     pub fn draw_arrow(&self, painter: &Painter, t: &Transform, at: Vec2, size: f32, angle: f32) {
@@ -354,15 +375,17 @@ impl Pictures {
         &self,
         painter: &Painter,
         t: &Transform,
+        sheet: Sheet,
         particles: impl Iterator<Item = ([u8; 4], Vec2, f32, f32, Color32)>,
     ) {
-        let mut mesh = Mesh::with_texture(self.particles.id());
+        let (picture, squares) = self.sheet(sheet);
+        let mut mesh = Mesh::with_texture(picture.id());
         for (part, at, size, angle, tint) in particles {
             let size = size / t.scale();
             let at = t.screen(at.into());
             if painter.clip_rect().expand(size).contains(at) {
                 let size = Vec2::splat(size);
-                add_sprite(&mut mesh, [8.0; 2], part, at, size, angle, tint);
+                add_sprite(&mut mesh, squares, part, at, size, angle, tint);
             }
         }
         if !mesh.is_empty() {

@@ -20,6 +20,7 @@ pub use variables::{Value, Variable, Variables};
 use binds::Binds;
 use controls::Controls;
 use physics::Input;
+use std::collections::HashMap;
 
 /// The player and the dummy
 pub const TEES: usize = 2;
@@ -27,7 +28,43 @@ pub const TEES: usize = 2;
 const DEPTH: usize = 16;
 const MAX_LINES: usize = 1000;
 /// DDNet's own settings, and those of Entity Client, which has fast input
-pub const SETTINGS: [&str; 2] = ["settings_ddnet.cfg", "settings_entity.cfg"];
+/// with its bind wheel and places of the HUD.
+pub const SETTINGS: [&str; 4] = [
+    "settings_ddnet.cfg",
+    "settings_entity.cfg",
+    "entity_bindwheel.cfg",
+    "entity_hud_layout.cfg",
+];
+/// How many binds the wheel can have
+pub const WHEEL_SIZE: usize = 64;
+
+/// A command that can be chosen in the bind wheel
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WheelBind {
+    pub name: String,
+    pub command: String,
+}
+
+impl WheelBind {
+    pub fn new(name: &str, command: &str) -> Self {
+        let [name, command] = [name, command].map(str::to_owned);
+        Self { name, command }
+    }
+}
+
+/// How a part of the HUD is changed by the player, seen from its corner of the screen
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudPlace {
+    pub scale: f32,
+    pub offset: [f32; 2],
+}
+
+impl Default for HudPlace {
+    fn default() -> Self {
+        let offset = [0.0; 2];
+        Self { scale: 1.0, offset }
+    }
+}
 
 /// What a command wants from the game or the editor
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +84,8 @@ pub enum Action {
     /// Shown over the game, with the color that echo has at this moment
     Echo(String, [u8; 3]),
     Emoticon(u8),
+    /// The bind that the mouse chooses in the bind wheel
+    RunHovered,
     ToggleConsole,
     /// Of the active tee or of the other one
     TeleportToCursor {
@@ -90,6 +129,9 @@ pub struct Client {
     /// The files that are running at the moment
     running: Vec<String>,
     shows_emotes: bool,
+    shows_wheel: bool,
+    pub wheel: Vec<WheelBind>,
+    hud: HashMap<String, HudPlace>,
 }
 
 impl Client {
@@ -104,6 +146,9 @@ impl Client {
             files,
             running: vec![],
             shows_emotes: false,
+            shows_wheel: false,
+            wheel: vec![],
+            hud: HashMap::new(),
         };
         for file in SETTINGS {
             new.run_file(file);
@@ -194,7 +239,7 @@ impl Client {
     /// The input of a new game
     pub fn start(&mut self) {
         self.controls = Controls::default();
-        self.shows_emotes = false;
+        (self.shows_emotes, self.shows_wheel) = (false, false);
         self.reset_dummy_settings();
         self.actions.clear();
         self.release_all();
@@ -278,6 +323,20 @@ impl Client {
     /// Whether the wheel with the emotes is open
     pub fn shows_emotes(&self) -> bool {
         self.shows_emotes
+    }
+
+    /// Although the keys for them are still held
+    pub fn close_wheels(&mut self) {
+        (self.shows_emotes, self.shows_wheel) = (false, false);
+    }
+
+    pub fn shows_wheel(&self) -> bool {
+        self.shows_wheel
+    }
+
+    /// Where a part of the HUD is, by its name in Entity Client
+    pub fn hud(&self, element: &str) -> HudPlace {
+        self.hud.get(element).copied().unwrap_or_default()
     }
 
     /// Changes with every key that matters for the tees.

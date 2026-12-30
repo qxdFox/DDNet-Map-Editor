@@ -26,18 +26,10 @@ color	cl_authed_player_color	5898211	Color of name of authenticated player in sc
 color	cl_same_clan_color	5898211	Clan color of players with the same clan as you in scoreboard.
 int	cl_enable_ping_color	1	0	1	Whether ping is colored in scoreboard.
 int	cl_autoswitch_weapons_out_of_ammo	0	0	1	Auto switch weapon when out of ammo
-int	cl_showhud	1	0	1	Show ingame HUD
 int	cl_showhud_healthammo	1	0	1	Show ingame HUD (Health + Ammo)
 int	cl_showhud_score	1	0	1	Show ingame HUD (Score)
-int	cl_showhud_timer	1	0	1	Show ingame HUD (Timer)
 int	cl_showhud_time_cp_diff	1	0	1	Show ingame HUD (Time Checkpoint Difference)
 int	cl_showhud_spectator_count	1	0	1	Show ingame HUD (Spectator Count)
-int	cl_showhud_dummy_actions	1	0	1	Show ingame HUD (Dummy Actions)
-int	cl_showhud_player_position	0	0	1	Show ingame HUD (Player Position)
-int	cl_showhud_player_speed	0	0	1	Show ingame HUD (Player Speed)
-int	cl_showhud_player_angle	0	0	1	Show ingame HUD (Player Aim Angle)
-int	cl_showhud_ddrace	1	0	1	Show ingame HUD (DDRace HUD)
-int	cl_showhud_jumps_indicator	1	0	1	Show ingame HUD (Jumps you have and have used)
 int	cl_showhud_spectator	1	0	1	Show ingame HUD (Spectator HUD)
 int	cl_showrecord	0	0	1	Show old style DDRace client records
 int	cl_shownotifications	1	0	1	Make the client notify when someone highlights you

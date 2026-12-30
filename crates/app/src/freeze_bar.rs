@@ -75,25 +75,41 @@ impl FreezeBars {
             return;
         }
         let tint = Color32::WHITE.gamma_multiply(strength);
-        let mut mesh = Mesh::with_texture(pictures.hud.id());
         let corner = tee + vec2(-WIDTH / 2.0, DISTANCE);
-        for part in parts(freeze.left as f32 / u8::MAX as f32) {
-            let at = |x: f32, y: f32| t.screen([corner.x + x, corner.y + y]);
-            let rect = Rect::from_min_max(at(part.x[0], 0.0), at(part.x[1], HEIGHT));
-            // The squares next to this one must not shine through at its edges.
-            let u = part.u.map(|u| {
-                let edge = PIXEL / 2.0;
-                ((part.square + u) / SQUARES).clamp(
-                    part.square / SQUARES + edge,
-                    (part.square + 1.0) / SQUARES - edge,
-                )
-            });
-            let v = [2.0 / SQUARES + PIXEL / 2.0, 3.0 / SQUARES - PIXEL / 2.0];
-            let uv = Rect::from_min_max(pos2(u[0], v[0]), pos2(u[1], v[1]));
-            mesh.add_rect_with_uv(rect, uv, tint);
-        }
-        painter.add(mesh);
+        let at = |x: f32, y: f32| t.screen([corner.x + x, corner.y + y]);
+        let progress = freeze.left as f32 / u8::MAX as f32;
+        bar(painter, pictures, 2.0, progress, tint, at);
     }
+}
+
+/// Draws the bar from a row of hud.png. `at` says where a point of it is on the screen.
+pub fn bar(
+    painter: &Painter,
+    pictures: &Pictures,
+    row: f32,
+    progress: f32,
+    tint: Color32,
+    at: impl Fn(f32, f32) -> Pos2,
+) {
+    let mut mesh = Mesh::with_texture(pictures.hud.id());
+    // The squares next to one must not shine through at its edges.
+    let inside = |square: f32, v: f32| {
+        let edge = PIXEL / 2.0;
+        ((square + v) / SQUARES).clamp(square / SQUARES + edge, (square + 1.0) / SQUARES - edge)
+    };
+    for part in parts(progress) {
+        let first = mesh.vertices.len() as u32;
+        for (i, v) in [(0, 0.0), (1, 0.0), (0, 1.0), (1, 1.0)] {
+            mesh.vertices.push(epaint::Vertex {
+                pos: at(part.x[i], v * HEIGHT),
+                uv: pos2(inside(part.square, part.u[i]), inside(row, v)),
+                color: tint,
+            });
+        }
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 2, first + 1, first + 3);
+    }
+    painter.add(mesh);
 }
 
 #[cfg(test)]

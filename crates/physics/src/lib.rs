@@ -8,6 +8,7 @@
 //! Nothing in here knows about windows, the network or the time.
 
 mod collision;
+mod commands;
 mod core;
 mod entities;
 mod game;
@@ -28,10 +29,11 @@ mod weapons;
 pub use collision::{
     Collision, DoorTile, Restrictions, Rules, SpeedupTile, SwitchTile, Tile, TypedTile,
 };
+pub use commands::{CHAT_COMMANDS, ChatCommand, suggest};
 pub use core::{Core, HookState, Input, SIZE, Switcher, TEAM_SUPER, TEAMS, Triggered, World};
 pub use entities::{
     Beam, Door, Dragger, Entities, Entity, Event, Kind, Light, Pickup, PickupKind, Plasma,
-    Projectile, Shot, Turret,
+    Projectile, Shot, Sound, Turret,
 };
 pub use game::{Game, Race, Tee};
 pub use hook_line::{HookLine, Outcome};

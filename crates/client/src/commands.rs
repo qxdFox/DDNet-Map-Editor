@@ -2,7 +2,7 @@
 
 use crate::binds::Slot;
 use crate::parse::{self, Error};
-use crate::{Action, Client, Line, unpack};
+use crate::{Action, Client, HudPlace, Line, WHEEL_SIZE, WheelBind, unpack};
 
 pub struct Command {
     pub name: &'static str,
@@ -53,6 +53,42 @@ pub const COMMANDS: &[Command] = &[
     command("cmdlist", "", "List all commands and settings"),
     command("+emote", "", "Open emote selector"),
     command("emote", "i[emote-id]", "Use emote"),
+    command("+bindwheel", "", "Open bindwheel selector"),
+    command(
+        "+bindwheel_execute_hover",
+        "",
+        "Execute hovered bindwheel bind",
+    ),
+    command(
+        "bindwheel",
+        "i[index] s[name] r[command]",
+        "Same as add_bindwheel, for a place in the wheel",
+    ),
+    command(
+        "add_bindwheel",
+        "s[name] r[command]",
+        "Add a bind to the bindwheel",
+    ),
+    command(
+        "remove_bindwheel",
+        "s[name] r[command]",
+        "Remove a bind from the bindwheel",
+    ),
+    command(
+        "delete_all_bindwheel_binds",
+        "",
+        "Removes all bindwheel binds",
+    ),
+    command(
+        "hud_scale",
+        "s[element] f[scale]",
+        "Change the size of a part of the HUD",
+    ),
+    command(
+        "hud_move",
+        "s[element] f[x] f[y]",
+        "Move a part of the HUD, where the screen is 300 high",
+    ),
     command("kill", "", "Kill yourself to restart"),
     command("dummy_connect", "", "Connect dummy"),
     command("dummy_disconnect", "", "Disconnect dummy"),
@@ -100,7 +136,6 @@ pub(crate) const WITHOUT_EFFECT: &[&str] = &[
     "add_path",
     "add_excluded_url",
     "begin_favorite_group",
-    "bindwheel",
     "chai",
     "clear_chat",
     "clear_remote_console",
@@ -109,6 +144,9 @@ pub(crate) const WITHOUT_EFFECT: &[&str] = &[
     "demo_play",
     "end_favorite_group",
     "exit",
+    "hud_anchor",
+    "hud_attach",
+    "hud_push",
     "menu_screenshot",
     "minimize",
     "ping",
@@ -135,6 +173,10 @@ pub(crate) const WITHOUT_EFFECT: &[&str] = &[
 ];
 
 impl Client {
+    fn hud_place(&mut self, element: &str) -> &mut HudPlace {
+        self.hud.entry(element.to_owned()).or_default()
+    }
+
     /// Runs all commands of a line. Those that start with a plus do something when a key goes down
     /// and when it goes up, all others only when it goes down.
     pub(crate) fn run_stroke(&mut self, line: &str, down: bool) {
@@ -243,7 +285,39 @@ impl Client {
                 });
                 self.actions.push(Action::Echo(text, color));
             }
-            ("+emote", _) => self.shows_emotes = down,
+            ("+emote", _) => self.shows_emotes = down && !self.shows_wheel,
+            ("+bindwheel", _) => self.shows_wheel = down && !self.shows_emotes,
+            ("+bindwheel_execute_hover", _) if down => self.actions.push(Action::RunHovered),
+            ("+bindwheel_execute_hover", _) => {}
+            ("bindwheel", [index, name, command]) => {
+                let index = index.parse().unwrap_or(usize::MAX);
+                if index < WHEEL_SIZE {
+                    let count = self.wheel.len().max(index + 1);
+                    self.wheel.resize_with(count, WheelBind::default);
+                    self.wheel[index] = WheelBind::new(name, command);
+                }
+            }
+            ("add_bindwheel", [name, command]) => {
+                let is_empty = name.is_empty() && command.is_empty();
+                if !is_empty && self.wheel.len() < WHEEL_SIZE {
+                    self.wheel.push(WheelBind::new(name, command));
+                }
+            }
+            ("remove_bindwheel", [name, command]) => {
+                let bind = WheelBind::new(name, command);
+                if let Some(i) = self.wheel.iter().position(|b| *b == bind) {
+                    self.wheel.remove(i);
+                }
+            }
+            ("delete_all_bindwheel_binds", _) => self.wheel.clear(),
+            ("hud_scale", [element, scale]) => {
+                let scale = scale.parse::<f32>().unwrap_or(1.0);
+                self.hud_place(element).scale = scale.clamp(0.1, 5.0);
+            }
+            ("hud_move", [element, x, y]) => {
+                let read = |text: &str| text.parse::<f32>().ok().filter(|v| v.is_finite());
+                self.hud_place(element).offset = [x, y].map(|v| read(v).unwrap_or(0.0));
+            }
             ("cmdlist", _) => {
                 let settings = self.variables.used().map(|v| v.name);
                 let names: Vec<_> = COMMANDS.iter().map(|c| c.name).chain(settings).collect();

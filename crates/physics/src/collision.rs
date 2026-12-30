@@ -339,6 +339,11 @@ impl Collision {
         self.tele_outs.get(&number).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether there are teleporters that go to the last checkpoint
+    pub fn has_checkpoints(&self) -> bool {
+        !self.tele_check_outs.is_empty()
+    }
+
     pub fn tele_check_outs(&self, number: u8) -> &[Vec2] {
         self.tele_check_outs.get(&number).map_or(&[], Vec::as_slice)
     }

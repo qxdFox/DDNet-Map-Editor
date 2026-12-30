@@ -4,13 +4,15 @@
 use crate::app::Editor;
 use crate::canvas::Transform;
 use crate::coop::peer_color;
+use crate::effects::{Doing, Effects, Order};
 use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
 use crate::name_plate::{self, Plates};
 use crate::play::mix;
 use crate::tee::{Look, Pictures};
 use eframe::egui::*;
-use physics::{Core, HookState, SEEN_INTERVAL, Seen, SeenTee, TICKS_PER_SECOND};
+use physics::{Core, HookState, SEEN_INTERVAL, Seen, SeenTee, TICKS_PER_SECOND, Weapon};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -33,6 +35,15 @@ pub struct Watched {
     late: f64,
     pictures: Pictures,
     colors: Colors,
+    effects: RefCell<Shown>,
+}
+
+/// The particles, and up to when they are complete
+struct Shown {
+    effects: Effects,
+    /// In seconds
+    time: f64,
+    tick: i32,
 }
 
 /// What is shown right now: two pictures of the game and the time between them
@@ -124,6 +135,11 @@ impl Watched {
             late: 0.0,
             pictures,
             colors,
+            effects: RefCell::new(Shown {
+                effects: Effects::new(),
+                time: 0.0,
+                tick: i32::MAX,
+            }),
         }
     }
 
@@ -161,6 +177,42 @@ impl Watched {
         moment(&self.frames, self.time(now)).filter(|_| !is_over)
     }
 
+    /// Adds the particles of what has happened until now.
+    fn update_effects(&self, shown: &mut Shown, moment: &Moment, t: &Transform) {
+        let now = self.now();
+        let [x, y, w, h] = t.view;
+        let view = Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let seconds = (now - shown.time) as f32;
+        shown.time = now;
+        let effects = &mut shown.effects;
+        effects.update(seconds, None, view);
+        let time = moment.time.ceil() as i32;
+        // After a break, or in another test, there is nothing to catch up on.
+        if (time - shown.tick).unsigned_abs() > TICKS as u32 {
+            shown.tick = time;
+        }
+        for frame in &self.frames {
+            if frame.tick > shown.tick && frame.tick <= time {
+                shown.tick = frame.tick;
+                for event in &frame.events {
+                    effects.happen(*event, None);
+                }
+            }
+        }
+        for tee in &moment.new.tees {
+            let (core, look, _) = moment.tee(tee);
+            effects.tee(&Doing {
+                at: look.position,
+                speed: vec2(core.velocity.x, core.velocity.y),
+                direction: core.direction,
+                mirrored: look.direction.x < 0.0,
+                is_frozen: look.frozen,
+                is_ninja: look.weapon == Weapon::Ninja,
+                in_air: look.in_air,
+            });
+        }
+    }
+
     fn draw(
         &self,
         painter: &Painter,
@@ -169,6 +221,10 @@ impl Watched {
         settings: Option<(Plates, FreezeBars)>,
     ) {
         let Some(moment) = self.moment() else { return };
+        let shown = &mut *self.effects.borrow_mut();
+        self.update_effects(shown, &moment, t);
+        let effects = |order| shown.effects.draw(painter, t, &self.pictures, order);
+        effects(Order::Trails);
         for laser in &moment.new.lasers {
             let [from, to] = [laser.from, laser.to].map(|v| vec2(v.x, v.y));
             let age = moment.age(laser.age);
@@ -200,6 +256,7 @@ impl Watched {
                     .draw_emoticon(painter, t, picture, age, look.position);
             }
         }
+        Order::FRONT.into_iter().for_each(effects);
         let Some((plates, bars)) = settings else {
             return;
         };
@@ -273,6 +330,7 @@ mod tests {
             tees: vec![],
             bullets: vec![],
             lasers: vec![],
+            events: vec![],
         }
     }
 

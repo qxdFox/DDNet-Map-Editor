@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-use crate::entities::{Entities, Event};
+use crate::entities::{Entities, Event, Sound};
 use crate::math::{atan, cos, ln, round, sin};
 use crate::practice::{Emotes, Rescue};
 use crate::{
     Collision, Core, HookState, Input, Restrictions, SIZE, Settings, SwitchTile, TEAMS,
-    TICKS_PER_SECOND, Vec2, Weapons, World, tile, vec2,
+    TICKS_PER_SECOND, Vec2, Weapon, Weapons, World, tile, vec2,
 };
 use ddmap::Map;
 use std::sync::Arc;
@@ -290,6 +290,12 @@ impl Game {
     pub fn tick(&mut self) {
         self.change_map_until(self.tick + 1);
         self.events.clear();
+        let weapons = |game: &Self| -> Vec<_> {
+            let ids = 0..game.players.len();
+            ids.map(|id| game.tee(id).map(|t| t.weapons.active))
+                .collect()
+        };
+        let before = weapons(self);
         for id in 0..self.players.len() {
             self.take_input(id);
         }
@@ -327,6 +333,16 @@ impl Game {
             }
         }
         self.finish_timers();
+        for (id, before) in before.into_iter().enumerate() {
+            let Some((before, tee)) = before.zip(self.tee(id)) else {
+                continue;
+            };
+            let now = tee.weapons.active;
+            if now != before && ![before, now].contains(&Weapon::Ninja) {
+                let event = Event::Sound(Sound::Switch, tee.position);
+                self.events.push(event);
+            }
+        }
         for id in 0..self.players.len() {
             self.save_safe_place(id);
         }
@@ -363,7 +379,25 @@ impl Game {
         }
     }
 
+    /// What can be heard and seen of the movement
+    fn note_core(&mut self, id: usize) {
+        let Some(core) = self.core(id) else { return };
+        let (at, happened) = (core.position, core.triggered);
+        let sounds = [
+            (happened.ground_jump, Sound::Jump),
+            (happened.hook_attach_player, Sound::HookPlayer),
+            (happened.hook_attach_ground, Sound::HookGround),
+            (happened.hook_hit_nohook, Sound::HookNothing),
+        ];
+        let sounds = sounds.into_iter().filter(|s| s.0);
+        self.events.extend(sounds.map(|s| Event::Sound(s.1, at)));
+        if happened.air_jump {
+            self.events.push(Event::AirJump(at));
+        }
+    }
+
     fn after_core(&mut self, id: usize) {
+        self.note_core(id);
         self.handle_weapons(id);
         let (tick, seconds) = (self.tick, self.settings.freeze_seconds);
         let Some((tee, core)) = self.both(id) else {
@@ -416,6 +450,10 @@ impl Game {
         }
         if let Some(from) = from {
             self.events.push(Event::Gone(id, from));
+            if let Some(core) = self.core(id) {
+                let event = Event::Sound(Sound::Teleport, core.position);
+                self.events.push(event);
+            }
         }
     }
 
@@ -614,6 +652,7 @@ impl Game {
                 tee.race = Race::Finished {
                     ticks: tick - start,
                 };
+                self.events.push(Event::Finish(at));
             }
             _ => {}
         }
