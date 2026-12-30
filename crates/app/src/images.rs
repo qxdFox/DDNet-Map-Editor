@@ -239,6 +239,9 @@ impl Editor {
             ui.vertical_centered(|ui| ui.label(if external { "External" } else { "Embedded" }));
             for image in images.iter().filter(|i| i.external == external) {
                 let rect = ui.allocate_space(vec2(width, ROW)).1;
+                if !self.reveal_selected && !is_row_needed(ui, rect) {
+                    continue;
+                }
                 let used = self.is_image_used(image.id);
                 let missing = external && !is_standard(&image.name);
                 let selected = self.doc.selected_image == Some(image.id);

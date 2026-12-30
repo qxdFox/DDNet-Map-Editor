@@ -197,6 +197,14 @@ pub fn is_free(response: &Response) -> bool {
     response.contains_pointer() && response.hovered()
 }
 
+/// Whether a row of a list has to be shown. Long lists are mostly scrolled out of view, but a row has
+/// to stay as long as its popup is open. A few more rows on both sides are there before they come into
+/// view.
+pub fn is_row_needed(ui: &Ui, rect: Rect) -> bool {
+    const MARGIN: f32 = 40.0;
+    ui.is_rect_visible(rect.expand2(vec2(0.0, MARGIN))) || Popup::is_any_open(ui.ctx())
+}
+
 /// How far the mouse wheel was turned in this frame
 pub fn wheel(ctx: &Context) -> f32 {
     ctx.input(|i| {

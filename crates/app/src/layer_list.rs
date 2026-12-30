@@ -34,7 +34,6 @@ pub struct Drag {
 /// Everything the list needs, so that the map can be edited while showing it
 struct Row {
     id: Id,
-    label: String,
     physics: bool,
     /// Whether the search finds it
     found: bool,
@@ -79,7 +78,6 @@ impl Editor {
                 .iter()
                 .map(|layer| Row {
                     id: layer.id,
-                    label: self.layer_label(layer),
                     physics: layer.tiles().is_some_and(|t| t.kind.is_physics()),
                     found: filter.is_empty() || layers.contains(&layer.id),
                 })
@@ -155,6 +153,10 @@ impl Editor {
         selection: &[Id],
     ) {
         let id = layer.id;
+        let Some(content) = self.doc.session.map().layer(id) else {
+            return;
+        };
+        let label = self.layer_label(content);
         let top = rect.top();
         rect.cut_left(12.0);
         self.show_eye(ui, rect.cut_left(15.0), id, &group.ids(), Look::Normal);
@@ -169,7 +171,7 @@ impl Editor {
             (false, false) => Look::Normal,
         };
         let tooltip = "Select layer. Hold shift to select multiple, also from other groups. Right click for options.";
-        let button = Button::new(&layer.label, look, tooltip)
+        let button = Button::new(&label, look, tooltip)
             .margin(5.0)
             .corners(Corners::Right);
         let response = button.show(ui, rect, ("layer", id));
@@ -237,6 +239,7 @@ impl Editor {
         }
         let drag = self.layer_drag.clone();
         let item = drag.as_ref().map(|d| &d.item);
+        let all = drag.is_some() || self.reveal_selected;
         // A gap shows where the dragged rows would go: in front of which group, and of which layer.
         let mut target: Option<(Option<Id>, Option<Id>)> = None;
         let mut previous = None;
@@ -271,7 +274,9 @@ impl Editor {
                 _ => {}
             }
             let rect = row(ui);
-            self.show_group_row(ui, rect, group, &group_ids);
+            if all || is_row_needed(ui, rect) {
+                self.show_group_row(ui, rect, group, &group_ids);
+            }
             for layer in group.found().filter(|_| !group.collapsed) {
                 if let Some(Item::Layers(layers)) = item {
                     if layers.contains(&layer.id) {
@@ -283,7 +288,9 @@ impl Editor {
                     }
                 }
                 let rect = row(ui);
-                self.show_layer_row(ui, rect, layer, group, &selection);
+                if all || is_row_needed(ui, rect) {
+                    self.show_layer_row(ui, rect, layer, group, &selection);
+                }
             }
             ui.add_space(SPACE);
             previous = Some(group.id);

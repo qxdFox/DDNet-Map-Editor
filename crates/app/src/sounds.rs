@@ -104,6 +104,9 @@ impl Editor {
         ui.vertical_centered(|ui| ui.label(title));
         for sound in &sounds {
             let rect = ui.allocate_space(vec2(width, ROW)).1;
+            if !self.reveal_selected && !is_row_needed(ui, rect) {
+                continue;
+            }
             let used = self.is_sound_used(sound.id);
             let selected = self.doc.selected_sound == Some(sound.id);
             if selected && self.reveal_selected {
