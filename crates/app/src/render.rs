@@ -193,6 +193,10 @@ pub struct Renderer {
     frame_bind: Option<wgpu::BindGroup>,
     blank: Texture,
     builtin: HashMap<Builtin, Texture>,
+    /// For switches and for all others
+    play_entities: Option<[wgpu::BindGroup; 2]>,
+    /// Whether the map is drawn as in the game
+    is_game: bool,
     /// The map that is shown
     pub map: Buffers,
     /// Envelope values the quads refer to. The first two are "no movement" and "no tint".
@@ -498,6 +502,8 @@ impl Renderer {
         Self {
             blank: upload(16, 16, &[255; 16 * 16 * 4]),
             builtin: builtin.into(),
+            play_entities: None,
+            is_game: false,
             queue: state.queue.clone(),
             checker_pipeline,
             tile_pipeline,
@@ -526,6 +532,20 @@ impl Renderer {
             &prepare_image(image.width, image.height, &image.data),
         );
         self.builtin.insert(Builtin::Entities, texture);
+    }
+
+    /// Changes the tiles of the physics layers while testing: first of the switches, then of all
+    /// others.
+    pub fn set_play_entities(&mut self, tilesets: &[Mipmapped; 2]) {
+        let array = || wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        };
+        let bind = |tileset| {
+            let texture = upload(&self.device, &self.queue, tileset);
+            bind_texture(&self.device, &self.tileset_layout, &texture, array())
+        };
+        self.play_entities = Some([bind(&tilesets[0]), bind(&tilesets[1])]);
     }
 
     /// Uploads what has changed since the last call.
@@ -946,6 +966,7 @@ impl Renderer {
     pub fn draw_game(&mut self, scene: &Scene, opacity: [f32; 2]) -> [Range<usize>; 2] {
         let start = self.calls.len();
         self.set_envelopes(scene);
+        self.is_game = true;
         let mut middle = start;
         for group in &scene.map.groups {
             let (view, clip) = scene.place(group);
@@ -960,6 +981,7 @@ impl Renderer {
                 }
             }
         }
+        self.is_game = false;
         [start..middle, middle..self.calls.len()]
     }
 
@@ -1114,7 +1136,14 @@ impl Renderer {
             TilesKind::Switch => builtin(Builtin::Switch),
             TilesKind::Tune => builtin(Builtin::Tune),
         };
-        let mut passes = vec![(texture.tileset.clone(), 0)];
+        let entities = self.play_entities.as_ref().filter(|_| self.is_game);
+        let mut passes = match (kind, entities) {
+            (TilesKind::Tiles, _) | (_, None) => vec![(texture.tileset.clone(), 0)],
+            // The game only shows the arrows.
+            (TilesKind::Speedup, _) => vec![],
+            (TilesKind::Switch, Some([switches, _])) => vec![(switches.clone(), 0)],
+            (_, Some([_, others])) => vec![(others.clone(), 0)],
+        };
         if kind == TilesKind::Speedup {
             passes.push((builtin(Builtin::Arrows).tileset.clone(), 1));
         }
@@ -1313,7 +1342,7 @@ fn halve(pixels: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
 }
 
 /// An image with all its mipmaps, ready for the GPU.
-struct Mipmapped {
+pub struct Mipmapped {
     width: usize,
     height: usize,
     layers: usize,
@@ -1371,32 +1400,74 @@ struct PreparedImage {
 }
 
 fn prepare_image(width: u32, height: u32, pixels: &[u8]) -> PreparedImage {
-    // Premultiplied alpha prevents dark or bright edges from transparent pixels.
-    let mut premultiplied = pixels.to_vec();
-    for p in premultiplied.chunks_exact_mut(4) {
-        let a = p[3] as u32;
-        for c in &mut p[..3] {
-            *c = ((*c as u32 * a + 127) / 255) as u8;
+    let image = Premultiplied::new(width, height, pixels);
+    PreparedImage {
+        tileset: image.tileset(),
+        image: image.picture(),
+    }
+}
+
+/// Premultiplied alpha prevents dark or bright edges from transparent pixels.
+pub struct Premultiplied {
+    width: usize,
+    height: usize,
+    data: Vec<u8>,
+}
+
+impl Premultiplied {
+    pub fn new(width: u32, height: u32, pixels: &[u8]) -> Self {
+        let mut data = pixels.to_vec();
+        for p in data.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
+        Self {
+            width: width as usize,
+            height: height as usize,
+            data,
         }
     }
-    let (w, h) = (width as usize, height as usize);
-    // DDNet draws tiles of images with unsuitable sizes as plain rectangles.
-    let suitable = w % 16 == 0 && h % 16 == 0;
-    let (tw, th) = if suitable { (w / 16, h / 16) } else { (1, 1) };
-    let tiles = (0..256).map(|i| {
-        if !suitable {
-            return vec![255; 4];
-        }
-        let (x, y) = (i % 16 * tw, i / 16 * th);
-        let mut tile = Vec::with_capacity(tw * th * 4);
-        for y in y..y + th {
-            tile.extend_from_slice(&premultiplied[(y * w + x) * 4..][..tw * 4]);
-        }
-        tile
-    });
-    PreparedImage {
-        tileset: mipmapped(tiles.collect(), tw, th),
-        image: mipmapped(vec![premultiplied], w, h),
+
+    pub fn picture(self) -> Mipmapped {
+        mipmapped(vec![self.data], self.width, self.height)
+    }
+
+    /// Its 256 tiles
+    pub fn tileset(&self) -> Mipmapped {
+        let (w, h) = (self.width, self.height);
+        // DDNet draws tiles of images with unsuitable sizes as plain rectangles.
+        let suitable = w % 16 == 0 && h % 16 == 0;
+        let (tw, th) = if suitable { (w / 16, h / 16) } else { (1, 1) };
+        let tiles = (0..256).map(|i| {
+            if !suitable {
+                return vec![255; 4];
+            }
+            let (x, y) = (i % 16 * tw, i / 16 * th);
+            let mut tile = Vec::with_capacity(tw * th * 4);
+            for y in y..y + th {
+                tile.extend_from_slice(&self.data[(y * w + x) * 4..][..tw * 4]);
+            }
+            tile
+        });
+        mipmapped(tiles.collect(), tw, th)
+    }
+}
+
+impl Mipmapped {
+    /// Gives it to egui, which has no smaller versions of its own pictures.
+    pub fn show_in_egui(&self, state: &RenderState) -> eframe::egui::TextureId {
+        let texture = upload(&state.device, &state.queue, self);
+        let sampler = wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        };
+        let view = texture.create_view(&Default::default());
+        let mut renderer = state.renderer.write();
+        renderer.register_native_texture_with_sampler_options(&state.device, &view, sampler)
     }
 }
 

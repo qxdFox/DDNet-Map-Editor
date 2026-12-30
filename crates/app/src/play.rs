@@ -542,6 +542,7 @@ impl Editor {
     /// Continues a game, or starts a new one where the tee was put.
     fn start_play(&mut self, game: Option<Play>) {
         self.reload_ddnet();
+        self.update_player_assets(true);
         let entities = self.settings.entities as i32;
         let aim = self.doc.rest.aim();
         let client = self.ddnet();
@@ -575,12 +576,6 @@ impl Editor {
         self.play = Some(play);
         self.doc.camera = Camera::ingame(self.doc.camera.position);
         self.doc.camera.zoom_to(zoom);
-    }
-
-    /// The pictures of the game, which are loaded when they are needed for the first time
-    pub fn pictures(&mut self) -> Rc<Pictures> {
-        let new = || Rc::new(Pictures::new(&self.ctx));
-        self.pictures.get_or_insert_with(new).clone()
     }
 
     pub fn stop_playing(&mut self) {
@@ -917,9 +912,11 @@ impl Editor {
             self.toggle_entities();
         }
         let writes = self.console.open || self.chat.is_open();
+        let pictures = self.pictures();
         let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
             return;
         };
+        play.pictures = pictures;
         self.settings.entities = client.variables.number("cl_overlay_entities") as _;
 
         // The host decides when changes get into the game of all.

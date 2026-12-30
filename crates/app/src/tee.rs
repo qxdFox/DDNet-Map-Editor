@@ -1,9 +1,11 @@
 //! Draws tees like DDNet: its skins, the animations from its `content.py`, and the hand at the hook.
 
-use crate::app::load_texture;
 use crate::canvas::Transform;
 use crate::name_picture::NamePictures;
+use crate::player_assets::Picture;
+use crate::render::Mipmapped;
 use eframe::egui::*;
+use eframe::egui_wgpu::RenderState;
 use physics::{Core, Eyes, HookState, Weapon};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -128,14 +130,14 @@ pub struct Look {
 }
 
 pub struct Pictures {
-    game: TextureHandle,
-    skin: TextureHandle,
-    frozen: TextureHandle,
-    particles: TextureHandle,
-    extras: TextureHandle,
-    emoticons: TextureHandle,
-    arrow: TextureHandle,
-    pub hud: TextureHandle,
+    game: Picture,
+    skin: Picture,
+    frozen: Picture,
+    particles: Picture,
+    extras: Picture,
+    emoticons: Picture,
+    arrow: Picture,
+    pub hud: Picture,
     pub names: NamePictures,
 }
 
@@ -255,7 +257,7 @@ fn animation(core: &Core, look: &Look) -> (Animation, f32) {
 #[allow(clippy::too_many_arguments)]
 fn sprite(
     painter: &Painter,
-    picture: &TextureHandle,
+    picture: &Picture,
     squares: [f32; 2],
     part: [u8; 4],
     at: Pos2,
@@ -290,17 +292,20 @@ fn add_sprite(
 }
 
 impl Pictures {
-    pub fn new(ctx: &Context) -> Self {
-        let load = |name| load_texture(ctx, name);
+    /// The sheets are the game, particles, extras, emoticons and the HUD.
+    pub fn new(state: &RenderState, sheets: &[Mipmapped; 5]) -> Self {
+        let load = |name| Picture::included(state, name);
+        let [game, particles, extras, emoticons, hud] =
+            sheets.each_ref().map(|sheet| Picture::new(state, sheet));
         Self {
-            game: load("game"),
+            game,
             skin: load("skins/default"),
             frozen: load("skins/x_ninja"),
-            particles: load("particles"),
-            extras: load("extras"),
-            emoticons: load("emoticons"),
+            particles,
+            extras,
+            emoticons,
             arrow: load("arrow"),
-            hud: load("hud"),
+            hud,
             names: NamePictures::default(),
         }
     }
@@ -345,7 +350,7 @@ impl Pictures {
     }
 
     /// A picture and how many squares it has
-    fn sheet(&self, sheet: Sheet) -> (&TextureHandle, [f32; 2]) {
+    fn sheet(&self, sheet: Sheet) -> (&Picture, [f32; 2]) {
         match sheet {
             Sheet::Game => (&self.game, [32.0, 16.0]),
             Sheet::Particles => (&self.particles, [8.0; 2]),

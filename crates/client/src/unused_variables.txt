@@ -187,12 +187,6 @@ int	cl_show_broadcasts	1	0	1	Show broadcasts ingame
 int	cl_print_broadcasts	1	0	1	Print broadcasts to console
 int	cl_print_motd	1	0	1	Print motd to console
 int	cl_friends_ignore_clan	1	0	1	Ignore clan tag when searching for friends
-text	cl_assets_entities	50	default	The asset/assets for entities
-text	cl_asset_game	50	default	The asset for game
-text	cl_asset_emoticons	50	default	The asset for emoticons
-text	cl_asset_particles	50	default	The asset for particles
-text	cl_asset_hud	50	default	The asset for HUD
-text	cl_asset_extras	50	default	The asset for the game graphics that do not come from Teeworlds
 text	br_filter_string	128	Novice	Server browser filtering string
 text	br_exclude_string	128		Server browser exclusion string
 int	br_filter_full	0	0	1	Filter out full server in browser

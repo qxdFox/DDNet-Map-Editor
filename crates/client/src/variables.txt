@@ -94,3 +94,9 @@ int	snd_nonactive_mute	0	0	1	Mute sounds when window is not active
 int	snd_game	1	0	1	Enable game sounds
 int	snd_gun	1	0	1	Enable gun sound
 int	snd_long_pain	1	0	1	Enable long pain sound (used when shooting in freeze)
+text	cl_assets_entities	50	default	The asset/assets for entities
+text	cl_asset_game	50	default	The asset for game
+text	cl_asset_emoticons	50	default	The asset for emoticons
+text	cl_asset_particles	50	default	The asset for particles
+text	cl_asset_hud	50	default	The asset for HUD
+text	cl_asset_extras	50	default	The asset for the game graphics that do not come from Teeworlds

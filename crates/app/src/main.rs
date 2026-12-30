@@ -45,6 +45,7 @@ mod picks;
 mod pipette;
 mod play;
 mod play_settings;
+mod player_assets;
 mod prompt;
 mod proof;
 mod quad_tools;

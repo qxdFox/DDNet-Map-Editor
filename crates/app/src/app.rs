@@ -157,7 +157,8 @@ pub struct Editor {
     /// The test of others, as seen from the editor
     pub watched: Option<crate::watched::Watched>,
     /// Of the game, see [`Self::pictures`]
-    pub pictures: Option<std::rc::Rc<crate::tee::Pictures>>,
+    pub player_assets: crate::player_assets::PlayerAssets,
+    pub render_state: eframe::egui_wgpu::RenderState,
     /// The game of the others is on its way or already played.
     pub wants_test: bool,
     /// Who tests the map in coop, by their place in the game
@@ -319,7 +320,8 @@ impl Editor {
             quarter_turns: 1,
             play: None,
             watched: None,
-            pictures: None,
+            player_assets: Default::default(),
+            render_state: state.clone(),
             wants_test: false,
             testers: vec![],
             ddnet: None,
@@ -969,6 +971,7 @@ impl eframe::App for Editor {
             self.stop_playing();
             self.quit();
         }
+        self.update_player_assets(false);
         match self.play.is_some() {
             true => self.update_play(),
             false => {

@@ -172,7 +172,8 @@ with the same weapon and aim. In coop, only the place and the aim stay.
 
 What can be known before the host answers is shown at once: your movement, ninja, weapons, freeze, sounds and effects.
 
-The sounds are those of DDNet, or your own from its `audio` folder, as loud as in your DDNet settings (`snd_enable`,
+The test looks like your game: weapons, particles, HUD, emoticons and entities are those that you have chosen as assets
+in DDNet, which are only read. The sounds are those of DDNet, or your own from its `audio` folder, as loud as in your DDNet settings (`snd_enable`,
 `snd_volume`, `snd_game_volume`).
 
 Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
