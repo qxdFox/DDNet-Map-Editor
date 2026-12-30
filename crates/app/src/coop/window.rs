@@ -6,7 +6,7 @@ use crate::settings::ADDRESS_LENGTH;
 use crate::widgets::{Button, Corners, Cut, Look, button_row, checkbox, icon, set_tooltip};
 use eframe::egui::*;
 use session::net::Server;
-use session::net::{NAME_BYTES, Tool, cut};
+use session::net::{NAME_BYTES, Tool, cut, shown_name};
 use session::relay::{is_code, pretty_code};
 
 const WIDTH: f32 = 190.0;
@@ -247,6 +247,7 @@ impl Editor {
         let clicked = button_row(ui, ROW, "chat", buttons);
         // What changes by itself is below, so that these do not move away from the mouse.
         ui.add_space(3.0);
+        coop.show_self(ui);
         let jump = coop.show_people(ui, &mut show);
         coop.show_requests(ui);
         if let Some(server) = coop.server.as_ref().filter(|_| coop.removed > 0) {
@@ -348,6 +349,27 @@ impl Coop {
             name.left_aligned = true;
             name.corners(Corners::Left).show(ui, rect, ("asks", id));
         }
+    }
+
+    /// This one, with the color that the others see
+    fn show_self(&self, ui: &mut Ui) {
+        let Some(id) = self.id else { return };
+        let mut rect = row(ui);
+        let color = Look::Color(peer_color(id)).fill(ui, true);
+        let bar = rect.cut_left(4.0);
+        ui.painter().rect_filled(bar, Corners::Left, color);
+        let fill = Look::Normal.fill(ui, false);
+        ui.painter().rect_filled(rect, Corners::Right, fill);
+        let mut rect = rect.shrink2(vec2(4.0, 0.0));
+        let weak = Color32::from_white_alpha(190);
+        text(ui, rect.cut_right(20.0), Align2::RIGHT_CENTER, "you", weak);
+        text(
+            ui,
+            rect,
+            Align2::LEFT_CENTER,
+            &shown_name(&self.login.name, id),
+            Color32::WHITE,
+        );
     }
 
     /// Everybody else, like the layers in their list. Returns where to look if somebody was

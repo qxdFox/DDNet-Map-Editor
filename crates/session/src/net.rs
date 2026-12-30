@@ -1079,13 +1079,7 @@ impl Room {
             std::thread::spawn(move || reject(stream, &mut sealer, problem));
             return;
         }
-        let name: String = login.name.chars().filter(|c| !c.is_control()).collect();
-        let name = cut(&name, NAME_BYTES);
-        let name = if name.trim().is_empty() {
-            format!("mapper {client}")
-        } else {
-            name
-        };
+        let name = shown_name(&login.name, client);
         let (queue, frames) = sync_channel::<Frame>(QUEUE);
         let Ok(mut writer) = stream.try_clone() else {
             return;
@@ -1723,6 +1717,16 @@ pub fn clean_chat(text: &str) -> Option<String> {
     let text = text.replace(char::is_control, " ");
     let text = cut(text.trim(), CHAT_BYTES);
     (!text.is_empty()).then_some(text)
+}
+
+/// The name that everybody sees for a client who calls itself `name`
+pub fn shown_name(name: &str, client: u32) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = cut(&name, NAME_BYTES);
+    match name.trim().is_empty() {
+        true => format!("mapper {client}"),
+        false => name,
+    }
 }
 
 /// The part of a text that has at most this many bytes
