@@ -385,7 +385,7 @@ impl Editor {
         drop(renderer);
         if on_map {
             self.draw_proof(&painter, &game);
-            self.draw_peers(&painter, &game);
+            self.draw_peers(&painter, &game, None);
             self.draw_edge_marks(&painter, area, &game);
             if let Some(id) = self.following() {
                 outline(&painter, area, peer_color(id));
@@ -935,8 +935,8 @@ impl Editor {
         }
     }
 
-    /// The cursors of the others, and while testing nothing else about them
-    pub fn draw_peers(&self, painter: &Painter, game: &Transform) {
+    /// The cursors of the others. While testing there are only their names, as strong as `names`.
+    pub fn draw_peers(&self, painter: &Painter, game: &Transform, names: Option<f32>) {
         for (id, peer) in self.other_peers() {
             // Those who test the map have a tee instead.
             let Some(cursor) = peer.cursor.filter(|c| !c.tool.is_test()) else {
@@ -950,15 +950,19 @@ impl Editor {
             let scale = painter.pixels_per_point();
             let at = snap(scale, at);
             self.mouse_cursor.draw_peer(painter, at, color);
-            if self.play.is_some() {
+            if names == Some(0.0) {
                 continue;
             }
-            let layer = cursor.layer.and_then(|l| self.doc.session.map().layer(l));
+            let mut painter = painter.clone();
+            painter.multiply_opacity(names.unwrap_or(1.0));
+            let layer = cursor.layer.filter(|_| names.is_none());
+            let layer = layer.and_then(|l| self.doc.session.map().layer(l));
             let text = match layer {
                 Some(layer) => format!("{} ({})", peer.name, self.layer_label(layer)),
                 None => peer.name.clone(),
             };
             let text = match cursor.tool {
+                _ if names.is_some() => text,
                 _ if cursor.is_typing => format!("{text}: writing"),
                 Tool::Pick => format!("{text}: picking tiles"),
                 _ => text,

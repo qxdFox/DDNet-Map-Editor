@@ -13,6 +13,7 @@ pub mod rest;
 mod smoothing;
 mod sounds;
 mod spectator;
+mod stillness;
 mod together;
 pub use presence::Presence;
 pub use together::Joining;
@@ -95,6 +96,7 @@ pub struct Play {
     follows: Option<usize>,
     /// Where the free camera was when that has changed, and when
     glide: Option<(Vec2, Instant)>,
+    stillness: stillness::Stillness,
     zoom: f32,
     /// The wheel to choose an emote from
     wheel: emotes::Wheel,
@@ -623,6 +625,7 @@ impl Editor {
             is_free: false,
             follows: None,
             glide: None,
+            stillness: Default::default(),
             zoom,
             wheel: Default::default(),
             bind_wheel: Default::default(),
@@ -1210,6 +1213,7 @@ impl Editor {
         };
         let seconds = play.drawn.elapsed().as_secs_f32();
         play.drawn = Instant::now();
+        play.stillness.update(play.position, seconds.min(0.1));
         let group = game_group.map(|g| g.props.clone()).unwrap_or_default();
         let t = Transform {
             view: self.doc.camera.view(&group, aspect),
@@ -1242,7 +1246,7 @@ impl Editor {
             .map(|(id, name)| (*id, name.clone(), Color32::WHITE));
         let colored: Vec<TeeName> = white.collect();
         play.draw_front(&painter, &t, client, &colored);
-        self.draw_peers(&painter, &t);
+        self.draw_peers(&painter, &t, Some(play.stillness.strength));
         self.draw_edge_marks(&painter, window, &t);
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
         let points = window.width() / crate::camera::screen_size(aspect)[0];
