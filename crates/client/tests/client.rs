@@ -28,7 +28,7 @@ fn tick(client: &mut Client) -> [Input; 2] {
 
 #[test]
 fn settings_are_read_and_limited() {
-    let config = "inp_mousesens 145\r\nplayer_name \"a \\\"b\\\" \\\\\"\r\n# comment\r\ncl_text_entities_size 5000\r\nno_such_setting 3";
+    let config = "inp_mousesens 145\r\nplayer_name \"a \\\"b\\\" \\\\\"\r\n# comment\r\ncl_direction_size 5000\r\nno_such_setting 3";
     let mut c = client(&[
         ("settings_ddnet.cfg", config),
         (
@@ -38,7 +38,7 @@ fn settings_are_read_and_limited() {
     ]);
     assert_eq!(number(&c, "inp_mousesens"), 145);
     assert_eq!(c.variables.get("player_name").unwrap().text(), "a \"b\" \\");
-    assert_eq!(number(&c, "cl_text_entities_size"), 100);
+    assert_eq!(number(&c, "cl_direction_size"), 100);
     assert_eq!(c.fast_input(), [1.0, 0.0]);
     assert!(c.lines.is_empty());
     c.run("CL_DUMMY_HAMMER 1; cl_dummy_hammer; cl_dummy_hammer 7; cl_dummy_hammer");
@@ -82,7 +82,10 @@ fn toggles_change_between_two_values() {
     press(&mut c, "c");
     assert_eq!(number(&c, "cl_dummy_hammer"), 1);
     press(&mut c, "d");
-    assert_eq!(c.take_actions(), [Action::Echo("hi".into())]);
+    assert_eq!(
+        c.take_actions(),
+        [Action::Echo("hi".into(), [127, 199, 255])]
+    );
 }
 
 #[test]
@@ -90,7 +93,7 @@ fn binds_follow_the_modifiers() {
     let mut c = client(&[]);
     c.run("unbindall; bind a echo 1; bind shift+a echo 2; bind CTRL+MouseWheelUp zoom+; bind x \"say \\\"hi\\\"\"");
     let echo = |c: &mut Client| match &c.take_actions()[..] {
-        [Action::Echo(text)] => text.clone(),
+        [Action::Echo(text, _)] => text.clone(),
         other => panic!("{other:?}"),
     };
     press(&mut c, "a");
@@ -118,7 +121,7 @@ fn binds_follow_the_modifiers() {
             "key 'escape' not found",
         ]
     );
-    assert!(c.lines.contains(&"bind x \"say \\\"hi\\\"\"".to_owned()));
+    assert!(c.lines.iter().any(|l| *l == "bind x \"say \\\"hi\\\"\""));
     assert_eq!(Slot::parse("shift+ctrl+a").unwrap().name(), "ctrl+shift+a");
 }
 
@@ -291,7 +294,7 @@ fn every_default_bind_is_known() {
     let unknown: Vec<_> = c
         .lines
         .iter()
-        .filter(|l| l.starts_with("No such"))
+        .filter(|l| l.text.starts_with("No such"))
         .collect();
     assert!(unknown.is_empty(), "{unknown:?}");
 }
@@ -308,4 +311,58 @@ fn the_console_completes_names() {
     assert!(c.complete("toggle cl_dummy 0").names.is_empty());
     assert!(c.help("cl_dummy_hammer 1").unwrap().ends_with("(0 to 1)"));
     assert_eq!(c.help("nothing"), None);
+    let settings = c.complete("toggle ");
+    assert_eq!(settings.start, 7);
+    assert!(settings.names.contains(&"cl_dummy_hammer") && !settings.names.contains(&"echo"));
+    let found = c.complete("bind shift+mousew");
+    assert_eq!((found.start, found.names[0]), (11, "mousewheelup"));
+    // The best ones are first: what is typed is early in them, then they are short.
+    let hammer = c.complete("hammer");
+    assert_eq!(hammer.names, ["cl_dummy_hammer"]);
+    let names = c.complete("dummy").names;
+    assert_eq!(
+        names[..3],
+        ["dummy_reset", "dummy_connect", "dummy_disconnect"]
+    );
+}
+
+#[test]
+fn settings_without_effect_are_silent_and_never_suggested() {
+    let mut c = client(&[]);
+    c.run("cl_showfps 1; toggle cl_showfps 0 1; +toggle cl_nameplates 0 1; reset cl_showfps; screenshot");
+    assert!(c.lines.is_empty(), "{:?}", c.lines);
+    assert!(c.complete("cl_showfps").names.is_empty());
+    assert!(
+        c.help("cl_showfps 1")
+            .unwrap()
+            .ends_with("no effect in the editor")
+    );
+    c.run("cmdlist");
+    let list = &c.lines[0].text;
+    assert!(list.contains("cl_show_direction") && !list.contains("cl_showfps"));
+}
+
+#[test]
+fn echo_has_the_color_of_its_setting() {
+    let mut c = client(&[]);
+    c.run("cl_message_client_color red; echo a; cl_message_client_color green; message &00b");
+    let expected = [
+        Action::Echo("a".into(), [255, 1, 1]),
+        Action::Echo("&00b".into(), [1, 255, 1]),
+    ];
+    assert_eq!(c.take_actions(), expected);
+    assert_eq!(c.lines[1].color, Some([1, 255, 1]));
+}
+
+#[test]
+fn color_codes_change_parts_of_a_text() {
+    let parts = client::color_codes("a &00b&500c&x & &1 d&é");
+    let expected = [
+        (None, "a "),
+        (Some([255, 0, 0]), "b"),
+        (Some([255; 3]), "c"),
+        (None, " & &1 d&é"),
+    ];
+    assert_eq!(parts, expected);
+    assert!(client::color_codes("&35").is_empty());
 }

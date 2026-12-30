@@ -1,5 +1,8 @@
-//! All settings of DDNet's client with their limits and descriptions. The list is made from its
+//! The settings of DDNet's client with their limits and descriptions. The lists are made from its
 //! `config_variables.h`, without those that have to do with passwords.
+//!
+//! `variables.txt` has those that do something here. The ones in `unused_variables.txt` are only
+//! known so that the configs and binds of the player run without errors, and are never suggested.
 
 use std::collections::HashMap;
 
@@ -30,6 +33,8 @@ pub struct Variable {
     pub name: &'static str,
     pub help: &'static str,
     pub value: Value,
+    /// Whether it changes anything here
+    pub is_used: bool,
 }
 
 pub struct Variables {
@@ -56,7 +61,7 @@ fn cut(text: &str, size: usize) -> String {
 }
 
 impl Variable {
-    fn read(line: &'static str) -> Self {
+    fn read(line: &'static str, is_used: bool) -> Self {
         let mut parts = line.split('\t');
         let mut next = || parts.next().unwrap_or_default();
         let kind = next();
@@ -92,6 +97,7 @@ impl Variable {
             name,
             help: next(),
             value,
+            is_used,
         }
     }
 
@@ -146,8 +152,12 @@ impl Variable {
 
 impl Default for Variables {
     fn default() -> Self {
-        let lines = include_str!("variables.txt").lines();
-        let list: Vec<_> = lines.map(Variable::read).collect();
+        let used = include_str!("variables.txt").lines();
+        let unused = include_str!("unused_variables.txt").lines();
+        let list = used.map(|l| Variable::read(l, true));
+        let list: Vec<_> = list
+            .chain(unused.map(|l| Variable::read(l, false)))
+            .collect();
         let by_name = list.iter().enumerate().map(|(i, v)| (v.name, i));
         Self {
             by_name: by_name.collect(),
@@ -157,8 +167,9 @@ impl Default for Variables {
 }
 
 impl Variables {
-    pub fn all(&self) -> &[Variable] {
-        &self.list
+    /// All that do something here
+    pub fn used(&self) -> impl Iterator<Item = &Variable> {
+        self.list.iter().filter(|v| v.is_used)
     }
 
     pub fn get(&self, name: &str) -> Option<&Variable> {
@@ -169,9 +180,11 @@ impl Variables {
         Some(&mut self.list[*self.by_name.get(name)?])
     }
 
-    /// The value of a setting that is known to be a number or color
+    /// The value of a setting that is used here and is a number or color
     pub fn number(&self, name: &str) -> i64 {
-        match self.get(name).map(|v| &v.value) {
+        let found = self.get(name);
+        debug_assert!(found.is_none_or(|v| v.is_used), "{name} is used");
+        match found.map(|v| &v.value) {
             Some(Value::Int { value, .. }) => *value as i64,
             Some(Value::Color { value, .. }) => *value as i64,
             _ => {

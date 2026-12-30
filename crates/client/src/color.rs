@@ -32,6 +32,38 @@ fn pack([r, g, b]: [f32; 3]) -> u32 {
     h << 16 | s << 8 | l
 }
 
+/// Splits a text at the color codes of Entity Client, which are not part of the result: `&35` is a
+/// hue from 00 to 99, a third digit is the saturation, and `&x` goes back to the normal color.
+pub fn color_codes(text: &str) -> Vec<(Option<[u8; 3]>, &str)> {
+    let mut parts = vec![];
+    let (mut color, mut start) = (None, 0);
+    for (i, _) in text.match_indices('&') {
+        let code = &text.as_bytes()[i + 1..];
+        let digits = code.iter().take(3).take_while(|b| b.is_ascii_digit());
+        let digits: Vec<_> = digits.map(|b| (b - b'0') as f32).collect();
+        let (next, length) = match digits[..] {
+            _ if code.first() == Some(&b'x') => (None, 1),
+            [a, b] => (Some(bright((a * 10.0 + b) / 100.0, 1.0)), 2),
+            [a, b, s] => (Some(bright((a * 10.0 + b) / 100.0, s / 10.0)), 3),
+            _ => continue,
+        };
+        parts.push((color, &text[start..i]));
+        (color, start) = (next, i + 1 + length);
+    }
+    parts.push((color, &text[start..]));
+    parts.retain(|p| !p.1.is_empty());
+    parts
+}
+
+/// The brightest color with a hue and saturation
+fn bright(hue: f32, saturation: f32) -> [u8; 3] {
+    [5.0, 3.0, 1.0].map(|n| {
+        let k = (n + hue * 6.0) % 6.0;
+        let value = 1.0 - saturation * k.min(4.0 - k).clamp(0.0, 1.0);
+        (value * 255.0).round() as u8
+    })
+}
+
 pub fn parse(text: &str) -> Option<u32> {
     if let Some(hex) = text.strip_prefix('$') {
         let value = u32::from_str_radix(hex, 16).ok()?;

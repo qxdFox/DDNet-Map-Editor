@@ -12,7 +12,7 @@ mod parse;
 mod variables;
 
 pub use binds::{KEYS, Slot};
-pub use color::unpack;
+pub use color::{color_codes, unpack};
 pub use commands::COMMANDS;
 pub use complete::Completions;
 pub use variables::{Value, Variable, Variables};
@@ -44,8 +44,8 @@ pub enum Action {
     /// What an admin could tell the server
     Rcon(String),
     OpenChat(String),
-    /// Shown over the game
-    Echo(String),
+    /// Shown over the game, with the color that echo has at this moment
+    Echo(String, [u8; 3]),
     Emoticon(u8),
     ToggleConsole,
     /// Of the active tee or of the other one
@@ -53,6 +53,27 @@ pub enum Action {
         other: bool,
     },
     Leave,
+}
+
+/// Something that was printed
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub text: String,
+    /// Only for what a bind or the player wanted to say. It can have color codes.
+    pub color: Option<[u8; 3]>,
+}
+
+impl<T: Into<String>> From<T> for Line {
+    fn from(text: T) -> Self {
+        let text = text.into();
+        Self { text, color: None }
+    }
+}
+
+impl PartialEq<&str> for Line {
+    fn eq(&self, text: &&str) -> bool {
+        self.text == *text
+    }
 }
 
 /// Reads a file of the player by the name that a command gives
@@ -63,7 +84,7 @@ pub struct Client {
     binds: Binds,
     controls: Controls,
     /// What was printed
-    pub lines: Vec<String>,
+    pub lines: Vec<Line>,
     actions: Vec<Action>,
     files: Files,
     /// The files that are running at the moment
@@ -97,7 +118,7 @@ impl Client {
         new
     }
 
-    pub fn print(&mut self, line: impl Into<String>) {
+    pub fn print(&mut self, line: impl Into<Line>) {
         if self.lines.len() >= MAX_LINES {
             self.lines.drain(..MAX_LINES / 10);
         }

@@ -573,7 +573,7 @@ impl Editor {
                 self.player_command(1 - active, &format!("tc {} {}", to.x, to.y));
             }
             Action::Leave => self.stop_playing(),
-            Action::Say(_) | Action::Echo(_) | Action::OpenChat(_) | Action::ToggleConsole => {}
+            Action::Say(_) | Action::Echo(..) | Action::OpenChat(_) | Action::ToggleConsole => {}
         }
     }
 

@@ -13,7 +13,7 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 mod chat;
-pub use chat::Chat;
+pub use chat::{Chat, append_colored};
 mod window;
 
 /// How long tiles light up after somebody else has changed them

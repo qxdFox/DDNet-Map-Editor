@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::assets;
+use crate::coop::append_colored;
 use client::{Action, Client, SETTINGS};
 use eframe::egui::*;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,10 @@ use std::time::SystemTime;
 const FONT: f32 = 10.0;
 const ROW: f32 = 13.0;
 const MARGIN: f32 = 6.0;
-/// The name of a completion that is chosen, as in DDNet
-const CHOSEN: Color32 = Color32::from_rgb(255, 191, 0);
+/// Between two suggestions
+const GAP: f32 = 8.0;
+/// What was typed inside of a suggestion, as in DDNet
+const MATCH: Color32 = Color32::from_rgb(255, 191, 0);
 
 #[derive(Default)]
 pub struct Console {
@@ -22,6 +25,7 @@ pub struct Console {
     recalled: usize,
     /// What was typed before Tab chose something, and what it chose
     completion: Option<(String, usize)>,
+    hints: Hints,
     focus: bool,
     cursor_to_end: bool,
     /// When the files were changed that the settings are from
@@ -96,8 +100,8 @@ impl Editor {
                 Action::ToggleConsole => self.toggle_console(),
                 Action::OpenChat(text) => self.open_chat(&text),
                 Action::Say(text) => self.say(&text),
-                Action::Echo(text) if self.play.is_some() => self.chat.note(text),
-                Action::Echo(_) => {}
+                Action::Echo(text, color) if self.play.is_some() => self.chat.echo(&text, color),
+                Action::Echo(..) => {}
                 action if self.play.is_some() => self.play_action(action),
                 _ => self.ddnet().print("This only works while testing a map."),
             }
@@ -147,7 +151,7 @@ impl Editor {
     }
 }
 
-fn show_lines(ui: &mut Ui, rect: Rect, lines: &[String]) {
+fn show_lines(ui: &mut Ui, rect: Rect, lines: &[client::Line]) {
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
     ui.set_clip_rect(rect);
     ui.spacing_mut().item_spacing.y = 2.0;
@@ -161,8 +165,18 @@ fn show_lines(ui: &mut Ui, rect: Rect, lines: &[String]) {
                 ui.add_space(free);
             }
             for line in lines {
-                let text = RichText::new(line).size(FONT).color(Color32::WHITE);
-                ui.add(Label::new(text).wrap().selectable(true));
+                let mut job = text::LayoutJob::default();
+                match line.color {
+                    Some([r, g, b]) => {
+                        let color = Color32::from_rgb(r, g, b);
+                        append_colored(&mut job, &line.text, FONT, color);
+                    }
+                    None => {
+                        let format = TextFormat::simple(FontId::proportional(FONT), Color32::WHITE);
+                        job.append(&line.text, 0.0, format);
+                    }
+                }
+                ui.add(Label::new(job).wrap().selectable(true));
             }
         });
 }
@@ -182,6 +196,7 @@ impl Console {
             let line = self.history.iter().rev().nth(self.recalled.wrapping_sub(1));
             self.input = line.cloned().unwrap_or_default();
             (self.completion, self.cursor_to_end) = (None, true);
+            self.hints = Hints::default();
         }
         let entered = pressed(ui, Key::Enter);
 
@@ -211,7 +226,7 @@ impl Console {
             self.focus = ui.is_sizing_pass() || !ui.is_enabled();
         }
         if response.changed() {
-            self.completion = None;
+            (self.completion, self.hints) = (None, Hints::default());
         }
         if std::mem::take(&mut self.cursor_to_end) {
             if let Some(mut state) = TextEdit::load_state(ui.ctx(), response.id) {
@@ -225,6 +240,7 @@ impl Console {
             return None;
         }
         (self.recalled, self.completion) = (0, None);
+        self.hints = Hints::default();
         let line = std::mem::take(&mut self.input);
         if self.history.last() != Some(&line) {
             self.history.push(line.clone());
@@ -253,38 +269,101 @@ impl Console {
         self.completion = Some((typed, chosen));
     }
 
-    /// The commands that begin like that, or how to use the one that is there
-    fn show_hints(&self, ui: &Ui, rect: Rect, client: &Client) {
-        let painter = ui.painter().with_clip_rect(rect);
+    /// The commands that fit, or how to use the one that is there
+    fn show_hints(&mut self, ui: &Ui, rect: Rect, client: &Client) {
+        let painter = ui.painter().with_clip_rect(rect.expand2(vec2(0.0, 2.0)));
         let gray = Color32::from_gray(191);
-        let mut x = rect.left();
-        let mut show = |text: &str, color| {
-            let at = pos2(x, rect.center().y);
-            let font = FontId::proportional(FONT);
-            let place = painter.text(at, Align2::LEFT_CENTER, text, font, color);
-            x = place.right() + 8.0;
-            x < rect.right()
-        };
-        if let (None, Some(help)) = (&self.completion, client.help(&self.input)) {
-            show(&help, gray);
-            return;
-        }
+        let font = FontId::proportional(FONT);
         let (typed, chosen) = match &self.completion {
             Some((typed, chosen)) => (typed, Some(*chosen)),
             None => (&self.input, None),
         };
-        if typed.is_empty() {
+        if typed.is_empty() && chosen.is_none() {
             return;
         }
-        let names = client.complete(typed).names;
-        // The chosen one is always visible.
-        let first = chosen.unwrap_or(0).saturating_sub(2);
-        for (i, name) in names.iter().enumerate().skip(first) {
-            let color = if chosen == Some(i) { CHOSEN } else { gray };
-            if !show(name, color) {
-                break;
+        let found = client.complete(typed);
+        let word = typed[found.start..].to_ascii_lowercase();
+        if chosen.is_none() && (found.names.is_empty() || found.names == [word.as_str()]) {
+            if let Some(help) = client.help(typed) {
+                painter.text(rect.left_center(), Align2::LEFT_CENTER, help, font, gray);
+            }
+            return;
+        }
+
+        let galley = |(i, name): (usize, &&str)| {
+            let color = if chosen == Some(i) {
+                Color32::WHITE
+            } else {
+                gray
+            };
+            let mut job = text::LayoutJob::default();
+            let from = name.find(&word).unwrap_or(0);
+            let (before, rest) = name.split_at(from);
+            let (matched, after) = rest.split_at(word.len().min(rest.len()));
+            for (part, color) in [(before, color), (matched, MATCH), (after, color)] {
+                job.append(part, 0.0, TextFormat::simple(font.clone(), color));
+            }
+            ui.fonts(|f| f.layout_job(job))
+        };
+        let galleys: Vec<_> = found.names.iter().enumerate().map(galley).collect();
+        let mut end = 0.0;
+        let mut places = vec![];
+        for galley in &galleys {
+            places.push(Rangef::new(end, end + galley.size().x));
+            end += galley.size().x + GAP;
+        }
+        let seconds = ui.input(|i| i.stable_dt).min(0.1);
+        let wanted = chosen.and_then(|c| places.get(c).copied());
+        if self.hints.scroll(wanted, rect.width(), end - GAP, seconds) {
+            ui.ctx().request_repaint();
+        }
+        for (i, (galley, place)) in galleys.into_iter().zip(places).enumerate() {
+            let place = Rangef::new(place.min - self.hints.offset, place.max - self.hints.offset);
+            if place.max < 0.0 || place.min > rect.width() {
+                continue;
+            }
+            let at = pos2(
+                rect.left() + place.min,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            if chosen == Some(i) {
+                let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(2.0, 1.0));
+                painter.rect_filled(behind, 2.0, Color32::from_black_alpha(217));
+            }
+            painter.galley(at, galley, gray);
+        }
+    }
+}
+
+/// The row of suggestions, which moves smoothly to the one that is chosen
+#[derive(Default)]
+struct Hints {
+    offset: f32,
+    /// How far it still has to move
+    change: f32,
+}
+
+impl Hints {
+    /// Follows `CUi::DoSmoothScrollLogic` and how DDNet's console uses it. Returns whether it goes on
+    /// moving.
+    fn scroll(&mut self, wanted: Option<Rangef>, width: f32, length: f32, seconds: f32) -> bool {
+        if let Some(wanted) = wanted {
+            let goal = self.offset + self.change;
+            if wanted.min - 2.0 < goal {
+                self.change = wanted.min - width / 4.0 - self.offset;
+            } else if wanted.max + 2.0 > goal + width {
+                self.change = wanted.max - width * 0.75 - self.offset;
             }
         }
+        let last = (length - width).max(0.0);
+        self.change = (self.offset + self.change).clamp(0.0, last) - self.offset;
+        let step = match self.change.abs() {
+            far if far > 2.0 * width || far < 0.5 => self.change,
+            _ => self.change * (seconds * 10.0).min(1.0),
+        };
+        self.offset += step;
+        self.change -= step;
+        self.change != 0.0
     }
 }
 
@@ -300,5 +379,23 @@ mod tests {
         for name in ["../secret", "a\\..\\..\\b", "/etc/passwd", "C:\\x.cfg"] {
             assert_eq!(find(folder, name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn suggestions_only_move_when_the_chosen_one_is_out_of_sight() {
+        let mut hints = Hints::default();
+        let place = |i: f32| Some(Rangef::new(i * 50.0, i * 50.0 + 40.0));
+        for i in 0..4 {
+            assert!(!hints.scroll(place(i as f32), 200.0, 1000.0, 0.01));
+            assert_eq!(hints.offset, 0.0);
+        }
+        // It gets there in small steps, with some of the next ones in view.
+        assert!(hints.scroll(place(4.0), 200.0, 1000.0, 0.01));
+        assert!((1.0..20.0).contains(&hints.offset));
+        while hints.scroll(place(4.0), 200.0, 1000.0, 0.01) {}
+        assert_eq!(hints.offset, 90.0);
+        // From the first to the last one without a long ride
+        hints.scroll(place(19.0), 200.0, 1000.0, 0.01);
+        assert_eq!(hints.offset, 800.0);
     }
 }

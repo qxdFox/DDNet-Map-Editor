@@ -159,7 +159,7 @@ commands and settings that change how you play are there. Fast input works as in
 | Escape | Menu with Continue, Respawn, Connect dummy, Settings and Back to editor |
 | F5 or Ctrl + Shift + E | Back to editing |
 | Page Up | Map design or entities, if the key does nothing in your DDNet |
-| Your key for the console, or Shift + F1 while editing | DDNet's console, where Tab completes names |
+| Your key for the console, or Shift + F1 while editing | DDNet's console, where Tab and Shift + Tab go through the names that fit. `echo` and `message` have the color of `cl_message_client_color` and codes like `&35` |
 | Your keys for the chat | Chat, where practice commands like `/tc`, `/r`, `/weapons` or `/solo` always work |
 | `/spec` or `/pause` | Free camera, moved with the mouse. `/tc` teleports the tee there. |
 

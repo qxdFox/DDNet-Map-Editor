@@ -1,0 +1,361 @@
+int	cl_predict	1	0	1	Predict client movements
+int	cl_predict_dummy	1	0	1	Predict dummy movements
+int	cl_predict_events	0	0	1	Predict events (sounds, particles)
+int	cl_antiping_gunfire	1	0	1	Predict gunfire and show predicted weapon physics (with cl_antiping_grenade 1 and cl_antiping_weapons 1)
+int	cl_antiping_preinput	1	0	1	Predict other players using preinputs for more accurate input prediction
+int	cl_touch_controls	0	0	1	Enable ingame touch controls
+int	cl_back_button	0	0	1	Show draggable virtual back button
+int	cl_back_button_x	5000	0	1000000	Relative X position of the draggable back button
+int	cl_back_button_y	5000	0	1000000	Relative Y position of the draggable back button
+int	cl_nameplates	1	0	1	Show name plates
+int	cl_nameplates_always	1	0	1	Always show name plates regardless of distance
+int	cl_nameplates_teamcolors	1	0	1	Use team colors for name plates
+int	cl_nameplates_size	50	-50	100	Size of the name plates
+int	cl_nameplates_clan	0	0	1	Show clan names in name plates
+int	cl_nameplates_clan_size	30	-50	100	Size of the clan name in name plates
+int	cl_nameplates_ids	0	0	1	Show client IDs in name plates
+int	cl_nameplates_ids_size	50	-50	100	Size of the client IDs in name plates
+int	cl_nameplates_ids_seperate_line	0	0	1	Show client IDs on a separate line in name plates
+int	cl_nameplates_own	0	0	1	Show own name plate (useful for demo recording)
+int	cl_nameplates_friendmark	0	0	1	Show friend mark (♥) in name plates
+int	cl_nameplates_strong	0	0	2	Show strong/weak in name plates (0 - off, 1 - icons, 2 - icons + numbers)
+int	cl_nameplates_strong_size	30	-50	100	Size of strong/weak state icons and numbers
+int	cl_afk_emote	1	0	1	Show zzz emote next to afk players
+int	cl_text_entities	1	0	1	Render textual entity data
+int	cl_text_entities_size	100	20	100	Size of textual entity data from 20 to 100%
+int	cl_text_entities_editor	1	0	1	Render textual entity data in editor
+color	cl_authed_player_color	5898211	Color of name of authenticated player in scoreboard
+color	cl_same_clan_color	5898211	Clan color of players with the same clan as you in scoreboard.
+int	cl_enable_ping_color	1	0	1	Whether ping is colored in scoreboard.
+int	cl_autoswitch_weapons_out_of_ammo	0	0	1	Auto switch weapon when out of ammo
+int	cl_showhud	1	0	1	Show ingame HUD
+int	cl_showhud_healthammo	1	0	1	Show ingame HUD (Health + Ammo)
+int	cl_showhud_score	1	0	1	Show ingame HUD (Score)
+int	cl_showhud_timer	1	0	1	Show ingame HUD (Timer)
+int	cl_showhud_time_cp_diff	1	0	1	Show ingame HUD (Time Checkpoint Difference)
+int	cl_showhud_spectator_count	1	0	1	Show ingame HUD (Spectator Count)
+int	cl_showhud_dummy_actions	1	0	1	Show ingame HUD (Dummy Actions)
+int	cl_showhud_player_position	0	0	1	Show ingame HUD (Player Position)
+int	cl_showhud_player_speed	0	0	1	Show ingame HUD (Player Speed)
+int	cl_showhud_player_angle	0	0	1	Show ingame HUD (Player Aim Angle)
+int	cl_showhud_ddrace	1	0	1	Show ingame HUD (DDRace HUD)
+int	cl_showhud_jumps_indicator	1	0	1	Show ingame HUD (Jumps you have and have used)
+int	cl_showhud_spectator	1	0	1	Show ingame HUD (Spectator HUD)
+int	cl_show_freeze_bars	1	0	1	Whether to show a freeze bar under frozen players to indicate the thaw time
+int	cl_freezebars_alpha_inside_freeze	0	0	100	Opacity of freeze bars inside freeze (0 invisible, 100 fully visible)
+int	cl_showrecord	0	0	1	Show old style DDRace client records
+int	cl_shownotifications	1	0	1	Make the client notify when someone highlights you
+int	cl_showemotes	1	0	1	Show tee emotes
+int	cl_showchat	1	0	2	Show chat (2 to always show large chat area)
+int	cl_show_chat_friends	0	0	1	Show only chat messages from friends
+int	cl_show_chat_team_members_only	0	0	1	Show only chat messages from team members
+int	cl_show_chat_system	1	0	1	Show chat messages from the server
+int	cl_showkillmessages	1	0	1	Show kill messages
+int	cl_show_finish_messages	1	0	1	Show finish messages
+int	cl_show_votes_after_voting	0	0	1	Show votes window after voting
+int	cl_show_local_time_always	0	0	1	Always show local time
+int	cl_showfps	0	0	1	Show ingame FPS counter
+int	cl_showpred	0	0	1	Show ingame prediction time in milliseconds
+int	cl_freeze_stars	0	0	1	Show old star particles for frozen tees
+int	cl_spec_cursor	1	0	1	Enable the cursor of spectating player if available
+int	cl_spec_auto_sync	0	0	1	Automatically synchronize with spectating players's camera setting if available (0 = disable, 1 = enable on reset zoom)
+int	cl_airjumpindicator	1	0	1	Show the air jump indicator
+int	cl_threadsoundloading	1	0	1	Load sound files threaded
+int	cl_warning_teambalance	1	0	1	Warn about team balance
+int	cl_dyncam_mousesens	0	0	100000	Mouse sens used when dyncam is toggled on
+int	cl_dyncam_smoothness	0	0	100	Transition amount of the camera movement, 0=instant, 100=slow and smooth
+int	cl_dyncam_stabilizing	0	0	100	Amount of camera slowdown during fast cursor movement. High value can cause delay in camera movement
+int	cl_multiview_sensitivity	100	0	200	Set how fast the camera will move to the desired location (higher = faster)
+int	cl_multiview_zoom_smoothness	1300	50	5000	Set the smoothness of the multi-view zoom (in ms, higher = slower)
+int	cl_spectator_mouseclicks	1	0	1	Enables left-click to toggle between spectating the closest player and free-view
+int	cl_smooth_spectating_time	300	0	5000	Time of smooth camera switch animation when spectating in ms (0 for off)
+int	ed_autosave_interval	10	0	240	Interval in minutes at which a copy of the current editor map is automatically saved to the 'auto' folder (0 for off)
+int	ed_autosave_max	10	0	1000	Maximum number of autosaves that are kept per map name (0 = no limit)
+int	ed_smooth_zoom_time	250	0	5000	Time of smooth zoom animation in the editor in ms (0 for off)
+int	ed_limit_max_zoom_level	1	0	1	Specifies, if zooming in the editor should be limited or not (0 = no limit)
+int	ed_zoom_target	0	0	1	Zoom to the current mouse target
+int	ed_showkeys	0	0	1	Show pressed keys
+int	ed_align_quads	1	0	1	Enable/disable quad alignment. When enabled, red lines appear to show how quad/points are aligned and snapped to other quads/points when moving them
+int	ed_show_quads_rect	0	0	1	Show the bounds of the selected quad. In case of multiple quads, it shows the bounds of the englobing rect. Can be helpful when aligning a group of quads
+int	ed_auto_map_reload	1	0	1	Run 'hot_reload' on the local server while rcon authed on map save
+int	ed_layer_selector	1	0	1	Ctrl+right click tiles to select their layers in the editor
+int	ed_show_ingame_entities	0	0	1	Show how weapons, shields, snowflakes and flags appear ingame
+int	cl_show_welcome	1	0	1	Show welcome message indicating the first launch of the client
+int	cl_motd_time	10	0	100	How long to show the server message of the day
+text	cl_map_download_url	100	https://maps.ddnet.org	URL used to download maps (must start with https://)
+int	cl_map_download_connect_timeout_ms	2000	0	100000	HTTP map downloads: timeout for the connect phase in milliseconds (0 to disable)
+int	cl_map_download_low_speed_limit	4000	0	100000	HTTP map downloads: Set low speed limit in bytes per second (0 to disable)
+int	cl_map_download_low_speed_time	3	0	100000	HTTP map downloads: Set low speed limit time period (0 to disable)
+text	cl_languagefile	255		What language file to use
+int	cl_skins_loaded_max	512	256	8192	Maximum number of skins that can be loaded at the same time
+text	cl_skin_download_url	100	https://skins.ddnet.org/skin/	URL used to download skins
+text	cl_skin_community_download_url	100	https://skins.ddnet.org/skin/community/	URL used to download community skins
+int	cl_vanilla_skins_only	0	0	1	Only show skins available in Vanilla Teeworlds
+int	cl_download_skins	1	0	1	Download skins from cl_skin_download_url on-the-fly
+int	cl_download_community_skins	0	0	1	Allow to download skins created by the community. Uses cl_skin_community_download_url instead of cl_skin_download_url for the download
+int	cl_auto_statboard_screenshot	0	0	1	Automatically take game over statboard screenshot
+int	cl_auto_statboard_screenshot_max	10	0	1000	Maximum number of automatically created statboard screenshots (0 = no limit)
+int	cl_smooth_zoom_time	250	0	5000	Time of smooth zoom animation ingame in ms (0 for off)
+int	cl_limit_max_zoom_level	1	0	1	Specifies, if zooming ingame should be limited or not (0 = no limit)
+int	player_use_custom_color	0	0	1	Toggles usage of custom colors
+color	player_color_body	65408	Player body color
+color	player_color_feet	65408	Player feet color
+text	player_skin	24	default	Player skin
+int	player_default_eyes	0	0	5	Player eyes when joining server. 0 = normal, 1 = pain, 2 = happy, 3 = surprise, 4 = angry, 5 = blink
+text	cl_skin_prefix	12		Replace the skins by skins with this prefix (e.g. kitty, santa)
+int	cl_fat_skins	0	0	1	Enable fat skins
+color	player7_color_body	1798004	Player body color
+color	player7_color_feet	1869630	Player feet color
+color	player7_color_marking	4278190335	Player marking color
+color	player7_color_decoration	1798004	Player decoration color
+color	player7_color_hands	1799582	Player hands color
+color	player7_color_eyes	255	Player eyes color
+int	player7_use_custom_color_body	1	0	1	Toggles usage of custom colors for body
+int	player7_use_custom_color_marking	1	0	1	Toggles usage of custom colors for marking
+int	player7_use_custom_color_decoration	1	0	1	Toggles usage of custom colors for decoration
+int	player7_use_custom_color_hands	1	0	1	Toggles usage of custom colors for hands
+int	player7_use_custom_color_feet	1	0	1	Toggles usage of custom colors for feet
+int	player7_use_custom_color_eyes	1	0	1	Toggles usage of custom colors for eyes
+text	player7_skin	24	default	Player skin
+text	player7_skin_body	24	standard	Player skin body
+text	player7_skin_marking	24		Player skin marking
+text	player7_skin_decoration	24		Player skin decoration
+text	player7_skin_hands	24	standard	Player skin hands
+text	player7_skin_feet	24	standard	Player skin feet
+text	player7_skin_eyes	24	standard	Player skin eyes
+color	dummy7_color_body	1798004	Dummy body color
+color	dummy7_color_feet	1869630	Dummy feet color
+color	dummy7_color_marking	4278190335	Dummy marking color
+color	dummy7_color_decoration	1798004	Dummy decoration color
+color	dummy7_color_hands	1799582	Dummy hands color
+color	dummy7_color_eyes	255	Dummy eyes color
+int	dummy7_use_custom_color_body	1	0	1	Toggles usage of custom colors for body
+int	dummy7_use_custom_color_marking	1	0	1	Toggles usage of custom colors for marking
+int	dummy7_use_custom_color_decoration	1	0	1	Toggles usage of custom colors for decoration
+int	dummy7_use_custom_color_hands	1	0	1	Toggles usage of custom colors for hands
+int	dummy7_use_custom_color_feet	1	0	1	Toggles usage of custom colors for feet
+int	dummy7_use_custom_color_eyes	1	0	1	Toggles usage of custom colors for eyes
+text	dummy7_skin	24	default	Dummy skin
+text	dummy7_skin_body	24	standard	Dummy skin body
+text	dummy7_skin_marking	24		Dummy skin marking
+text	dummy7_skin_decoration	24		Dummy skin decoration
+text	dummy7_skin_hands	24	standard	Dummy skin hands
+text	dummy7_skin_feet	24	standard	Dummy skin feet
+text	dummy7_skin_eyes	24	standard	Dummy skin eyes
+int	ui_page	6	6	13	Interface page
+int	ui_settings_page	0	0	10	Interface settings page
+int	ui_toolbox_page	0	0	2	Toolbox page
+text	ui_server_address	1024	localhost:8303	Interface server address
+int	ui_controller_sens	100	1	100000	Controller sensitivity for menus/editor
+int	ui_smooth_scroll_time	500	0	5000	Time of smooth scrolling animation in menus/editor in ms (0 for off)
+color	ui_color	3835709103	Interface color
+int	ui_colorize_ping	1	0	1	Highlight ping
+int	ui_colorize_gametype	1	0	1	Highlight gametype
+int	ui_close_window_after_changing_setting	1	0	1	Close window after changing setting
+int	ui_unread_news	0	0	1	Whether there is unread news
+int	gfx_noclip	0	0	1	Disable clipping
+text	dummy_name	16		Name of the dummy
+text	dummy_clan	12		Clan of the dummy
+int	dummy_country	-1	-1	999	Country of the dummy (ISO 3166-1 numeric)
+int	dummy_use_custom_color	0	0	1	Toggles usage of custom colors
+color	dummy_color_body	65408	Dummy body color
+color	dummy_color_feet	65408	Dummy feet color
+text	dummy_skin	24	default	Dummy skin
+int	dummy_default_eyes	0	0	5	Dummy eyes when joining server (0 = normal, 1 = pain, 2 = happy, 3 = surprise, 4 = angry, 5 = blink)
+int	cl_show_start_menu_images	1	0	1	Show start menu images
+int	cl_skip_start_menu	0	0	1	Skip the start menu
+int	cl_video_pausewithdemo	1	0	1	Pause video rendering when demo playing pause
+int	cl_video_showhud	0	0	1	Show ingame HUD when rendering video
+int	cl_video_showchat	1	0	1	Show chat when rendering video
+int	cl_video_sound_enable	1	0	1	Use sound when rendering video
+int	cl_video_show_hook_coll_other	0	0	1	Show other players' hook collision lines when rendering video
+int	cl_video_show_direction	0	0	3	Show players' key presses when rendering video (1 = other players', 2 = also your own, 3 = only your own)
+int	cl_video_show_important_alerts	1	0	1	Show important alerts when rendering video
+int	cl_video_crf	18	0	51	Constant Rate Factor (CRF) for encoding videos with libx264 (0 for highest quality, 51 for lowest)
+int	cl_video_preset	5	0	9	Preset for encoding videos with libx264 (0 is ultrafast, 5 is medium, 9 is placebo (the slowest, not recommend))
+int	dbg_tuning	0	0	2	Display information about the tuning parameters that affect the own player (0 = off, 1 = show changed, 2 = show all)
+text	player_name	16		Name of the player
+text	player_clan	12		Clan of the player
+int	player_country	-1	-1	999	Country of the player (ISO 3166-1 numeric)
+int	events	1	0	1	Enable triggering of events, (eye emotes on some holidays in server, christmas skins in client).
+text	steam_name	16		Last seen name of the Steam profile
+text	logfile	128		Filename to log all output to
+int	logappend	1	0	1	Append to logfile instead of overwriting it every time
+int	loglevel	0	-3	2	Adjusts the amount of information in the logfile (-3 = none, -2 = error only, -1 = warn, 0 = info, 1 = debug, 2 = trace)
+int	stdout_output_level	0	-3	2	Adjusts the amount of information in the system console (-3 = none, -2 = error only, -1 = warn, 0 = info, 1 = debug, 2 = trace)
+int	console_output_level	0	-3	2	Adjusts the amount of information in the local/remote console (-3 = none, -2 = error only, -1 = warn, 0 = info, 1 = debug, 2 = trace)
+int	console_enable_colors	1	0	1	Enable colors in console output
+int	cl_save_settings	1	0	1	Write the settings file on exit
+int	cl_refresh_rate	0	0	10000	Update rate for the game (in Hz)
+int	cl_refresh_rate_inactive	120	0	10000	Update rate for the game when the window is inactive (in Hz)
+int	cl_editor	0	0	1	Open the map editor
+text	cl_skin_filter_string	25		Skin filtering string
+int	cl_editor_max_history	50	1	500	Maximum number of undo actions in the editor history (not shared between editor, envelope editor and server settings editor)
+int	cl_auto_demo_record	1	0	1	Automatically record demos
+int	cl_auto_demo_on_connect	0	0	1	If 1, start recording a demo automatically only once when connecting. If 0, also restart automatic demo recording after every game over
+int	cl_auto_demo_max	10	0	1000	Maximum number of automatically recorded demos (0 = no limit)
+int	cl_auto_screenshot	0	0	1	Automatically take game over screenshot
+int	cl_auto_screenshot_max	10	0	1000	Maximum number of automatically created screenshots (0 = no limit)
+int	cl_auto_csv	0	0	1	Automatically create game over csv
+int	cl_auto_csv_max	10	0	1000	Maximum number of automatically created csvs (0 = no limit)
+int	cl_show_broadcasts	1	0	1	Show broadcasts ingame
+int	cl_print_broadcasts	1	0	1	Print broadcasts to console
+int	cl_print_motd	1	0	1	Print motd to console
+int	cl_friends_ignore_clan	1	0	1	Ignore clan tag when searching for friends
+text	cl_assets_entities	50	default	The asset/assets for entities
+text	cl_asset_game	50	default	The asset for game
+text	cl_asset_emoticons	50	default	The asset for emoticons
+text	cl_asset_particles	50	default	The asset for particles
+text	cl_asset_hud	50	default	The asset for HUD
+text	cl_asset_extras	50	default	The asset for the game graphics that do not come from Teeworlds
+text	br_filter_string	128	Novice	Server browser filtering string
+text	br_exclude_string	128		Server browser exclusion string
+int	br_filter_full	0	0	1	Filter out full server in browser
+int	br_filter_empty	0	0	1	Filter out empty server in browser
+int	br_filter_spectators	0	0	1	Filter out spectators from player numbers
+int	br_filter_friends	0	0	1	Filter out servers with no friends
+int	br_filter_country	0	0	1	Filter out servers with non-matching player country (see br_filter_country_index)
+int	br_filter_country_index	-1	-1	999	Player country to filter by in the server browser (ISO 3166-1 numeric)
+text	br_filter_gametype	128		Game types to filter
+int	br_filter_gametype_strict	0	0	1	Strict gametype filter
+int	br_filter_connecting_players	1	0	1	Filter connecting players
+text	br_filter_serveraddress	128		Server address to filter
+int	br_filter_unfinished_map	0	0	1	Show only servers with unfinished maps
+int	br_filter_login	1	0	1	Filter out servers that require login
+int	br_indicate_finished	1	0	1	Show whether you have finished a DDNet map (transmits your player name to info.ddnet.org/info)
+text	br_location	16	auto	Override location for ping estimation, available: auto, af, as, as:cn, eu, na, oc, sa (Automatic, Africa, Asia, China, Europe, North America, Oceania/Australia, South America
+text	br_cached_best_serverinfo_url	256		Do not set this variable, instead create a ddnet-serverlist-urls.cfg next to settings_ddnet.cfg to specify all possible serverlist URLs
+int	br_sort	4	0	256	Sorting column in server browser
+int	br_sort_order	2	0	2	Sorting order in server browser
+int	br_max_requests	100	0	1000	Number of concurrent requests to use when refreshing server browser
+int	br_demo_sort	0	0	3	Sorting column in demo browser
+int	br_demo_sort_order	0	0	1	Sorting order in demo browser
+int	br_demo_fetch_info	0	0	1	Whether to auto fetch demo infos on refresh
+int	gh_sort	1	0	2	Sorting column in ghost list
+int	gh_sort_order	0	0	1	Sorting order in ghost list
+int	snd_buffer_size	512	128	32768	Sound buffer size (may cause delay if large)
+int	snd_rate	48000	5512	384000	Sound mixing rate
+int	snd_enable	1	0	1	Sound enable
+int	snd_enable_music	0	0	1	Play background music
+int	snd_volume	30	0	100	Sound volume
+int	snd_chat_volume	30	0	100	Chat sound volume
+int	snd_game_volume	30	0	100	Game sound volume
+int	snd_ambient_volume	30	0	100	Map Sound sound volume
+int	snd_background_music_volume	30	0	100	Background music sound volume
+int	snd_nonactive_mute	0	0	1	Mute sounds when window is not active
+int	snd_game	1	0	1	Enable game sounds
+int	snd_gun	1	0	1	Enable gun sound
+int	snd_long_pain	1	0	1	Enable long pain sound (used when shooting in freeze)
+int	snd_chat	1	0	1	Enable regular chat sound
+int	snd_team_chat	1	0	1	Enable team chat sound
+int	snd_servermessage	1	0	1	Enable server message sound
+int	snd_highlight	1	0	1	Enable highlighted chat sound
+int	gfx_screen	0	0	15	Screen index
+int	gfx_screen_width	0	0	0	Screen resolution width (only in pure fullscreen mode)
+int	gfx_screen_height	0	0	0	Screen resolution height (only in pure fullscreen mode)
+int	gfx_screen_refresh_rate	0	0	0	Refresh rate for the screen (in Hz; only in pure fullscreen mode)
+int	gfx_borderless	1	0	1	Borderless window (not to be used with fullscreen)
+int	gfx_fullscreen	0	0	3	Set fullscreen mode: 0=no fullscreen, 1=pure fullscreen, 2=desktop fullscreen, 3=windowed fullscreen
+int	gfx_vsync	0	0	1	Vertical sync (may cause delay)
+int	gfx_display_all_video_modes	0	0	1	Show all video modes
+int	gfx_high_detail	1	0	1	High detail
+int	gfx_fsaa_samples	0	0	64	FSAA samples (may cause delay)
+int	gfx_refresh_rate	0	0	10000	Refresh rate for rendering frames (in Hz; limited by cl_refresh_rate)
+int	gfx_backgroundrender	1	0	1	Render graphics when window is in background
+int	gfx_text_overlay	10	1	100	Stop rendering textoverlay in editor or with entities: high value = less details = more speed
+int	gfx_asyncrender_old	1	0	1	During an update cycle, skip the render cycle, if the render cycle would need to wait for the previous render cycle to finish
+int	gfx_quad_as_triangle	0	0	1	Render quads as triangles (fixes quad coloring on some GPUs)
+int	inp_translated_keys	0	0	1	Translate keys before interpreting them, respects keyboard layouts
+int	inp_ignored_modifiers	0	0	65536	Ignored keyboard modifier mask
+int	inp_ime_native_ui	0	0	1	Use native UI for IME (may cause IME to not work in fullscreen mode) (changing requires restart)
+int	inp_controller_enable	0	0	1	Enable controller
+text	inp_controller_guid	34		Controller GUID which uniquely identifies the active controller
+int	inp_controller_absolute	0	0	1	Enable absolute controller aiming ingame
+int	inp_controller_sens	100	1	100000	Ingame controller sensitivity
+int	inp_controller_x	0	0	12	Controller axis that controls X axis of cursor
+int	inp_controller_y	1	0	12	Controller axis that controls Y axis of cursor
+int	inp_controller_tolerance	5	0	50	Controller axis tolerance to account for jitter
+int	cl_port	0	0	65535	Port to use for client connections to server (0 to choose a random port, 1024 or higher to set a manual port)
+int	cl_dummy_port	0	0	65535	Port to use for dummy connections to server (0 to choose a random port, 1024 or higher to set a manual port)
+int	cl_contact_port	0	0	65535	Port to use for serverinfo connections to server (0 to choose a random port, 1024 or higher to set a manual port)
+text	bindaddr	128		Address to bind the client/server to
+int	debug	0	0	1	Debug mode
+int	dbg_http	0	0	1	Debug HTTP
+int	dbg_graphs	0	0	1	Show performance graphs
+int	dbg_gfx	0	0	4	Show graphic library warnings and errors, if the GPU supports it (0: none, 1: minimal, 2: affects performance, 3: verbose, 4: all)
+int	dbg_websockets	0	0	1	Debug websockets
+int	dbg_render_group_clips	0	0	1	Debug group clipping
+int	dbg_render_quad_clips	0	0	1	Debug quad layer clipping
+int	dbg_render_cluster_clips	0	0	1	Debug quad layer cluster clipping
+int	dbg_render_tile_clips	0	0	1	Debug tile layer clipping
+int	http_allow_insecure	0	0	1	Allow insecure HTTP protocol in addition to the secure HTTPS one. Mostly useful for testing.
+int	cl_race_binds_set	0	0	3	What level the DDRace binds are set to (this is automated, you don't need to use this)
+int	cl_reconnect_timeout	120	0	600	How many seconds to wait before reconnecting (after timeout, 0 for off)
+int	cl_reconnect_full	5	0	600	How many seconds to wait before reconnecting (when server is full, 0 for off)
+color	cl_message_system_color	2817983	System message color
+color	cl_message_highlight_color	65471	Highlighted message color
+color	cl_message_team_color	5636050	Team message color
+color	cl_message_color	255	Message color
+color	cl_kill_message_normal_color	255	Kill message normal color
+color	cl_kill_message_highlight_color	255	Kill message highlight color
+int	cl_message_friend	1	0	1	Enable coloring and the heart for friends
+color	cl_message_friend_color	65425	Friend message color
+int	conn_timeout	100	5	1000	Network timeout
+int	conn_resend_requests_per_second	10	0	1000	Maximum number of resend requests of a peer that are answered per second, one answer resends everything that is not acked yet (0 for no limit)
+int	cl_show_ids	0	0	1	Whether to show client IDs in scoreboard, chat and spectator menu
+int	cl_scoreboard_on_death	1	0	1	Whether to show scoreboard after death or not
+int	cl_auto_race_record	1	0	1	Save the best demo of each race
+int	cl_replays	0	0	1	Enable/disable replays
+int	cl_replay_length	30	10	0	Set the default length of the replays
+int	cl_race_record_server_control	1	0	1	Let the server start the race recorder
+int	cl_demo_name	1	0	1	Save the player name within the demo
+int	cl_race_ghost	1	0	1	Enable ghost
+int	cl_race_ghost_server_control	1	0	1	Let the server start the ghost
+int	cl_race_show_ghost	1	0	1	Show ghost
+int	cl_race_save_ghost	1	0	1	Save ghost
+int	cl_race_ghost_strict_map	0	0	1	Match ghosts by map version instead of only map name
+int	cl_race_ghost_save_best	1	0	1	Save only ghosts that are better than the previous record.
+int	cl_race_ghost_alpha	40	0	100	Visibility of ghosts (alpha value, 0 invisible, 100 fully visible)
+int	cl_show_others	0	0	2	Show players in other teams (2 to show own team only)
+int	cl_show_others_alpha	40	0	100	Show players in other teams (alpha value, 0 invisible, 100 fully visible)
+int	cl_showquads	1	0	1	Show background quads (only interesting for mappers, or if your system has extremely bad performance)
+text	cl_background_entities	128		Background (entities)
+text	cl_run_on_join	100		Command to run when joining a server
+text	cl_menu_map	100	auto	Background map in the menu
+int	cl_rotation_radius	30	1	500	Menu camera rotation radius
+int	cl_rotation_speed	40	1	120	Menu camera rotations in seconds
+int	cl_camera_speed	5	1	40	Menu camera speed
+int	cl_background_show_tiles_layers	0	0	1	Whether draw tiles layers when using custom background (entities)
+int	cl_unpredicted_shadow	0	0	3	Show unpredicted shadow tee (0 = off, 1 = self, 2 = only others, 3 = all)
+int	cl_unpredicted_shadow_alpha	10	0	100	Show unpredicted shadow tee (alpha value, 0 invisible, 100 fully visible)
+int	cl_predict_freeze	1	0	2	Predict freeze tiles (0 = off, 1 = on, 2 = partial (allow a small amount of movement in freeze)
+int	cl_show_ninja	1	0	1	Show ninja skin
+int	cl_chat_teamcolors	1	0	1	Show names in chat in team colors
+int	cl_chat_reset	1	0	1	Reset chat when pressing escape
+int	cl_chat_old	0	0	1	Old chat style: No tee, no background
+int	cl_chat_size	60	10	100	Chat font size
+int	cl_chat_width	200	140	400	Chat width
+color	cl_chat_background_color	201326592	Chat background color
+int	cl_old_gun_position	0	0	1	Tees hold gun a bit higher like in TW 0.6.1 and older
+int	cl_confirm_disconnect_time	20	-1	1440	Confirmation popup before disconnecting after game time (in minutes, -1 to turn off, 0 to always turn on)
+int	cl_confirm_quit_time	20	-1	1440	Confirmation popup before quitting after game time (in minutes, -1 to turn off, 0 to always turn on)
+text	cl_timeout_seed	64		Timeout seed
+text	cl_input_fifo	128		Fifo file (non-Windows) or Named Pipe (Windows) to use as input for client console
+int	cl_config_version	0	0	0	The config version. Helps newer clients fix bugs with older configs.
+int	cl_demo_slice_begin	-1	0	0	Begin marker for demo slice
+int	cl_demo_slice_end	-1	0	0	End marker for demo slice
+int	cl_demo_show_speed	0	0	1	Show speed meter on change
+int	cl_demo_show_pause	1	0	1	Show pause/play indicator on change
+int	cl_demo_keyboard_shortcuts	1	0	1	Enable keyboard shortcuts in demo player
+int	gfx_gl_major	1	1	10	Graphic library major version
+int	gfx_gl_minor	3	0	10	Graphic library minor version
+int	gfx_gl_patch	0	0	10	Graphic library patch version
+int	gfx_gl_texture_lod_bias	-500	-15000	15000	The lod bias for graphic library texture sampling multiplied by 1000
+int	gfx_3d_texture_analysis_ran	0	0	1	Ran an analyzer to check if sampling 3D/2D array textures works correctly
+text	gfx_3d_texture_analysis_renderer	128		The renderer on which the analysis was performed
+text	gfx_3d_texture_analysis_version	128		The version on which the analysis was performed
+text	gfx_gpu_name	256	auto	The GPU's name, which will be selected by the backend. (if supported by the backend)
+text	gfx_backend	256	OpenGL	The backend to use (e.g. OpenGL or Vulkan)
+int	gfx_render_thread_count	3	0	0	Number of threads the backend can use for rendering. (note: the value can be ignored by the backend)
+int	gfx_driver_is_blocked	0	0	1	If 1, the current driver is in a blocked error state.
+int	cl_video_recorder_fps	60	1	1000	At which FPS the videorecorder should record demos.

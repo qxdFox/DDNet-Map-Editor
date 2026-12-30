@@ -23,7 +23,20 @@ struct Line {
     /// Who wrote it, unless it is a note
     author: Option<(String, Color32)>,
     text: String,
+    color: Color32,
     time: Instant,
+}
+
+/// Adds a text with the color codes that Entity Client has.
+pub fn append_colored(job: &mut LayoutJob, text: &str, size: f32, normal: Color32) {
+    for (color, part) in client::color_codes(text) {
+        let color = color.map_or(normal, |[r, g, b]| Color32::from_rgb(r, g, b));
+        job.append(
+            part,
+            0.0,
+            TextFormat::simple(FontId::proportional(size), color),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -36,24 +49,30 @@ pub struct Chat {
 }
 
 impl Chat {
-    fn add(&mut self, author: Option<(String, Color32)>, text: String) {
+    fn add(&mut self, author: Option<(String, Color32)>, text: String, color: Color32) {
         let excess = (self.lines.len() + 1).saturating_sub(KEPT);
         self.lines.drain(..excess);
         self.lines.push(Line {
             author,
             text,
+            color,
             time: Instant::now(),
         });
     }
 
     pub fn note(&mut self, text: String) {
-        self.add(None, format!("*** {text}"));
+        self.add(None, format!("*** {text}"), NOTE);
+    }
+
+    /// What a bind says, or the echo command
+    pub fn echo(&mut self, text: &str, [r, g, b]: [u8; 3]) {
+        self.add(None, format!("— {text}"), Color32::from_rgb(r, g, b));
     }
 
     /// Something that somebody known wrote
     pub fn message(&mut self, author: Option<(String, Color32)>, text: &str) {
         if let (Some(author), Some(text)) = (author, clean_chat(text)) {
-            self.add(Some(author), text);
+            self.add(Some(author), text, Color32::WHITE);
         }
     }
 
@@ -70,14 +89,10 @@ impl Line {
     fn galley(&self, ui: &Ui, width: f32) -> Arc<Galley> {
         let mut job = LayoutJob::default();
         let format = |color| TextFormat::simple(FontId::proportional(FONT), color);
-        let color = match &self.author {
-            Some((name, color)) => {
-                job.append(&format!("{name}: "), 0.0, format(*color));
-                Color32::WHITE
-            }
-            None => NOTE,
-        };
-        job.append(&self.text, 0.0, format(color));
+        if let Some((name, color)) = &self.author {
+            job.append(&format!("{name}: "), 0.0, format(*color));
+        }
+        append_colored(&mut job, &self.text, FONT, self.color);
         job.wrap.max_width = width;
         ui.fonts(|f| f.layout_job(job))
     }

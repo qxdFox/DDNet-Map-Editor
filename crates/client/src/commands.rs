@@ -2,7 +2,7 @@
 
 use crate::binds::Slot;
 use crate::parse::{self, Error};
-use crate::{Action, Client};
+use crate::{Action, Client, Line, unpack};
 
 pub struct Command {
     pub name: &'static str,
@@ -44,7 +44,11 @@ pub const COMMANDS: &[Command] = &[
     command("unbind", "s[key]", "Unbind key"),
     command("unbindall", "", "Unbind all keys"),
     command("exec", "r[file]", "Execute the specified file"),
-    command("echo", "r[message]", "Echo the text in the console"),
+    command(
+        "echo",
+        "r[message]",
+        "Echo the text, where &35 is a color and &x ends it",
+    ),
     command("message", "r[message]", "Same as echo"),
     command("cmdlist", "", "List all commands and settings"),
     command("+emote", "", "Open emote selector"),
@@ -83,7 +87,7 @@ pub const COMMANDS: &[Command] = &[
 const TOGGLE: &str = "s[config] s[value 1] s[value 2]";
 
 /// Commands of DDNet that have no use here. They do nothing instead of being an error.
-const WITHOUT_EFFECT: &[&str] = &[
+pub(crate) const WITHOUT_EFFECT: &[&str] = &[
     "+autohook",
     "+scoreboard",
     "+show_chat",
@@ -231,12 +235,17 @@ impl Client {
                 }
             }
             ("echo" | "message", [text]) => {
-                self.print(*text);
-                self.actions.push(Action::Echo((*text).to_owned()));
+                let color = unpack(self.variables.number("cl_message_client_color") as u32);
+                let text = (*text).to_owned();
+                self.print(Line {
+                    text: text.clone(),
+                    color: Some(color),
+                });
+                self.actions.push(Action::Echo(text, color));
             }
             ("+emote", _) => self.shows_emotes = down,
             ("cmdlist", _) => {
-                let settings = self.variables.all().iter().map(|v| v.name);
+                let settings = self.variables.used().map(|v| v.name);
                 let names: Vec<_> = COMMANDS.iter().map(|c| c.name).chain(settings).collect();
                 self.print(names.join(", "));
             }
