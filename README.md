@@ -113,7 +113,7 @@ The search above the lists finds images and sounds by name, and layers also by t
 sound. Up and Down select a result, and Escape or the X shows everything again. Layers and groups cannot be
 moved while searching.
 
-Layers and groups are moved by dragging them in the list. Shift selects several layers, which are then
+Layers and groups are moved by dragging them in the list. Shift selects several layers or groups, which are then
 painted, moved and edited together. They can be in different groups if these have the same parallax, as
 others would only be at the same place until the view moves.
 

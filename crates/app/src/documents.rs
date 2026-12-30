@@ -179,6 +179,27 @@ impl Document {
         true
     }
 
+    /// Adds the layers of a group to the selection, or removes them if all of them are in it.
+    /// Returns whether that is possible.
+    pub fn toggle_layers(&mut self, layers: &[Id]) -> bool {
+        let together = self.moving_together();
+        if !together.is_empty() && !layers.iter().all(|l| together.contains(l)) {
+            return false;
+        }
+        let mut selection = self.selection();
+        let missing = layers.iter().filter(|l| !selection.contains(l));
+        let missing: Vec<Id> = missing.copied().collect();
+        if missing.is_empty() {
+            selection.retain(|l| !layers.contains(l));
+        }
+        selection.extend(missing);
+        // Something always stays selected.
+        if !selection.is_empty() {
+            self.select_layers(selection);
+        }
+        true
+    }
+
     /// Adds the layer next to the one that was selected last, out of those that are listed.
     pub fn extend_selection(&mut self, step: i32, listed: &[Id]) {
         let mut selection = self.selection();
@@ -433,6 +454,26 @@ mod tests {
         assert_eq!(doc.layer_offset(b), [0, 0]);
         assert_eq!(doc.layer_offset(d), [-40, 17]);
         assert_eq!(doc.tile_offset(d), [-1, 1]);
+    }
+
+    #[test]
+    fn several_groups_can_be_selected() {
+        let groups = [([0; 2], [100; 2]), ([0; 2], [50; 2]), ([40, -17], [100; 2])];
+        let (mut doc, layers) = grouped(&groups);
+        let ([a, b], [d, e]) = (layers[0], layers[2]);
+        doc.select_layers(vec![d]);
+        assert!(doc.toggle_layers(&[a, b]));
+        assert_eq!(
+            (doc.selected_layers(), doc.selected),
+            (vec![a, b, d], Some(d))
+        );
+        assert!(!doc.toggle_layers(&layers[1]), "another parallax");
+        assert!(doc.toggle_layers(&[d, e]));
+        assert_eq!(doc.selected_layers(), [a, b, d, e], "the rest of a group");
+        assert!(doc.toggle_layers(&[d, e]));
+        assert_eq!((doc.selected_layers(), doc.selected), (vec![a, b], Some(a)));
+        assert!(doc.toggle_layers(&[a, b]));
+        assert_eq!(doc.selected_layers(), [a, b], "the last group");
     }
 
     #[test]

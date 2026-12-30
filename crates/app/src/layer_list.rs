@@ -16,6 +16,8 @@ const ROW: f32 = 12.0;
 const STEP: f32 = ROW + 2.0;
 /// Between two groups
 const SPACE: f32 = 5.0;
+const OTHER_PARALLAX: &str =
+    "Only layers of groups with the same parallax can be selected together.";
 
 /// What is being dragged to another place
 #[derive(Clone, PartialEq)]
@@ -109,15 +111,23 @@ impl Editor {
         }
     }
 
-    fn show_group_row(&mut self, ui: &mut Ui, mut rect: Rect, group: &GroupRows, all: &[Id]) {
+    fn show_group_row(
+        &mut self,
+        ui: &mut Ui,
+        mut rect: Rect,
+        group: &GroupRows,
+        all: &[Id],
+        selection: &[Id],
+    ) {
         let id = group.id;
         let top = rect.top();
         let look = Look::selected(group.collapsed);
         self.show_eye(ui, rect.cut_left(15.0), id, all, look);
         let ids = group.ids();
         let active = self.doc.selected.is_some_and(|s| ids.contains(&s));
-        let tooltip = "Click to select, with shift all layers. Double click to collapse, right click for options.";
-        let button = Button::new(&group.label, Look::selected(active), tooltip)
+        let tooltip = "Click to select, with shift several groups. Double click to collapse, right click for options.";
+        let has_selected = ids.iter().any(|id| selection.contains(id));
+        let button = Button::new(&group.label, Look::selected(has_selected), tooltip)
             .margin(5.0)
             .movable()
             .corners(Corners::Right);
@@ -136,7 +146,9 @@ impl Editor {
         } else if response.clicked() {
             let found: Vec<Id> = group.found().map(|l| l.id).collect();
             if shift && !found.is_empty() {
-                self.doc.select_layers(found);
+                if !self.doc.toggle_layers(&found) {
+                    self.notify(OTHER_PARALLAX.into());
+                }
             } else if let (false, Some(first)) = (active, found.first()) {
                 self.doc.select_layers(vec![*first]);
             }
@@ -180,8 +192,7 @@ impl Editor {
         self.mark_peers(ui, rect, &response, &[id]);
         if response.clicked() && ui.input(|i| i.modifiers.shift) {
             if !self.doc.toggle_layer(id) {
-                let text = "Only layers of groups with the same parallax can be selected together.";
-                self.notify(text.into());
+                self.notify(OTHER_PARALLAX.into());
             }
         } else if response.clicked() || response.secondary_clicked() && !selected {
             self.doc.select_layers(vec![id]);
@@ -277,7 +288,7 @@ impl Editor {
             }
             let rect = row(ui);
             if all || is_row_needed(ui, rect) {
-                self.show_group_row(ui, rect, group, &group_ids);
+                self.show_group_row(ui, rect, group, &group_ids, &selection);
             }
             for layer in group.found().filter(|_| !group.collapsed) {
                 if let Some(Item::Layers(layers)) = item {
@@ -327,7 +338,7 @@ impl Editor {
         for group in &groups {
             let whole = drag.item == Item::Group(group.id);
             if whole {
-                self.show_group_row(ui, next(), group, &group_ids);
+                self.show_group_row(ui, next(), group, &group_ids, &selection);
             }
             for layer in &group.layers {
                 let dragged = match &drag.item {
