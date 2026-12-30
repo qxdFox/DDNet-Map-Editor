@@ -1,6 +1,7 @@
 //! State of the editor, files, shortcuts and the overall layout.
 
 use crate::documents::Document;
+use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
 use crate::render::Renderer;
 use crate::settings::{self, Settings};
@@ -116,6 +117,7 @@ pub struct Editor {
     pub picker_pinned: bool,
     /// The animation waits while its time is being edited.
     pub hold_time: bool,
+    held_mouse: HeldMouse,
 
     pub mode: Mode,
     /// The list has to scroll to what is selected.
@@ -263,6 +265,7 @@ impl Editor {
             canvas: Default::default(),
             picker_pinned: false,
             hold_time: false,
+            held_mouse: HeldMouse::default(),
             mode: Mode::Layers,
             reveal_selected: false,
             focus_search: false,
@@ -867,6 +870,7 @@ impl eframe::App for Editor {
         if let Some(script) = &mut self.script {
             script.step(ctx, input);
         }
+        self.held_mouse.update_input(ctx, input);
         // Tab would also select a button for the keyboard, which then gets the next keys.
         if ctx.wants_keyboard_input() {
             return;
@@ -959,6 +963,7 @@ impl eframe::App for Editor {
         self.show_dialog();
         self.confirm_window();
         outline_text(ctx, background.0, background.1);
+        self.held_mouse.update(ctx);
         self.update_title();
     }
 }

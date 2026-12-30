@@ -17,6 +17,7 @@ mod entities;
 mod envelope_panel;
 mod envelopes;
 mod explanations;
+mod held_mouse;
 mod images;
 mod ingame;
 mod keybinds;
