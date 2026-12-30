@@ -70,6 +70,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo build --release --locked -p ddnet-map-editor
 
+      # Without any libraries of the system, so that it runs on every server.
+      - name: Build the relay
+        id: relay
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked -p ddnet-map-relay --target x86_64-unknown-linux-musl
+          mkdir -p relay/ddnet-map-relay
+          cp target/x86_64-unknown-linux-musl/release/ddnet-map-relay docs/RELAY.md relay/ddnet-map-relay/
+          tar -czf relay/ddnet-map-relay.tar.gz -C relay ddnet-map-relay
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
+        with:
+          name: ddnet-map-relay-Linux
+          path: relay/ddnet-map-relay.tar.gz
+          if-no-files-found: error
+
       # An archive on macOS and Linux, as the file would not be executable after the upload otherwise.
       - name: Pack the editor
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -1,0 +1,12 @@
+[package]
+name = "ddnet-map-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Lets people map together without forwarding ports or sharing their addresses"
+
+[dependencies]
+session.workspace = true
+
+[lints]
+workspace = true

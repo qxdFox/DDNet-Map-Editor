@@ -2,8 +2,11 @@
 //!
 //! [`Server`] owns its own copy of the map and defines the order of all operations. Everyone,
 //! including the person hosting, is a [`Client`] of it. Connections are encrypted, see `secure.rs`.
+//! They can also go through a relay, see `relay.rs`.
 
 use crate::Op;
+use crate::relay::{self, split_invite};
+use crate::relay_host::{RelayHost, RelayLogin, RelayStatus};
 use crate::secure::{Exchange, Opener, Sealer, read_exactly};
 use crate::session::{CLIENT_SHIFT, highest_id};
 use ddmap::{Id, Map, Tiles};
@@ -26,7 +29,7 @@ const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
 /// Limits of what the server accepts, before and after logging in
-const HELLO: Limit = Limit {
+pub(crate) const HELLO: Limit = Limit {
     bytes: 4 * 1024,
     tiles: 0,
 };
@@ -48,9 +51,9 @@ const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// After how much silence the server shows that it is still there
 const KEEPALIVE: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(30);
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// After how much silence a client that has the map gives up a connection, to make a new one
-const SILENCE: Duration = Duration::from_secs(15);
+pub(crate) const SILENCE: Duration = Duration::from_secs(15);
 /// How long the others have to hear that the session is over, or that they were removed
 const GOODBYE: Duration = Duration::from_secs(1);
 
@@ -289,14 +292,14 @@ impl ToClient {
     }
 }
 
-struct Limit {
+pub(crate) struct Limit {
     bytes: usize,
     /// They are stored in a compact way, so few bytes can be many tiles.
     tiles: usize,
 }
 
 /// Whether the content is compressed (u8), content.
-fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
+pub(crate) fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let content = postcard::to_stdvec(message).map_err(io::Error::other)?;
     let compress = content.len() >= COMPRESS_FROM;
     let mut encoded = vec![compress as u8];
@@ -315,7 +318,7 @@ fn invalid(text: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, text)
 }
 
-fn read_message<T: DeserializeOwned>(
+pub(crate) fn read_message<T: DeserializeOwned>(
     stream: &mut impl Read,
     opener: &mut Opener,
     limit: Limit,
@@ -340,7 +343,7 @@ fn read_message<T: DeserializeOwned>(
 /// The first message of each side is not encrypted. It has the same form as in the versions before
 /// there was encryption, so that both sides understand that they do not fit together:
 /// length (u32), 0 (u8), content.
-fn send_plain<T: Serialize>(stream: &mut TcpStream, message: &T) -> io::Result<()> {
+pub(crate) fn send_plain<T: Serialize>(stream: &mut TcpStream, message: &T) -> io::Result<()> {
     let content = postcard::to_stdvec(message).map_err(io::Error::other)?;
     let mut frame = (content.len() as u32).to_le_bytes().to_vec();
     frame.push(0);
@@ -348,7 +351,7 @@ fn send_plain<T: Serialize>(stream: &mut TcpStream, message: &T) -> io::Result<(
     stream.write_all(&frame)
 }
 
-fn read_plain(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+pub(crate) fn read_plain(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut header = [0; 5];
     stream.read_exact(&mut header)?;
     let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
@@ -365,14 +368,23 @@ enum Answer {
     Rejected(String),
 }
 
-fn configure(stream: &TcpStream) -> io::Result<()> {
+pub(crate) fn configure(stream: &TcpStream) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(TIMEOUT))
+}
+
+/// Where a connection comes from, for recognizing somebody who joins again
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Origin {
+    Address(IpAddr),
+    /// A number from the relay, which does not tell the address
+    Relayed(u64),
 }
 
 enum Event {
     Joined {
         client: u32,
+        origin: Origin,
         login: Login,
         resume: Option<Resume>,
         stream: TcpStream,
@@ -399,7 +411,7 @@ enum Event {
 }
 
 /// The standard library seeds this from the operating system's random numbers.
-fn random_token() -> u64 {
+pub(crate) fn random_token() -> u64 {
     std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0)
 }
 
@@ -409,13 +421,36 @@ pub struct Server {
     events: Sender<Event>,
     stopping: Arc<AtomicBool>,
     room: Option<JoinHandle<()>>,
+    /// Goes last, as the others hear about the end of the session through it.
+    relay: Option<RelayHost>,
 }
 
 impl Server {
     /// Starts hosting the map on the network interface with this address, which can also be
     /// `Ipv4Addr::UNSPECIFIED` for all of them. Port 0 picks a free one.
     pub fn start(map: Map, interface: Ipv4Addr, port: u16, password: String) -> io::Result<Self> {
-        let listener = TcpListener::bind((interface, port))?;
+        Ok(Self::open(map, TcpListener::bind((interface, port))?, password)?.0)
+    }
+
+    /// Hosts the map through a relay. Only this computer can connect directly. `wake` is called
+    /// whenever [`Self::relay_status`] changes.
+    pub fn start_relayed(
+        map: Map,
+        password: String,
+        login: RelayLogin,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        // Otherwise the relay could pretend to be the host.
+        if password.is_empty() {
+            return Err(invalid("a password is needed"));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let (mut server, accept) = Self::open(map, listener, password)?;
+        server.relay = Some(RelayHost::start(login, accept, wake));
+        Ok(server)
+    }
+
+    fn open(map: Map, listener: TcpListener, password: String) -> io::Result<(Self, Arc<Accept>)> {
         let address = listener.local_addr()?;
         let (events, receiver) = channel();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -433,19 +468,29 @@ impl Server {
             }
             .run(receiver)
         });
-        let accept = Accept {
+        let accept = Arc::new(Accept {
             events: events.clone(),
             stopping: stopping.clone(),
             password,
-        };
-        std::thread::spawn(move || accept.run(listener, first_client));
-        Ok(Self {
+            connections: AtomicUsize::new(0),
+            next_client: AtomicU32::new(first_client),
+        });
+        let accepting = accept.clone();
+        std::thread::spawn(move || accepting.run(listener));
+        let server = Self {
             address,
             host_token,
             events,
             stopping,
             room: Some(room),
-        })
+            relay: None,
+        };
+        Ok((server, accept))
+    }
+
+    /// If the map is hosted through a relay
+    pub fn relay_status(&self) -> Option<RelayStatus> {
+        self.relay.as_ref().map(RelayHost::status)
     }
 
     pub fn port(&self) -> u16 {
@@ -493,39 +538,41 @@ impl Drop for Server {
     }
 }
 
-struct Accept {
+pub(crate) struct Accept {
     events: Sender<Event>,
     stopping: Arc<AtomicBool>,
     password: String,
+    connections: AtomicUsize,
+    next_client: AtomicU32,
 }
 
 impl Accept {
-    fn run(self, listener: TcpListener, first_client: u32) {
-        let shared = Arc::new(self);
-        let connections = Arc::new(AtomicUsize::new(0));
-        let mut client = first_client;
+    fn run(self: Arc<Self>, listener: TcpListener) {
         for stream in listener.incoming() {
-            if shared.stopping.load(Ordering::Relaxed) {
+            if self.stopping.load(Ordering::Relaxed) {
                 return;
             }
             let Ok(stream) = stream else {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             };
-            if connections.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                continue;
-            }
-            connections.fetch_add(1, Ordering::Relaxed);
-            let (shared, connections) = (shared.clone(), connections.clone());
-            std::thread::spawn(move || {
-                let _ = shared.serve(client, stream);
-                connections.fetch_sub(1, Ordering::Relaxed);
-            });
-            client += 1;
+            let address = stream.peer_addr().map(|a| a.ip());
+            let origin = Origin::Address(address.unwrap_or(Ipv4Addr::UNSPECIFIED.into()));
+            let shared = self.clone();
+            std::thread::spawn(move || shared.admit(stream, origin));
         }
     }
 
-    fn serve(&self, client: u32, mut stream: TcpStream) -> io::Result<()> {
+    /// Lets somebody log in and receives their messages until they leave.
+    pub(crate) fn admit(&self, stream: TcpStream, origin: Origin) {
+        if self.connections.fetch_add(1, Ordering::Relaxed) < MAX_CONNECTIONS {
+            let client = self.next_client.fetch_add(1, Ordering::Relaxed);
+            let _ = self.serve(client, stream, origin);
+        }
+        self.connections.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn serve(&self, client: u32, mut stream: TcpStream, origin: Origin) -> io::Result<()> {
         configure(&stream)?;
         stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
         let opening = read_plain(&mut stream)?;
@@ -553,6 +600,7 @@ impl Accept {
         stream.set_read_timeout(Some(TIMEOUT))?;
         let _ = self.events.send(Event::Joined {
             client,
+            origin,
             login,
             resume,
             stream: stream.try_clone()?,
@@ -580,7 +628,7 @@ fn reject(mut stream: TcpStream, sealer: &mut Sealer, problem: &str) -> io::Resu
 }
 
 /// Closes a connection after the last message was sent.
-fn wait_for_end(mut stream: TcpStream) -> io::Result<()> {
+pub(crate) fn wait_for_end(mut stream: TcpStream) -> io::Result<()> {
     stream.shutdown(Shutdown::Write)?;
     // Closing the connection while something is unread would discard the message on its way, so
     // this waits a moment for the other side to close it.
@@ -608,7 +656,7 @@ struct Member {
     applied: u64,
     can_edit: bool,
     is_host: bool,
-    address: IpAddr,
+    origin: Origin,
 }
 
 /// Somebody who has left, but may come back
@@ -624,10 +672,10 @@ struct Room {
     clients: HashMap<u32, Member>,
     departed: HashMap<u32, Departed>,
     guests_can_edit: bool,
-    /// Addresses of those who can only watch, even if they join as somebody new
-    watching: HashSet<IpAddr>,
-    /// Addresses of those who may not join any more
-    removed: HashSet<IpAddr>,
+    /// Where those come from who can only watch, even if they join as somebody new
+    watching: HashSet<Origin>,
+    /// Where those come from who may not join any more
+    removed: HashSet<Origin>,
     host_token: u64,
 }
 
@@ -637,11 +685,12 @@ impl Room {
             match event {
                 Event::Joined {
                     client,
+                    origin,
                     login,
                     resume,
                     stream,
                     sealer,
-                } => self.join(client, login, resume, (stream, sealer)),
+                } => self.join((client, origin), login, resume, (stream, sealer)),
                 Event::Message { client, message } if self.clients.contains_key(&client) => {
                     match message {
                         ToServer::Op { seq, op } => {
@@ -723,15 +772,12 @@ impl Room {
 
     fn join(
         &mut self,
-        client: u32,
+        (client, origin): (u32, Origin),
         login: Login,
         resume: Option<Resume>,
         (stream, mut sealer): (TcpStream, Sealer),
     ) {
         let is_host = login.host_token == Some(self.host_token);
-        let address = stream
-            .peer_addr()
-            .map_or(Ipv4Addr::UNSPECIFIED.into(), |a| a.ip());
         let mut known = None;
         if let Some(old) = resume {
             // The end of the old connection may not have been noticed yet. Nothing that still
@@ -745,7 +791,7 @@ impl Room {
         }
         let problem = if self.clients.len() >= MAX_CLIENTS {
             Some("The session is full.")
-        } else if known.is_none() && !is_host && self.removed.contains(&address) {
+        } else if known.is_none() && !is_host && self.removed.contains(&origin) {
             Some(REMOVED)
         } else if known.is_none() && resume.is_some() {
             Some("The host has started a new session.")
@@ -757,7 +803,7 @@ impl Room {
             return;
         }
         let applied = known.map_or(0, |d| d.applied);
-        let by_default = self.guests_can_edit && !self.watching.contains(&address);
+        let by_default = self.guests_can_edit && !self.watching.contains(&origin);
         let can_edit = is_host || known.map_or(by_default, |d| d.can_edit);
         let token = random_token();
         let name: String = login
@@ -832,7 +878,7 @@ impl Room {
                 applied,
                 can_edit,
                 is_host,
-                address,
+                origin,
             },
         );
     }
@@ -856,8 +902,8 @@ impl Room {
         };
         member.can_edit = can_edit;
         match can_edit {
-            true => self.watching.remove(&member.address),
-            false => self.watching.insert(member.address),
+            true => self.watching.remove(&member.origin),
+            false => self.watching.insert(member.origin),
         };
         self.broadcast(None, &ToClient::Access { client, can_edit });
     }
@@ -869,7 +915,7 @@ impl Room {
         }
         self.send(client, &ToClient::Rejected(REMOVED.into()));
         if let Some(member) = self.clients.remove(&client) {
-            self.removed.insert(member.address);
+            self.removed.insert(member.origin);
             // They normally close the connection when they get the message.
             std::thread::spawn(move || {
                 let stream = member.stream;
@@ -1019,7 +1065,7 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects in the background. `wake` is called whenever [`Self::poll`] has something new.
+    /// Connects in the background, to an address or through a relay with "address/code". `wake` is called whenever [`Self::poll`] has something new.
     /// `resume` continues where a lost connection has stopped.
     pub fn connect(
         address: String,
@@ -1117,17 +1163,44 @@ impl Drop for Client {
     }
 }
 
-/// Accepts "host", "host:port", IPv4 and IPv6 addresses.
-fn resolve(address: &str) -> io::Result<Vec<SocketAddr>> {
+/// Finds "host", "host:port", IPv4 and IPv6 addresses.
+fn resolve(address: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let address = address.trim();
     if let Ok(ip) = address.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-        return Ok(vec![(ip, DEFAULT_PORT).into()]);
+        return Ok(vec![(ip, port).into()]);
     }
     let addresses = match address.contains(':') {
         true => address.to_socket_addrs()?.collect(),
-        false => (address, DEFAULT_PORT).to_socket_addrs()?.collect(),
+        false => (address, port).to_socket_addrs()?.collect(),
     };
     Ok(addresses)
+}
+
+pub(crate) fn lost(e: io::Error) -> Ended {
+    let reason = format!("Connection lost: {e}");
+    match e.kind() {
+        // The same would happen again.
+        io::ErrorKind::InvalidData => Ended::Refused(reason),
+        _ => Ended::Lost(reason),
+    }
+}
+
+/// Connects to an address, with this port unless it has another one.
+pub(crate) fn open_stream(address: &str, port: u16) -> Result<TcpStream, Ended> {
+    let mut last_error = "unknown address".to_string();
+    let addresses = resolve(address, port)
+        .map_err(|e| Ended::Lost(format!("Could not find '{address}': {e}")))?;
+    let stream = addresses.iter().find_map(|a| {
+        TcpStream::connect_timeout(a, LOGIN_TIMEOUT)
+            .map_err(|e| last_error = e.to_string())
+            .ok()
+    });
+    let stream = stream
+        .ok_or_else(|| Ended::Lost(format!("Could not connect to '{address}': {last_error}")))?;
+    configure(&stream)
+        .and_then(|_| stream.set_read_timeout(Some(TIMEOUT)))
+        .map_err(lost)?;
+    Ok(stream)
 }
 
 fn run_client(
@@ -1138,29 +1211,16 @@ fn run_client(
     link: Arc<Link>,
     deliver: impl Fn(ToClient) -> bool,
 ) -> Result<(), Ended> {
-    let mut last_error = "unknown address".to_string();
-    let addresses =
-        resolve(address).map_err(|e| Ended::Lost(format!("Could not find '{address}': {e}")))?;
-    let stream = addresses.iter().find_map(|a| {
-        TcpStream::connect_timeout(a, LOGIN_TIMEOUT)
-            .map_err(|e| last_error = e.to_string())
-            .ok()
-    });
-    let mut stream = stream
-        .ok_or_else(|| Ended::Lost(format!("Could not connect to '{address}': {last_error}")))?;
-
-    let lost = |e: io::Error| {
-        let reason = format!("Connection lost: {e}");
-        match e.kind() {
-            // The same would happen again.
-            io::ErrorKind::InvalidData => Ended::Refused(reason),
-            _ => Ended::Lost(reason),
-        }
+    let (address, code) = split_invite(address);
+    let port = match code {
+        Some(_) => relay::DEFAULT_RELAY_PORT,
+        None => DEFAULT_PORT,
     };
-    configure(&stream)
-        .and_then(|_| stream.set_read_timeout(Some(TIMEOUT)))
-        .map_err(lost)?;
+    let mut stream = open_stream(address, port)?;
     *shared.lock().unwrap() = Some(stream.try_clone().map_err(lost)?);
+    if let Some(code) = code {
+        relay::join(&mut stream, &code)?;
+    }
     let (exchange, own) = Exchange::start(&password, false);
     let opening: Opening = (0, PROTOCOL, String::new(), String::new(), None, own);
     send_plain(&mut stream, &opening).map_err(lost)?;

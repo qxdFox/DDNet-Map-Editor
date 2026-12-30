@@ -4,6 +4,7 @@
 |---|---|
 | `crates/ddmap` | The map model and reading and writing `.map` files. Knows nothing about editing. |
 | `crates/session` | Editing: operations, undo, brushes, and the coop server and client. Has no user interface, so all of it can be tested. |
+| `crates/relay` | A small program that runs the relay for coop on a server. |
 | `crates/app` | The window: renderer, panels, mouse and keyboard. |
 
 For C++ programmers: a crate is roughly a library with its own build target, and `Cargo.toml` takes
@@ -54,6 +55,14 @@ Only the version number and the exchange of keys are readable.
 The server decides who can edit. It answers edits of those who can only watch with a refusal, and their
 editor takes them back. Only the hosting editor can change this or remove somebody, as it calls the
 server directly. There are no messages for it that others could send.
+
+A map can also be hosted through a relay ([relay.rs](../crates/session/src/relay.rs)). The host keeps one
+connection to it, which is encrypted with the relay's password, and gets a code. For each guest who
+connects with this code, the relay asks the host for another connection and copies bytes between the two.
+All of the above then happens inside of that, so the relay is no part of it and can stay the same when
+the messages change. As the host does not see addresses then, the relay sends a number for each that is only
+the same within a session, which is enough to keep out those who were removed
+([relay_host.rs](../crates/session/src/relay_host.rs)).
 
 To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
 ping. It delays both directions, unevenly, and only affects the own connection.

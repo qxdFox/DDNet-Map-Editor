@@ -9,6 +9,7 @@ const LAST_MAPS: &str = "last_maps.txt";
 const BIND: &str = "bind ";
 const NAME: &str = "coop_name";
 pub const NAME_LENGTH: usize = 24;
+pub const ADDRESS_LENGTH: usize = 128;
 pub const SCALES: [u32; 5] = [75, 90, 100, 110, 125];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +47,9 @@ pub struct Settings {
     pub debug_details: bool,
     pub coop_name: String,
     pub coop_port: u32,
+    /// Whether maps are hosted through the relay
+    pub use_relay: bool,
+    pub relay_address: String,
     pub keys: Keybinds,
 }
 
@@ -73,6 +77,8 @@ impl Default for Settings {
             coop_name: "nameless tee".into(),
             // Scripted test runs must not get in the way of a real session.
             coop_port: session::net::DEFAULT_PORT as u32 + cfg!(feature = "script") as u32 * 95,
+            use_relay: false,
+            relay_address: String::new(),
             keys: Default::default(),
         }
     }
@@ -81,11 +87,12 @@ impl Default for Settings {
 enum Value<'a> {
     Switch(&'a mut bool),
     Number(&'a mut u32, RangeInclusive<u32>),
-    Text(&'a mut String),
+    /// With the most characters it can have
+    Text(&'a mut String, usize),
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 19] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 21] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -111,8 +118,13 @@ impl Settings {
             ("show_fps", Switch(&mut self.show_fps)),
             ("debug_graph", Switch(&mut self.debug_graph)),
             ("debug_details", Switch(&mut self.debug_details)),
-            (NAME, Text(&mut self.coop_name)),
+            (NAME, Text(&mut self.coop_name, NAME_LENGTH)),
             ("coop_port", Number(&mut self.coop_port, 1024..=65535)),
+            ("use_relay", Switch(&mut self.use_relay)),
+            (
+                "relay_address",
+                Text(&mut self.relay_address, ADDRESS_LENGTH),
+            ),
         ]
     }
 
@@ -136,7 +148,7 @@ impl Settings {
                             *value = new.clamp(*range.start(), *range.end());
                         }
                     }
-                    Value::Text(value) => *value = new.chars().take(NAME_LENGTH).collect(),
+                    Value::Text(value, length) => *value = new.chars().take(length).collect(),
                 }
             }
         }
@@ -148,7 +160,7 @@ impl Settings {
         let entries = copy.entries().map(|(name, value)| match value {
             Value::Switch(value) => format!("{name} {}\n", *value as u8),
             Value::Number(value, _) => format!("{name} {value}\n"),
-            Value::Text(value) => format!("{name} {value}\n"),
+            Value::Text(value, _) => format!("{name} {value}\n"),
         });
         let binds = self.keys.write().map(|line| format!("{BIND}{line}\n"));
         entries.into_iter().chain(binds).collect()
@@ -233,7 +245,7 @@ mod tests {
             match &mut settings.entries()[i].1 {
                 Value::Switch(value) => **value ^= true,
                 Value::Number(value, range) => **value = *range.end(),
-                Value::Text(value) => **value = " a \"tee\" ".into(),
+                Value::Text(value, _) => **value = " a \"tee\" ".into(),
             }
             assert_eq!(Settings::parse(&settings.write()), settings);
         }

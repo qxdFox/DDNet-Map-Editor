@@ -157,6 +157,10 @@ somebody else has painted since.
 - Connections are encrypted, and the password is never sent. Without a password, nobody can listen in
   either, but anyone can join, and somebody who controls the network in between could pretend to be the
   host.
+- If nobody can forward a port, or you do not want to share your IP address, turn on **Host through a
+  relay**. This needs the address and password of a [relay](docs/RELAY.md) that somebody runs. **Copy
+  invite** then copies what the others enter to join. They need the password of your session, but not the
+  one of the relay. Hosting through a relay always needs a password, so that the relay cannot read the map.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
 - When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the

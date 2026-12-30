@@ -2,12 +2,14 @@
 
 use crate::app::Editor;
 use crate::documents::Document;
-use crate::settings::NAME_LENGTH;
+use crate::settings::{ADDRESS_LENGTH, NAME_LENGTH};
 use crate::smooth::{INTERVAL, Track};
 use crate::widgets::checkbox;
 use ddmap::Id;
 use eframe::egui::*;
 use session::net::*;
+use session::relay::{is_code, pretty_code};
+use session::relay_host::RelayLogin;
 use session::{Op, Session};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -93,6 +95,8 @@ pub struct Coop {
     retry: Option<Instant>,
     failed: u32,
     server: Option<Server>,
+    /// The address of the relay, if this one hosts through it
+    relay: Option<String>,
     /// Own client number, while connected
     id: Option<u32>,
     /// Whose view is shown, and where it was last
@@ -171,6 +175,8 @@ pub struct Form {
     pub open: bool,
     address: String,
     password: String,
+    /// Not remembered, as the settings are not a safe place for it
+    relay_password: String,
     /// Whether new guests can edit when hosting
     guests_can_edit: bool,
 }
@@ -181,6 +187,7 @@ impl Default for Form {
             open: false,
             address: String::new(),
             password: String::new(),
+            relay_password: String::new(),
             guests_can_edit: true,
         }
     }
@@ -192,6 +199,8 @@ pub fn peer_color(id: u32) -> Color32 {
 
 impl Editor {
     fn connect(&mut self, address: String, host: Option<Server>) {
+        let relayed = host.as_ref().is_some_and(|h| h.relay_status().is_some());
+        let relay = relayed.then(|| self.settings.relay_address.trim().to_owned());
         let document = host.is_some().then_some(self.doc.id);
         let login = Login {
             name: self.settings.coop_name.clone(),
@@ -210,6 +219,7 @@ impl Editor {
             retry: None,
             failed: 0,
             server: host,
+            relay,
             id: None,
             following: None,
             can_edit: true,
@@ -234,12 +244,20 @@ impl Editor {
         } else {
             Ipv4Addr::UNSPECIFIED
         };
-        match Server::start(
-            self.doc.session.map().clone(),
-            interface,
-            port,
-            form.password.clone(),
-        ) {
+        let (map, password) = (self.doc.session.map().clone(), form.password.clone());
+        let server = if self.settings.use_relay {
+            let login = RelayLogin {
+                address: self.settings.relay_address.trim().to_owned(),
+                password: form.relay_password.clone(),
+            };
+            let ctx = self.ctx.clone();
+            Server::start_relayed(map, password, login, move || ctx.request_repaint())
+                .map_err(|e| format!("Could not host: {e}"))
+        } else {
+            Server::start(map, interface, port, password)
+                .map_err(|e| format!("Could not host on port {port}: {e}"))
+        };
+        match server {
             Ok(server) => {
                 server.set_guest_access(self.coop_form.guests_can_edit);
                 let address = format!("127.0.0.1:{}", server.port());
@@ -247,7 +265,7 @@ impl Editor {
                 self.doc.session.go_online();
                 self.connect(address, Some(server));
             }
-            Err(e) => self.notify(format!("Could not host on port {port}: {e}")),
+            Err(problem) => self.notify(problem),
         }
     }
 
@@ -276,7 +294,19 @@ impl Editor {
         Some(&mut self.document_mut(document)?.session)
     }
 
+    /// Stops hosting if the relay did not even let it start.
+    fn check_relay(&mut self) {
+        let server = self.coop.as_ref().and_then(|c| c.server.as_ref());
+        let status = server.and_then(Server::relay_status);
+        let failed = status.filter(|s| s.has_failed && s.code.is_none());
+        if let Some(problem) = failed.and_then(|s| s.problem) {
+            self.leave_coop();
+            self.notify(format!("Could not host through the relay: {problem}"));
+        }
+    }
+
     pub fn update_coop(&mut self) {
+        self.check_relay();
         while let Some(message) = self.coop.as_ref().and_then(|c| c.client.poll()) {
             let coop = self.coop.as_mut().unwrap();
             match message {
@@ -514,20 +544,53 @@ impl Editor {
             ui.end_row();
         });
         ui.separator();
+        checkbox(ui, &mut settings.use_relay, "Host through a relay");
+        if settings.use_relay {
+            Grid::new("relay").num_columns(2).show(ui, |ui| {
+                ui.label("Relay address");
+                ui.add(
+                    TextEdit::singleline(&mut settings.relay_address)
+                        .hint_text("address:port")
+                        .char_limit(ADDRESS_LENGTH),
+                );
+                ui.end_row();
+                ui.label("Relay password");
+                ui.add(
+                    TextEdit::singleline(&mut form.relay_password)
+                        .password(true)
+                        .char_limit(128),
+                );
+                ui.end_row();
+            });
+        }
+        let ready = !settings.use_relay
+            || [
+                &settings.relay_address,
+                &form.relay_password,
+                &form.password,
+            ]
+            .iter()
+            .all(|t| !t.trim().is_empty());
         ui.horizontal(|ui| {
-            ui.label("Port");
-            ui.add(DragValue::new(&mut settings.coop_port).range(1024..=65535));
-            host = ui.button("Host this map").clicked();
+            if !settings.use_relay {
+                ui.label("Port");
+                ui.add(DragValue::new(&mut settings.coop_port).range(1024..=65535));
+            }
+            let button = eframe::egui::Button::new("Host this map");
+            host = ui.add_enabled(ready, button).clicked();
         });
         checkbox(ui, &mut form.guests_can_edit, "Guests can edit");
         ui.small("Only this map is shared, not the ones in other tabs.");
-        ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone who has it can join, and it protects the connection.");
+        ui.small(match settings.use_relay {
+            true => "Everybody connects to the relay, so no port has to be forwarded and nobody in the session sees your IP address. Others need the code you get and the password at the top, but not the one of the relay.",
+            false => "Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone who has it can join, and it protects the connection.",
+        });
         ui.separator();
         ui.horizontal(|ui| {
             ui.add(
                 TextEdit::singleline(&mut form.address)
-                    .hint_text("address:port")
-                    .desired_width(120.0),
+                    .hint_text("address:port or invite")
+                    .desired_width(140.0),
             );
             let ready = !form.address.trim().is_empty();
             join = ui
@@ -542,7 +605,13 @@ impl Editor {
             self.host();
         }
         if join {
-            self.connect(self.coop_form.address.clone(), None);
+            let address = self.coop_form.address.trim();
+            let relay = self.settings.relay_address.trim();
+            let address = match is_code(address) && !relay.is_empty() {
+                true => format!("{relay}/{address}"),
+                false => address.to_owned(),
+            };
+            self.connect(address, None);
         }
     }
 
@@ -553,16 +622,42 @@ impl Editor {
         let name = tab.map(|tab| self.tab_names().swap_remove(tab));
         let mut show = false;
         let Some(coop) = &mut self.coop else { return };
+        let relayed = coop.server.as_ref().and_then(Server::relay_status);
         match (&coop.server, coop.id) {
             (_, None) if coop.resume.is_some() => {
                 ui.label("Connection lost. Reconnecting...");
                 ui.small("You can go on. The others get your changes once the connection is back.")
             }
             (_, None) => ui.label("Connecting..."),
+            (Some(_), _) if relayed.is_some() => ui.label("Hosting through a relay"),
             (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
             (None, _) if !coop.can_edit => ui.label("Connected. You can only watch."),
             (None, _) => ui.label("Connected"),
         };
+        if let (Some(status), Some(relay)) = (relayed, &coop.relay) {
+            match &status.code {
+                Some(code) => {
+                    let code = pretty_code(code);
+                    ui.horizontal(|ui| {
+                        ui.label("Code:");
+                        ui.strong(&code);
+                        if ui.small_button("Copy invite").clicked() {
+                            ui.ctx().copy_text(format!("{relay}/{code}"));
+                        }
+                    });
+                    ui.small("The invite is what others enter to join. They also need the password of the session.");
+                }
+                None => drop(ui.label("Connecting to the relay...")),
+            }
+            if let Some(problem) = &status.problem {
+                let again = if status.has_failed {
+                    ""
+                } else {
+                    " Trying again..."
+                };
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{problem}{again}"));
+            }
+        }
         if let Some(name) = name {
             ui.horizontal(|ui| {
                 ui.label(format!("Shared map: {name}"));
