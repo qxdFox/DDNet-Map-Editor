@@ -877,7 +877,9 @@ dependencies = [
  "skrifa",
  "unsafe-libopus",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
+ "zbus",
 ]
 
 [[package]]

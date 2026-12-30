@@ -25,9 +25,12 @@ fn text(ui: &Ui, rect: Rect, align: Align2, text: &str, color: Color32) {
 }
 
 /// A row with a name and something to enter
+/// The width of the labels in front of fields
+const LABEL: f32 = 65.0;
+
 fn field(ui: &mut Ui, name: &str, tooltip: &str, edit: impl Widget) -> Response {
     let mut rect = row(ui);
-    let label = rect.cut_left(65.0);
+    let label = rect.cut_left(LABEL);
     text(ui, label, Align2::LEFT_CENTER, name, Color32::WHITE);
     let response = ui.put(rect, edit);
     if response.hovered() {
@@ -68,6 +71,7 @@ fn access(ui: &mut Ui, guests_can_edit: &mut bool, locked: &mut bool) -> bool {
 
 impl Editor {
     pub fn coop_window(&mut self) {
+        self.load_relay_key();
         if !self.coop_form.open {
             return;
         }
@@ -154,6 +158,18 @@ impl Editor {
                 let password = line(&mut form.relay_password, 128).password(true);
                 let tooltip = "Only needed to host. Do not give it to your guests.";
                 field(ui, "Relay key", tooltip, password);
+                ui.horizontal(|ui| {
+                    ui.add_space(LABEL);
+                    let remember = checkbox(ui, &mut settings.remember_relay_key, "Remember");
+                    if remember.hovered() {
+                        let tooltip = "Keeps the relay key in the password store of your system.";
+                        set_tooltip(ui.ctx(), tooltip);
+                    }
+                    if remember.changed() && !settings.remember_relay_key {
+                        let ctx = ui.ctx().clone();
+                        form.key_store.forget(move || ctx.request_repaint());
+                    }
+                });
             } else {
                 let port = DragValue::new(&mut settings.coop_port).range(1024..=65535);
                 let tooltip = "The TCP port to forward to this computer.";

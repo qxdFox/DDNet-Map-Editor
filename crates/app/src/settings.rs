@@ -58,6 +58,8 @@ pub struct Settings {
     /// Whether maps are hosted through the relay
     pub use_relay: bool,
     pub relay_address: String,
+    /// Whether the password store of the system has the key of the relay
+    pub remember_relay_key: bool,
     pub keys: Keybinds,
     /// Numbers that are used instead of those from DDNet
     pub ddnet: BTreeMap<String, i32>,
@@ -92,6 +94,7 @@ impl Default for Settings {
             coop_port: session::net::DEFAULT_PORT as u32 + cfg!(feature = "script") as u32 * 95,
             use_relay: false,
             relay_address: String::new(),
+            remember_relay_key: false,
             keys: Default::default(),
             ddnet: Default::default(),
         }
@@ -106,7 +109,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 24] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 25] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -142,6 +145,7 @@ impl Settings {
                 "relay_address",
                 Text(&mut self.relay_address, ADDRESS_LENGTH),
             ),
+            ("remember_relay_key", Switch(&mut self.remember_relay_key)),
         ]
     }
 

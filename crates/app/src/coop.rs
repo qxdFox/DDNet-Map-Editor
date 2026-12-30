@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::documents::Document;
+use crate::key_store::{Answer, KeyStore};
 use crate::smooth::{INTERVAL, Track};
 use ddmap::Id;
 use eframe::egui::*;
@@ -194,8 +195,11 @@ pub struct Form {
     joining: bool,
     address: String,
     password: String,
-    /// Not remembered, as the settings are not a safe place for it
+    /// Never in the settings, as they are not a safe place for it
     relay_password: String,
+    key_store: KeyStore,
+    /// Whether the relay has not said yet if the key is right
+    tries_key: bool,
     /// Whether new guests can edit when hosting
     guests_can_edit: bool,
     /// Whether new guests have to wait until the host lets them in
@@ -210,6 +214,8 @@ impl Default for Form {
             address: String::new(),
             password: String::new(),
             relay_password: String::new(),
+            key_store: KeyStore::default(),
+            tries_key: false,
             guests_can_edit: true,
             locked: false,
         }
@@ -262,6 +268,32 @@ impl Editor {
         });
     }
 
+    /// Gets the key of the relay out of the password store, if it should be there.
+    fn load_relay_key(&mut self) {
+        let form = &mut self.coop_form;
+        let is_wanted = form.open && !form.joining && self.settings.use_relay;
+        if is_wanted && self.settings.remember_relay_key {
+            let ctx = self.ctx.clone();
+            form.key_store.load(move || ctx.request_repaint());
+        }
+        match form.key_store.answer() {
+            // What was typed in the meantime is newer.
+            Some(Answer::Key(key)) if form.relay_password.is_empty() => form.relay_password = key,
+            Some(Answer::Problem(problem)) => self.notify(problem),
+            _ => {}
+        }
+    }
+
+    /// The relay has accepted the key.
+    fn save_relay_key(&mut self) {
+        let form = &mut self.coop_form;
+        if std::mem::take(&mut form.tries_key) && self.settings.remember_relay_key {
+            let ctx = self.ctx.clone();
+            let wake = move || ctx.request_repaint();
+            form.key_store.save(&form.relay_password, wake);
+        }
+    }
+
     fn host(&mut self) {
         self.doc.session.end_group();
         let form = &self.coop_form;
@@ -287,6 +319,7 @@ impl Editor {
         };
         match server {
             Ok(server) => {
+                self.coop_form.tries_key = self.settings.use_relay;
                 server.set_guest_access(self.coop_form.guests_can_edit);
                 server.set_locked(self.coop_form.locked);
                 let address = format!("127.0.0.1:{}", server.port());
@@ -439,6 +472,9 @@ impl Editor {
     fn check_relay(&mut self) {
         let server = self.coop.as_ref().and_then(|c| c.server.as_ref());
         let status = server.and_then(Server::relay_status);
+        if status.as_ref().is_some_and(|s| s.code.is_some()) {
+            self.save_relay_key();
+        }
         let failed = status.filter(|s| s.has_failed && s.code.is_none());
         if let Some(problem) = failed.and_then(|s| s.problem) {
             self.leave_coop();

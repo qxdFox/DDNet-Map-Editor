@@ -29,6 +29,13 @@ unsafe-libopus = "0.2"
 ogg = "0.9"
 cpal = "0.16"
 
+# The password stores, see src/key_store.rs. macOS needs nothing for its own.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
 [features]
 # Runs the input script in the file DDMAP_SCRIPT points to, see src/script.rs.
 script = []

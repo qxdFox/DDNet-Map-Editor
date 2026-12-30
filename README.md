@@ -231,6 +231,8 @@ somebody else has painted since.
   hosting. This needs the address and password (**Relay key**) of a [relay](docs/RELAY.md) that somebody runs. **Copy
   invite** then copies what the others enter to join. They need the password of your session, but not the
   one of the relay. Hosting through a relay always needs a password, so that the relay cannot read the map.
+  With **Remember**, the relay key is kept in the password store of your system: the Credential Manager of
+  Windows, the keychain of macOS, or GNOME Keyring, KWallet and the like on Linux.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
 - When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the

@@ -28,6 +28,7 @@ mod history;
 mod images;
 mod ingame;
 mod items;
+mod key_store;
 mod keybinds;
 mod keys;
 mod layer_list;
