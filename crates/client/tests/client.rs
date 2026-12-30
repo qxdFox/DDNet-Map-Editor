@@ -329,7 +329,7 @@ fn the_console_completes_names() {
 #[test]
 fn settings_without_effect_are_silent_and_never_suggested() {
     let mut c = client(&[]);
-    c.run("cl_showfps 1; toggle cl_showfps 0 1; +toggle cl_nameplates 0 1; reset cl_showfps; screenshot");
+    c.run("cl_showfps 1; toggle cl_showfps 0 1; +toggle cl_nameplates_clan 0 1; reset cl_showfps; screenshot");
     assert!(c.lines.is_empty(), "{:?}", c.lines);
     assert!(c.complete("cl_showfps").names.is_empty());
     assert!(

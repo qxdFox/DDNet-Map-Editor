@@ -14,6 +14,9 @@ bytemuck = { version = "1", features = ["derive"] }
 eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "x11", "wayland"] }
 # To see keys before egui does, in the same version
 winit = { version = "0.30", default-features = false }
+# Letters of names as sharp as in DDNet
+skrifa = "0.50"
+ab_glyph_rasterizer = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rayon.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

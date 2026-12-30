@@ -7,6 +7,8 @@ int	cl_antiping_weapons	1	0	1	Predict weapon projectiles (only enabled if cl_ant
 int	cl_antiping_smooth	0	0	1	Make the prediction of other player's movement smoother
 int	cl_prediction_margin	10	1	300	Prediction margin in ms (adds latency, can reduce lag from ping jumps)
 int	cl_sub_tick_aiming	0	0	1	Send aiming data at sub-tick accuracy
+int	cl_nameplates	1	0	1	Show name plates
+int	cl_nameplates_size	50	-50	100	Size of the name plates
 int	cl_nameplates_offset	30	10	50	The size of the gap between the tee and the name plate
 int	cl_autoswitch_weapons	1	0	1	Auto switch weapon on pickup
 int	cl_eye_wheel	1	0	1	Show eye wheel along together with emotes

@@ -1,13 +1,15 @@
 //! What is above a tee: its name and the keys that are pressed. This follows `nameplates.cpp`.
 
+use crate::camera::screen_size;
 use crate::canvas::Transform;
 use crate::tee::Pictures;
 use client::Client;
 use eframe::egui::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
-const FONT: f32 = 18.0;
 const PADDING: f32 = 5.0;
+/// Names stay readable from far away, in points.
+const SMALLEST: f32 = 8.0;
 
 /// Whether somebody goes left, jumps and goes right
 pub type Keys = [bool; 3];
@@ -21,15 +23,20 @@ pub struct Plates {
     /// As in `cl_show_direction`: of nobody, others, everyone or only oneself
     directions: i64,
     size: f32,
+    shows_names: bool,
+    font: f32,
     offset: f32,
 }
 
 impl Plates {
     pub fn new(client: &Client) -> Self {
         let number = |name| client.variables.number(name) as f32;
+        let size = |name| 18.0 + 20.0 * number(name) / 100.0;
         Self {
             directions: client.variables.number("cl_show_direction"),
-            size: 18.0 + 20.0 * number("cl_direction_size") / 100.0,
+            size: size("cl_direction_size"),
+            shows_names: client.variables.is_on("cl_nameplates"),
+            font: size("cl_nameplates_size"),
             offset: number("cl_nameplates_offset"),
         }
     }
@@ -67,23 +74,20 @@ impl Plates {
             }
             bottom -= size * 1.5;
         }
-        if let Some((name, color)) = name {
-            // It stays readable from far away and must not cover the arrows then.
-            let size = (FONT / t.scale()).clamp(8.0, 40.0);
-            let height = size + PADDING / t.scale();
-            let at = t.screen([tee.x, bottom]) - vec2(0.0, height / 2.0);
-            draw_name(painter, at, size, name, color);
-        }
+        let Some((name, color)) = name.filter(|_| self.shows_names) else {
+            return;
+        };
+        // DDNet makes the letters for the normal zoom. They are scaled at any other.
+        let ctx = painter.ctx();
+        let window = t.window.size();
+        let pixels = window.y * ctx.pixels_per_point() / screen_size(window.x / window.y)[1];
+        let size = (self.font * pixels).floor().max(1.0);
+        let picture = pictures.names.get(ctx, name, size as u32);
+        let height = (size / pixels / t.scale()).max(SMALLEST);
+        let middle = (height + PADDING / t.scale()) / 2.0;
+        let at = t.screen([tee.x, bottom]) - vec2(0.0, middle);
+        picture.draw(painter, at, height / size, color);
     }
-}
-
-fn draw_name(painter: &Painter, at: Pos2, size: f32, name: &str, color: Color32) {
-    let font = FontId::proportional(size);
-    let draw = |at, color| painter.text(at, Align2::CENTER_CENTER, name, font.clone(), color);
-    for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-        draw(at + vec2(x, y), Color32::from_black_alpha(100));
-    }
-    draw(at, color);
 }
 
 #[cfg(test)]

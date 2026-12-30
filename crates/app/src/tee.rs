@@ -2,6 +2,7 @@
 
 use crate::app::load_texture;
 use crate::canvas::Transform;
+use crate::name_picture::NamePictures;
 use eframe::egui::*;
 use physics::{Core, Eyes, HookState, Weapon};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -134,6 +135,7 @@ pub struct Pictures {
     extras: TextureHandle,
     emoticons: TextureHandle,
     arrow: TextureHandle,
+    pub names: NamePictures,
 }
 
 /// The angle of the hammer and the ninja sword while swinging
@@ -296,6 +298,7 @@ impl Pictures {
             extras: load("extras"),
             emoticons: load("emoticons"),
             arrow: load("arrow"),
+            names: NamePictures::default(),
         }
     }
 

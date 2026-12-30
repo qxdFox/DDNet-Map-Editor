@@ -7,10 +7,8 @@ int	cl_touch_controls	0	0	1	Enable ingame touch controls
 int	cl_back_button	0	0	1	Show draggable virtual back button
 int	cl_back_button_x	5000	0	1000000	Relative X position of the draggable back button
 int	cl_back_button_y	5000	0	1000000	Relative Y position of the draggable back button
-int	cl_nameplates	1	0	1	Show name plates
 int	cl_nameplates_always	1	0	1	Always show name plates regardless of distance
 int	cl_nameplates_teamcolors	1	0	1	Use team colors for name plates
-int	cl_nameplates_size	50	-50	100	Size of the name plates
 int	cl_nameplates_clan	0	0	1	Show clan names in name plates
 int	cl_nameplates_clan_size	30	-50	100	Size of the clan name in name plates
 int	cl_nameplates_ids	0	0	1	Show client IDs in name plates
