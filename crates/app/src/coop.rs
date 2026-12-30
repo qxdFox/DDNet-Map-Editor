@@ -658,6 +658,7 @@ impl Editor {
             return;
         }
         let shown = self.shown_coop().is_some();
+        let is_typing = self.chat.is_open();
         let ops = self.shared_session().map(Session::take_outbox);
         let brush = self.selected_brush().filter(|_| shown);
         let held = brush.map(|b| Held::new(&b.tiles));
@@ -675,10 +676,15 @@ impl Editor {
         // The others do not see what happens on maps that are not shared.
         let cursor = match shown {
             // The view can also change while the mouse is somewhere else.
-            true => cursor.or(coop.last_cursor).map(|c| Cursor { view, ..c }),
+            true => cursor.or(coop.last_cursor).map(|c| Cursor {
+                view,
+                is_typing,
+                ..c
+            }),
             false => coop.last_cursor.map(|c| Cursor {
                 layer: None,
                 tool: Tool::Away,
+                is_typing,
                 ..c
             }),
         };

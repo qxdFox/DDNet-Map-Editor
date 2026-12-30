@@ -7,7 +7,7 @@ use crate::effects::{Doing, Effects, Order};
 use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
 use crate::name_plate::{self, Plates};
-use crate::play::{TeeName, mix};
+use crate::play::{Presence, TeeName, mix};
 use crate::tee::{Look, Pictures};
 use client::Client;
 use eframe::egui::*;
@@ -104,6 +104,7 @@ impl Moment<'_> {
             ),
             direction,
             frozen: new.is_frozen,
+            spectates: false,
             weapon: new.weapon,
             // It is only fired after this moment.
             since_shot: if since_shot < 0.0 { 1000.0 } else { since_shot },
@@ -217,7 +218,7 @@ impl Watched {
         }
     }
 
-    fn draw(&self, painter: &Painter, t: &Transform) {
+    fn draw(&self, painter: &Painter, t: &Transform, presence: &Presence) {
         let Some(moment) = self.moment() else { return };
         let shown = &mut *self.effects.borrow_mut();
         self.update_effects(shown, &moment, t);
@@ -240,7 +241,10 @@ impl Watched {
                 items::draw_bullet(painter, t, &self.pictures, bullet.weapon, at, way, seconds);
             }
         }
-        let tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
+        let mut tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
+        for (tee, (_, look, _)) in &mut tees {
+            presence.change_look(tee.id as usize, look);
+        }
         for (_, (core, look, hook)) in &tees {
             if let Some(hook) = hook {
                 self.pictures.draw_hook(painter, t, core, look, *hook);
@@ -248,6 +252,8 @@ impl Watched {
         }
         for (tee, (core, look, _)) in &tees {
             self.pictures.draw_tee(painter, t, core, look);
+            let id = tee.id as usize;
+            presence.draw(painter, t, &self.pictures, id, look.position);
             if let Some((picture, age)) = tee.emote {
                 let age = moment.age(age);
                 self.pictures
@@ -310,7 +316,7 @@ impl Editor {
         let client = self.ddnet.as_ref();
         let shows = client.is_some_and(|c| c.variables.is_on("cl_freeze_stars"));
         watched.effects.borrow_mut().effects.shows_freezing = shows;
-        watched.draw(painter, t);
+        watched.draw(painter, t, &self.presence());
         painter.ctx().request_repaint();
     }
 

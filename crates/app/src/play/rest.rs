@@ -1,7 +1,7 @@
 //! Goes back and forth between testing and editing. The game goes on in the editor, without keys,
 //! where its tee can be carried around with the mouse.
 
-use super::{MAX_TICKS, Play, TICK, TeeName};
+use super::{MAX_TICKS, Play, Presence, TICK, TeeName};
 use crate::app::Editor;
 use crate::canvas::Transform;
 use crate::coop::peer_color;
@@ -45,6 +45,11 @@ impl Rest {
     pub(super) fn together(&mut self) -> Option<&mut Play> {
         let game = self.game.as_deref_mut();
         game.filter(|p| p.together.is_some())
+    }
+
+    /// The own tee
+    pub(super) fn id(&self) -> Option<usize> {
+        Some(self.game.as_ref()?.ids[0])
     }
 
     pub fn is_together(&self) -> bool {
@@ -127,7 +132,13 @@ impl Play {
     }
 
     /// Only what belongs to the tees, as the editor draws the rest of the map itself
-    fn draw_rest(&mut self, painter: &Painter, t: &Transform, client: &Client) {
+    fn draw_rest(
+        &mut self,
+        painter: &Painter,
+        t: &Transform,
+        client: &Client,
+        presence: &Presence,
+    ) {
         let seconds = self.drawn.elapsed().as_secs_f32();
         self.drawn = Instant::now();
         let [x, y, w, h] = t.view;
@@ -142,7 +153,7 @@ impl Play {
                 self.effects.tee(&doing);
             }
         }
-        self.draw(painter, t, client, true);
+        self.draw(painter, t, client, presence, true);
     }
 }
 
@@ -291,8 +302,9 @@ impl Editor {
     }
 
     pub fn draw_rest(&mut self, painter: &Painter, t: &Transform) {
+        let presence = self.presence();
         if let (Some(play), Some(client)) = (&mut self.doc.rest.game, &self.ddnet) {
-            play.draw_rest(painter, t, client);
+            play.draw_rest(painter, t, client, &presence);
         }
     }
 }

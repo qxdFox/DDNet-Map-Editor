@@ -125,6 +125,15 @@ pub enum Tool {
     Quads,
     /// Testing the map, where the position is that of the tee
     Play,
+    /// The same, while looking around with the free camera
+    Spectate,
+}
+
+impl Tool {
+    /// Whether somebody tests the map
+    pub fn is_test(self) -> bool {
+        matches!(self, Self::Play | Self::Spectate)
+    }
 }
 
 /// Which part of the map somebody sees
@@ -146,6 +155,8 @@ pub struct Cursor {
     pub target: [f32; 2],
     pub layer: Option<Id>,
     pub tool: Tool,
+    /// Whether the chat is open to write something
+    pub is_typing: bool,
     pub view: View,
 }
 

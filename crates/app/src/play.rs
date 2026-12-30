@@ -7,10 +7,12 @@ mod early;
 mod emotes;
 mod hook_lines;
 mod hud;
+mod presence;
 pub mod rest;
 mod smoothing;
 mod sounds;
 mod together;
+pub use presence::Presence;
 pub use together::Joining;
 
 use crate::app::Editor;
@@ -356,7 +358,14 @@ impl Play {
 
     /// Everything of the game that is between the background and the foreground of the map. The
     /// editor draws what belongs to the map itself.
-    fn draw(&self, painter: &Painter, t: &Transform, client: &Client, in_editor: bool) {
+    fn draw(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        client: &Client,
+        presence: &Presence,
+        in_editor: bool,
+    ) {
         for order in Order::BEHIND {
             self.effects.draw(painter, t, &self.pictures, order);
         }
@@ -402,7 +411,11 @@ impl Play {
         for id in tees.iter().filter(|_| !in_editor) {
             self.draw_hook_line(painter, t, client, *id, &positions);
         }
-        let look = |id| Some((self.shown_core(id)?, self.look(client, id)?));
+        let look = |id| {
+            let mut look = self.look(client, id)?;
+            presence.change_look(id, &mut look);
+            Some((self.shown_core(id)?, look))
+        };
         for id in &tees {
             if let (Some((core, look)), Some(hook)) = (look(*id), self.hook(*id)) {
                 self.pictures.draw_hook(painter, t, core, &look, hook);
@@ -412,6 +425,7 @@ impl Play {
             if let Some((core, look)) = look(*id) {
                 self.pictures.draw_tee(painter, t, core, &look);
                 self.draw_emoticon(painter, t, *id, look.position);
+                presence.draw(painter, t, &self.pictures, *id, look.position);
             }
         }
         if self.shows_hitboxes && !in_editor {
@@ -1156,7 +1170,7 @@ impl Editor {
             }
         }
         let Some(play) = &self.play else { return };
-        play.draw(&painter, &t, client, false);
+        play.draw(&painter, &t, client, &self.presence(), false);
         show(in_front);
         let white = names
             .iter()
@@ -1217,11 +1231,16 @@ impl Editor {
         }
         // Where the tee is, or the free camera
         let position = play.position;
+        let tool = match play.is_free {
+            true => Tool::Spectate,
+            false => Tool::Play,
+        };
         self.canvas.cursor = Some(Cursor {
             position: position.into(),
             target: position.into(),
             layer: None,
-            tool: Tool::Play,
+            tool,
+            is_typing: false,
             view: self.doc.camera.shared(None),
         });
         let menu = play.menu;
@@ -1342,6 +1361,7 @@ impl Play {
             moved: to_egui(core.position - old.position),
             direction: self.aim(client, id).normalized(),
             frozen: info.freeze_ticks > 0 || info.deep_frozen,
+            spectates: false,
             weapon: info.weapons.active,
             since_shot: state.shot_age as f32 - 1.0 + progress,
             random: state.tick as usize,

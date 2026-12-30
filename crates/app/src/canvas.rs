@@ -354,6 +354,7 @@ impl Editor {
                     target: world.world(mouse),
                     layer: self.doc.selected,
                     tool,
+                    is_typing: false,
                     view: self.doc.camera.shared(self.following()),
                 },
             }
@@ -922,7 +923,7 @@ impl Editor {
     fn draw_peers(&self, painter: &Painter, game: &Transform) {
         for (id, peer) in self.other_peers() {
             // Those who test the map have a tee instead.
-            let Some(cursor) = peer.cursor.filter(|c| c.tool != Tool::Play) else {
+            let Some(cursor) = peer.cursor.filter(|c| !c.tool.is_test()) else {
                 continue;
             };
             let at = self.peer_place(&cursor, game);
@@ -939,6 +940,7 @@ impl Editor {
                 None => peer.name.clone(),
             };
             let text = match cursor.tool {
+                _ if cursor.is_typing => format!("{text}: writing"),
                 Tool::Pick => format!("{text}: picking tiles"),
                 _ => text,
             };

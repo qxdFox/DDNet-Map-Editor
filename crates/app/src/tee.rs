@@ -120,6 +120,8 @@ pub struct Look {
     pub direction: Vec2,
     /// DDNet shows frozen tees as ninjas, without a weapon.
     pub frozen: bool,
+    /// Whether the player only looks around at the moment
+    pub spectates: bool,
     pub weapon: Weapon,
     /// Ticks since the last shot
     pub since_shot: f32,
@@ -133,6 +135,7 @@ pub struct Pictures {
     game: Picture,
     skin: Picture,
     frozen: Picture,
+    spectator: Picture,
     particles: Picture,
     extras: Picture,
     emoticons: Picture,
@@ -301,6 +304,7 @@ impl Pictures {
             game,
             skin: load("skins/default"),
             frozen: load("skins/x_ninja"),
+            spectator: load("skins/x_spec"),
             particles,
             extras,
             emoticons,
@@ -429,6 +433,7 @@ impl Pictures {
             moved: Vec2::ZERO,
             direction: vec2(-1.0, 0.0),
             frozen: false,
+            spectates: false,
             weapon: Weapon::Hammer,
             since_shot: 1000.0,
             random: 0,
@@ -567,7 +572,9 @@ impl Pictures {
         angle: f32,
         tint: Color32,
     ) {
-        let skin = if look.frozen || look.weapon == Weapon::Ninja {
+        let skin = if look.spectates {
+            &self.spectator
+        } else if look.frozen || look.weapon == Weapon::Ninja {
             &self.frozen
         } else {
             &self.skin
@@ -576,7 +583,7 @@ impl Pictures {
     }
 
     pub fn draw_tee(&self, painter: &Painter, t: &Transform, core: &Core, look: &Look) {
-        if !look.frozen {
+        if !look.frozen && !look.spectates {
             self.draw_weapon(painter, t, look);
         }
         self.draw_body(painter, t, core, look);
@@ -660,6 +667,7 @@ mod tests {
                 speed,
                 direction: vec2(1.0, 0.0),
                 frozen: false,
+                spectates: false,
                 weapon: Weapon::Gun,
                 since_shot: 100.0,
                 random: 0,

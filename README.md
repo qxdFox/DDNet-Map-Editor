@@ -205,6 +205,7 @@ somebody else has painted since.
   changed. Dots in the layer list show who works on which layer.
 - The host can go to the tab of another map and click **Share this map** in the Coop window. Everybody stays and gets
   it in a new tab, and the map from before stays open.
+- Three dots next to a tee mean that its player writes something, and a dashed circle that they look around with `/spec`.
 - Bars at the edge of the map show in the colors of the others where they are: their tee while they test, or their cursor.
 - Click a name in the Coop window to go there. The eye next to it follows somebody, so you see the same
   until you move or zoom the view yourself.
@@ -255,7 +256,7 @@ Every push to `main` and every pull request is built and tested on Windows, macO
 
 The physics in `crates/physics` are a port of DDNet's code, under the same license as the files in
 `assets`. These are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts
-have licenses of their own. The skin `default` is by Magnus Auvinen (zlib license), and `x_ninja` is
+have licenses of their own. The skin `default` is by Magnus Auvinen (zlib license), and `x_ninja` and `x_spec` are
 from DDNet's skins ([CC-BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). The sounds in `assets/audio`
 are from DDNet as well, unchanged and under the same CC-BY-SA 3.0. The behaviour of the editor and the map format follow DDNet's source
 code.

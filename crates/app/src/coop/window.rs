@@ -396,9 +396,10 @@ impl Coop {
             }
 
             let follows = self.id.is_some() && cursor.is_some_and(|c| c.view.following == self.id);
-            let plays = cursor.is_some_and(|c| c.tool == Tool::Play);
+            let tool = cursor.map(|c| c.tool);
             let state = match (follows, peer.can_edit, peer.latency) {
-                _ if plays => "testing".into(),
+                _ if tool == Some(Tool::Play) => "testing".into(),
+                _ if tool == Some(Tool::Spectate) => "spectating".into(),
                 (true, ..) => "follows you".into(),
                 (_, false, _) if server.is_none() => "watches".into(),
                 (_, _, Some(ping)) => format!("{ping} ms"),
