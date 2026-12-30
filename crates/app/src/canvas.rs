@@ -12,7 +12,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, vec2,
 };
 use eframe::egui_wgpu::Callback;
-use session::brush::{Brush, paint};
+use session::brush::{Brush, brushes_for, grab_layers, paint};
 use session::net::{Cursor, Tool};
 use std::collections::HashMap;
 
@@ -48,6 +48,8 @@ pub struct State {
     pub quads: crate::quads::State,
     pub paths: crate::paths::State,
     pub ingame: crate::ingame::State,
+    /// All layers with a tile where a layer was selected last, from the top
+    layers_below: Vec<Id>,
     uploaded_brush: Vec<Brush>,
     /// Where Alt was pressed, and the direction in which the brush moves since then
     axis: Option<([f32; 2], Option<usize>)>,
@@ -106,6 +108,13 @@ impl Transform {
 
 pub fn tile_at(world: [f32; 2]) -> [i32; 2] {
     world.map(|v| (v / TILE).floor() as i32)
+}
+
+/// The layer below the selected one, or the first one again after the last
+fn next_layer(layers: &[Id], selected: Option<Id>) -> Option<Id> {
+    let next = selected.and_then(|id| layers.iter().position(|l| *l == id));
+    let next = next.map_or(0, |i| (i + 1) % layers.len());
+    layers.get(next).copied()
 }
 
 /// Tiles touched by the rectangle between two points: x, y, width, height.
@@ -496,7 +505,8 @@ impl Editor {
         }
         if self.canvas.drag == Drag::None && is_free(response) && pressed {
             let painted = self.painted_layers();
-            let fits = |(id, brush): &(Id, Option<&Brush>)| {
+            let fits = |(id, brush): &(Id, Option<usize>)| {
+                let brush = brush.and_then(|i| self.brush.get(i));
                 let tiles = self.doc.session.map().layer(*id).and_then(Layer::tiles);
                 brush.zip(tiles).is_some_and(|(b, t)| b.fits(t.kind))
             };
@@ -534,17 +544,10 @@ impl Editor {
                     false => {
                         let map = self.doc.session.map();
                         let hookthrough = self.painting_rules().hookthrough;
-                        let layers = self.painted_layers().into_iter();
-                        let grab = |(id, _)| {
-                            let [dx, dy] = self.doc.tile_offset(id);
-                            let tiles = map.layer(id)?.tiles()?;
-                            let area = [x - dx, y - dy, w, h];
-                            match tiles.kind {
-                                TilesKind::Game if hookthrough => Brush::grab_game(map, area),
-                                _ => Brush::grab(tiles, area[0], area[1], w, h),
-                            }
-                        };
-                        layers.filter_map(grab).collect()
+                        let layers = self.tile_layers().into_iter();
+                        let layers: Vec<_> =
+                            layers.map(|l| (l.0, self.doc.tile_offset(l.0))).collect();
+                        grab_layers(map, &layers, [x, y, w, h], hookthrough)
                     }
                 };
                 self.picker_pinned = false;
@@ -562,26 +565,28 @@ impl Editor {
         }
     }
 
-    /// The tile layers that are edited together, with the brush for each
-    fn painted_layers(&self) -> Vec<(Id, Option<&Brush>)> {
+    /// The tile layers that are edited together
+    fn tile_layers(&self) -> Vec<(Id, TilesKind)> {
         let map = self.doc.session.map();
         if self.selected_layer().and_then(Layer::tiles).is_none() {
             return vec![];
         }
-        let mut layers = self.doc.selected_layers();
-        layers.retain(|id| map.layer(*id).is_some_and(|l| l.tiles().is_some()));
-        layers.truncate(MAX_BRUSHES);
-        let same = self.brush.len() == layers.len();
-        let brush = |i| self.brush.get(if same { i } else { 0 });
-        let layers = layers.into_iter().enumerate();
-        layers.map(|(i, id)| (id, brush(i))).collect()
+        let layers = self.doc.selected_layers().into_iter();
+        let tiles = layers.filter_map(|id| Some((id, map.layer(id)?.tiles()?.kind)));
+        tiles.take(MAX_BRUSHES).collect()
+    }
+
+    /// The layers that are painted, with the number of the brush for each
+    fn painted_layers(&self) -> Vec<(Id, Option<usize>)> {
+        brushes_for(&self.brush, &self.tile_layers())
     }
 
     /// The brush for the layer that others see as selected
     pub fn selected_brush(&self) -> Option<&Brush> {
         let layers = self.painted_layers().into_iter();
         let mut selected = layers.filter(|l| Some(l.0) == self.doc.selected);
-        selected.next().map_or(self.brush.first(), |l| l.1)
+        let brush = selected.next().and_then(|l| l.1).unwrap_or(0);
+        self.brush.get(brush)
     }
 
     fn paint_at(&mut self, [x, y]: [i32; 2]) {
@@ -598,13 +603,25 @@ impl Editor {
     /// Fills an area of all selected layers, which is given for the first one.
     fn paint_area(&mut self, area: [i32; 4]) {
         let layers = self.painted_layers().into_iter();
-        let layers: Vec<_> = layers.map(|(id, b)| (id, b.cloned())).collect();
+        let brush = |i: Option<usize>| i.and_then(|i| self.brush.get(i)).cloned();
+        let mut layers: Vec<_> = layers.map(|(id, b)| (id, brush(b))).collect();
         self.warn_about_unused(&layers);
+        let map = self.doc.session.map();
+        let kind = |id| map.layer(id).and_then(Layer::tiles).map(|t| t.kind);
+        // Game tiles that follow a normal layer must not replace those that were copied.
+        layers.sort_by_key(|(id, _)| kind(*id).is_some_and(TilesKind::is_physics));
+        let has_own = |k| {
+            let mut brushes = layers.iter().filter(|l| kind(l.0) == Some(k));
+            brushes.any(|l| l.1.as_ref().is_some_and(|b| b.tiles.kind == k))
+        };
+        // Both parts of hookthrough are painted from their own copies then.
+        let is_exact = has_own(TilesKind::Game) && has_own(TilesKind::Front);
         let [x, y, w, h] = area;
         for (layer, brush) in layers {
             let [dx, dy] = self.doc.tile_offset(layer);
             let area = [x - dx, y - dy, w, h];
-            let rules = self.painting_rules();
+            let mut rules = self.painting_rules();
+            rules.hookthrough &= !is_exact;
             let session = &mut self.doc.session;
             paint(session, layer, brush.as_ref(), area, rules);
             self.automap_changed(layer, Some(area));
@@ -614,39 +631,37 @@ impl Editor {
         }
     }
 
-    /// Selects the topmost layer that has a tile under the mouse.
+    /// Selects the topmost layer that has a tile under the mouse. Clicking again selects the one
+    /// below, as the layers of the game are often behind others.
     fn select_layer_at(&mut self, response: &Response) {
         let Some(mouse) = response.interact_pointer_pos().or(response.hover_pos()) else {
             return;
         };
         let window = response.ctx.screen_rect();
         let aspect = window.width() / window.height();
-        let found = self
-            .doc
-            .session
-            .map()
-            .groups
-            .iter()
-            .rev()
-            .find_map(|group| {
+        let doc = &self.doc;
+        let groups = doc.session.map().groups.iter().rev();
+        let found: Vec<Id> = groups
+            .filter(|group| !doc.hidden.contains(&group.id))
+            .flat_map(|group| {
                 let t = Transform {
-                    view: self.doc.camera.view(&group.props, aspect),
+                    view: doc.camera.view(&group.props, aspect),
                     window,
                 };
                 let [x, y] = tile_at(t.world(mouse));
-                let hit = |l: &&Layer| {
+                let hit = move |l: &&Layer| {
                     let tile = l.tiles().and_then(|t| t.get(x, y));
-                    !self.doc.hidden.contains(&l.id) && tile.is_some_and(|c| c.index != 0)
+                    !doc.hidden.contains(&l.id) && tile.is_some_and(|c| c.index != 0)
                 };
-                if self.doc.hidden.contains(&group.id) {
-                    None
-                } else {
-                    group.layers.iter().rev().find(hit)
-                }
-            });
-        if let Some(layer) = found {
-            self.doc.selected = Some(layer.id);
+                group.layers.iter().rev().filter(hit).map(|l| l.id)
+            })
+            .collect();
+        let again = self.canvas.layers_below == found;
+        if let Some(layer) = next_layer(&found, self.doc.selected.filter(|_| again)) {
+            self.doc.select_layers(vec![layer]);
+            self.reveal_selected = true;
         }
+        self.canvas.layers_below = found;
     }
 
     fn tile_look(&self) -> (TilesKind, Option<Id>) {
@@ -748,18 +763,18 @@ impl Editor {
             self.canvas.uploaded_brush.clone_from(&self.brush);
         }
         let layers = self.painted_layers();
-        let several = layers.len() == self.brush.len();
         let size = self.brush_size().unwrap_or_default();
         // Usually one, but groups can be moved by a part of a tile.
         let mut outlines = vec![];
-        for (i, (id, brush)) in layers.into_iter().enumerate() {
+        for (id, number) in layers {
+            let brush = number.and_then(|i| self.brush.get(i));
             let layer = self.doc.session.map().layer(id);
             let tiles = layer.and_then(Layer::tiles).zip(brush);
             let Some((tiles, brush)) = tiles.filter(|(t, b)| b.fits(t.kind)) else {
                 continue;
             };
             let (kind, image) = (tiles.kind, layer.and_then(|l| l.props.image));
-            let id = render::brush(if several { i } else { 0 });
+            let id = render::brush(number.unwrap_or(0));
             let layer_id = layer.map_or(Id(0), |l| l.id);
             let [dx, dy] = self.doc.tile_offset(layer_id);
             let [x, y] = [x - dx, y - dy];
@@ -888,11 +903,11 @@ impl Editor {
                 continue;
             };
             let [x, y] = tile_at(cursor.target);
-            let brush = held.tiles.clone().map(|tiles| Brush { tiles });
+            let brush = held.tiles.clone().map(Brush::from);
             if brush.as_ref().is_some_and(|b| !b.fits(kind)) {
                 continue;
             }
-            if let Some(Brush { mut tiles }) = brush {
+            if let Some(Brush { mut tiles, .. }) = brush {
                 let id = peer_brush(client);
                 if uploaded.get(&client) != Some(&tiles) {
                     renderer.upload_tiles(id, &tiles);
@@ -1035,6 +1050,17 @@ fn draw_numbers(painter: &Painter, t: &Transform, tiles: &Tiles, at: [i32; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_layer_below_the_mouse_gets_selected() {
+        let layers = [Id(5), Id(3), Id(8)];
+        assert_eq!(next_layer(&layers, None), Some(Id(5)));
+        assert_eq!(next_layer(&layers, Some(Id(5))), Some(Id(3)));
+        assert_eq!(next_layer(&layers, Some(Id(8))), Some(Id(5)));
+        // Another one was selected in the list.
+        assert_eq!(next_layer(&layers, Some(Id(1))), Some(Id(5)));
+        assert_eq!(next_layer(&[], Some(Id(1))), None);
+    }
 
     #[test]
     fn lines_have_no_gaps() {

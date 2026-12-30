@@ -28,7 +28,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Space (hold) | Pick tiles from the tileset. On a layer with quads: show its whole image |
 | Ctrl + left or middle mouse button | Move the view (with Shift: the editor offset) |
 | Wheel, `+`, `-`, Home, WASD | Zoom and move |
-| Ctrl + right click | Select the layer under the mouse |
+| Ctrl + right click | Select the layer under the mouse, and with every further click the one below |
 | N, M, R, T | Flip and rotate the brush |
 | Ctrl + 1–0, 1–0 | Store and recall a brush |
 | Shift + wheel | Change the number of tele, switch and tune tiles, or the angle of speedups |

@@ -1,5 +1,5 @@
 use ddmap::*;
-use session::brush::{Brush, Numbers, Rules, add_physics_layer, paint};
+use session::brush::{Brush, Numbers, Rules, add_physics_layer, brushes_for, grab_layers, paint};
 use session::diff::diff;
 use session::history::{History, Recorder};
 use session::{Op, Session};
@@ -483,7 +483,7 @@ fn special_hookthrough_is_selected_and_painted_as_one() {
     paint(&mut s, front, Some(&picked), [2, 0, 1, 1], Rules::default());
     assert_eq!(both(&s, 2), [3, 5]);
     // Selecting it in either layer gets all of it.
-    let from_game = Brush::grab_game(s.map(), [1, 0, 3, 1]).unwrap();
+    let from_game = grab_layers(s.map(), &[(GAME, [0; 2])], [1, 0, 3, 1], true).remove(0);
     assert_eq!(from_game.tiles.get(1, 0).unwrap().index, 5);
     assert_eq!(from_game.tiles.get(0, 0).unwrap().index, 0);
     paint(
@@ -579,7 +579,7 @@ fn brush_transformations_are_consistent() {
             ..Default::default()
         }
     });
-    let original = Brush { tiles };
+    let original = Brush::from(tiles);
     let mut b = original.clone();
     b.rotate_cw();
     assert_eq!((b.tiles.width, b.tiles.height), (2, 3));
@@ -1203,4 +1203,73 @@ fn edits_of_one_person_can_be_reverted() {
     let before = row(&Map::default_map());
     // What was there before, what b has done, and where b has painted over it
     assert_eq!(row(&map), [1, before[1], 6, 8, 9]);
+}
+
+/// Several layers, one of which does not reach to the tiles that are copied
+#[test]
+fn copies_of_several_layers_stay_complete() {
+    let mut s = Session::new(Map::default_map());
+    let tele = add_physics_layer(&mut s, TilesKind::Tele).unwrap();
+    let front = add_physics_layer(&mut s, TilesKind::Front).unwrap();
+    let small = s.new_id();
+    let mut tiles = Tiles::new(TilesKind::Tiles, 3, 3);
+    let cell = |index| Cell {
+        index,
+        ..Default::default()
+    };
+    tiles.set(1, 1, cell(4));
+    let layer = Layer {
+        id: small,
+        props: LayerProps::default(),
+        content: LayerContent::Tiles(tiles),
+    };
+    let group = s.map().groups[0].id;
+    let op = Op::InsertLayer {
+        group,
+        index: 0,
+        layer: Box::new(layer),
+    };
+    assert!(s.edit("", op));
+    // Freeze with a teleporter, and hookthrough on the front layer
+    for (layer, index) in [(GAME, 9), (tele, 26), (front, 5)] {
+        let cells = vec![(8, 8, cell(index))];
+        assert!(s.edit("", Op::SetCells { layer, cells }));
+    }
+    let kind = |s: &Session, id| s.map().layer(id).unwrap().tiles().unwrap().kind;
+    let mut copy = |ids: &[Id], x: i32| {
+        let layers: Vec<_> = ids.iter().map(|id| (*id, [0; 2])).collect();
+        let brushes = grab_layers(s.map(), &layers, [8, 8, 1, 1], true);
+        let kinds: Vec<_> = ids.iter().map(|id| (*id, kind(&s, *id))).collect();
+        let both = ids.contains(&GAME) && ids.contains(&front);
+        let rules = Rules {
+            hookthrough: !both,
+            ..Rules::default()
+        };
+        for (id, brush) in brushes_for(&brushes, &kinds) {
+            paint(
+                &mut s,
+                id,
+                Some(&brushes[brush.unwrap()]),
+                [x, 0, 1, 1],
+                rules,
+            );
+        }
+        [GAME, tele, front, small].map(|id| {
+            let tiles = s.map().layer(id).unwrap().tiles().unwrap();
+            tiles.get(x, 0).unwrap_or_default().index
+        })
+    };
+    assert_eq!(copy(&[small, tele, GAME], 1), [9, 26, 0, 0]);
+    assert_eq!(copy(&[GAME, tele, small], 2), [9, 26, 0, 0]);
+    assert_eq!(copy(&[GAME, front, tele, small], 3), [9, 26, 5, 0]);
+
+    // Another selection gets the first one that fits.
+    let brush = |kind, id| Brush {
+        source: Some((id, 3)),
+        ..Tiles::new(kind, 1, 1).into()
+    };
+    let brushes = [brush(TilesKind::Tele, tele), brush(TilesKind::Game, GAME)];
+    let layers = [(front, TilesKind::Front)];
+    assert_eq!(brushes_for(&brushes, &layers), [(front, Some(1))]);
+    assert_eq!(brushes_for(&[], &layers), [(front, None)]);
 }

@@ -59,6 +59,96 @@ impl Numbers {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Brush {
     pub tiles: Tiles,
+    /// The layer that it was copied from, and how many were selected then
+    pub source: Option<(Id, usize)>,
+}
+
+impl From<Tiles> for Brush {
+    fn from(tiles: Tiles) -> Self {
+        Self {
+            tiles,
+            source: None,
+        }
+    }
+}
+
+/// Copies an area of several layers at once, for each of which it is given where it starts. All of
+/// the copies have the same size, and there is none of layers that do not reach into the area.
+pub fn grab_layers(
+    map: &Map,
+    layers: &[(Id, [i32; 2])],
+    [x, y, w, h]: [i32; 4],
+    hookthrough: bool,
+) -> Vec<Brush> {
+    let tiles = |id| map.layer(id).and_then(Layer::tiles);
+    let parts: Vec<_> = layers
+        .iter()
+        .filter_map(|&(id, [dx, dy])| {
+            let tiles = tiles(id)?;
+            let (left, top) = (x.max(dx), y.max(dy));
+            let right = (x + w).min(dx.saturating_add(tiles.width as i32));
+            let bottom = (y + h).min(dy.saturating_add(tiles.height as i32));
+            let is_inside = left < right && top < bottom;
+            is_inside.then_some((id, tiles, [dx, dy], [left, top, right, bottom]))
+        })
+        .collect();
+    let edges = parts.iter().map(|p| p.3);
+    let Some([left, top, right, bottom]) = edges.reduce(|a, b| {
+        let [left, top] = [0, 1].map(|i| a[i].min(b[i]));
+        let [right, bottom] = [2, 3].map(|i| a[i].max(b[i]));
+        [left, top, right, bottom]
+    }) else {
+        return vec![];
+    };
+    // With both of its layers, special hookthrough is copied as it is.
+    let has_front = parts.iter().any(|p| p.1.kind == TilesKind::Front);
+    let front = map.physics_layer(TilesKind::Front).and_then(Layer::tiles);
+    let front = front.filter(|_| hookthrough && !has_front);
+    let copy = |&(id, from, [dx, dy], _): &(Id, &Tiles, [i32; 2], [i32; 4])| {
+        let size = [right - left, bottom - top].map(|v| v as u32);
+        let front = front.filter(|_| from.kind == TilesKind::Game);
+        let tiles = Tiles::from_fn(from.kind, size[0], size[1], |x, y| {
+            let (x, y) = (left + x as i32 - dx, top + y as i32 - dy);
+            let cell = from.get(x, y).unwrap_or_default();
+            // As in DDNet, it is one tile of the game layer, so that painting it gives both again.
+            let on_front = front.and_then(|f| f.get(x, y));
+            let on_front = on_front.filter(|f| f.index == THROUGH_CUT);
+            on_front
+                .filter(|_| matches!(cell.index, 0 | NOHOOK))
+                .unwrap_or(cell)
+        });
+        Brush {
+            tiles,
+            source: Some((id, layers.len())),
+        }
+    };
+    parts.iter().map(copy).collect()
+}
+
+/// Which brush belongs to each of the layers. Those that did not reach into the copied area are
+/// left out.
+pub fn brushes_for(brushes: &[Brush], layers: &[(Id, TilesKind)]) -> Vec<(Id, Option<usize>)> {
+    let source = |b: &Brush| b.source.map(|s| s.0);
+    let from = |id| brushes.iter().position(|b| source(b) == Some(id));
+    let selected = brushes.first().and_then(|b| b.source).map(|s| s.1);
+    let is_same = selected == Some(layers.len()) && layers.iter().any(|l| from(l.0).is_some());
+    let count = layers.len();
+    let layers = layers.iter().enumerate();
+    layers
+        .filter_map(|(i, &(id, kind))| {
+            let brush = if brushes.is_empty() {
+                None
+            } else if brushes.len() == count {
+                Some(i)
+            } else if is_same {
+                Some(from(id)?)
+            } else {
+                let fitting = || brushes.iter().position(|b| b.fits(kind));
+                from(id).or_else(fitting).or(Some(0))
+            };
+            Some((id, brush))
+        })
+        .collect()
 }
 
 impl Brush {
@@ -76,21 +166,7 @@ impl Brush {
         let tiles = Tiles::from_fn(from.kind, width, height, |x, y| {
             from.get(x0 + x as i32, y0 + y as i32).unwrap_or_default()
         });
-        Some(Self { tiles })
-    }
-
-    /// Copies a rectangle of the game layer. Special hookthrough is one tile there, as in DDNet, so
-    /// that painting it gives both of its tiles again.
-    pub fn grab_game(map: &Map, [x, y, w, h]: [i32; 4]) -> Option<Self> {
-        let tiles = |kind| map.physics_layer(kind).and_then(Layer::tiles);
-        let mut new = Self::grab(tiles(TilesKind::Game)?, x, y, w, h)?;
-        let front = tiles(TilesKind::Front).and_then(|t| Self::grab(t, x, y, w, h));
-        for (x, y, cell) in front.iter().flat_map(|f| f.tiles.used()) {
-            if cell.index == THROUGH_CUT {
-                new.tiles.set(x as i32, y as i32, cell);
-            }
-        }
-        Some(new)
+        Some(tiles.into())
     }
 
     /// Copies a rectangle of the 16x16 tileset.
