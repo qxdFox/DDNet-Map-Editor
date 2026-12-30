@@ -83,6 +83,14 @@ fn kind(source: &SoundSource) -> i32 {
     source.shape[0].rem_euclid(2)
 }
 
+fn placed(sources: &[SoundSource], offset: [i32; 2]) -> Vec<SoundSource> {
+    sources.iter().map(|s| shift(*s, offset)).collect()
+}
+
+fn minus(a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
+    [0, 1].map(|i| a[i].saturating_sub(b[i]))
+}
+
 /// The sources whose position is in an area, relative to its corner
 fn grab(sources: &[SoundSource], a: [f32; 2], b: [f32; 2]) -> Vec<SoundSource> {
     let min = [0, 1].map(|i| a[i].min(b[i]));
@@ -136,6 +144,18 @@ impl Editor {
             _ => None,
         });
         layers.collect()
+    }
+
+    /// All of them where they are seen in the selected layer
+    fn placed_sources(&self) -> Vec<SoundSource> {
+        let layers = self.source_layers().into_iter();
+        let placed = layers.map(|(layer, s)| placed(s, self.source_offset(layer)));
+        placed.flatten().collect()
+    }
+
+    fn source_offset(&self, layer: Id) -> [i32; 2] {
+        let offset = self.doc.layer_offset(layer);
+        offset.map(|v| v.saturating_mul(1024))
     }
 
     /// Which part of the brush goes into each layer, as for quads
@@ -224,13 +244,13 @@ impl Editor {
             Drag::None => {}
             Drag::Move(_) if !down => self.doc.session.end_group(),
             Drag::Move(id) => {
-                if let (true, Some((_, source))) = (moved, self.source(id)) {
+                if let (true, Some((layer, source))) = (moved, self.source(id)) {
                     let mut target = at;
                     if self.show_grid && !modifiers.alt {
                         let spacing = TILE * self.grid_factor as f32;
                         target = at.map(|v| (v / spacing).round() * spacing);
                     }
-                    let position = fixed(target);
+                    let position = minus(fixed(target), self.source_offset(layer));
                     self.set_source("Move sound source", SoundSource { position, ..source });
                 }
                 self.canvas.sources.drag = Drag::Move(id);
@@ -238,7 +258,8 @@ impl Editor {
             }
             Drag::Area(start) if !down => {
                 let layers = self.source_layers().into_iter();
-                let mut brush: Vec<_> = layers.map(|l| grab(l.1, start, at)).collect();
+                let brush = layers.map(|(l, s)| grab(&placed(s, self.source_offset(l)), start, at));
+                let mut brush: Vec<_> = brush.collect();
                 if brush.iter().all(Vec::is_empty) {
                     brush.clear();
                 }
@@ -267,8 +288,8 @@ impl Editor {
             let [x, y] = world(s.position);
             (x - at[0]).hypot(y - at[1])
         };
-        let near = self.source_layers().into_iter().flat_map(|l| l.1);
-        let near = near.map(|s| (distance(s), s.id)).filter(|s| s.0 < reach);
+        let near = self.placed_sources().into_iter();
+        let near = near.map(|s| (distance(&s), s.id)).filter(|s| s.0 < reach);
         let hot = near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1);
         let hot = hot.filter(|_| inside && self.source_brush.is_empty());
         self.canvas.sources.hot = hot;
@@ -281,9 +302,12 @@ impl Editor {
         } else if pressed && !self.source_brush.is_empty() {
             let parts = self.source_brush_parts().into_iter();
             let mut layers: Vec<_> = parts.map(|(l, part)| (l, part.to_vec())).collect();
-            for source in layers.iter_mut().flat_map(|l| &mut l.1) {
-                *source = shift(*source, fixed(at));
-                source.id = self.doc.session.new_id();
+            for (layer, sources) in &mut layers {
+                let offset = minus(fixed(at), self.source_offset(*layer));
+                for source in sources {
+                    *source = shift(*source, offset);
+                    source.id = self.doc.session.new_id();
+                }
             }
             self.insert_sources("Place sound sources", layers);
         } else if pressed {
@@ -346,7 +370,7 @@ impl Editor {
         }
         let scale = painter.pixels_per_point();
         let size = Vec2::splat((HANDLE * scale).round() / scale);
-        for source in self.source_layers().into_iter().flat_map(|l| l.1) {
+        for source in self.placed_sources() {
             let active = match state.drag {
                 Drag::Move(id) => id == source.id,
                 _ => state.hot == Some(source.id),

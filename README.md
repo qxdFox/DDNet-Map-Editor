@@ -98,8 +98,9 @@ license are under **File > Map details**.
 The options of an image open with a right click in the list of images: embedding, importing again,
 replacing, removing and exporting it. Unused images are blue, and red ones should be embedded.
 
-Layers and groups are moved by dragging them in the list. Shift selects several layers of a group, which
-are then painted, moved and edited together.
+Layers and groups are moved by dragging them in the list. Shift selects several layers, which are then
+painted, moved and edited together. They can be in different groups if these have the same parallax, as
+others would only be at the same place until the view moves.
 
 While picking tiles of a physics layer, the bar at the bottom explains the one under the mouse. The tiles for
 other games, such as FNG, are under **Settings > Entities**.

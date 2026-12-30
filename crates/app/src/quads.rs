@@ -40,7 +40,7 @@ enum Drag {
     Press(Handle, Pos2),
     Move {
         handle: Handle,
-        /// Where the point under the mouse was
+        /// Where the point under the mouse was, in the selected layer like all but `points`
         origin: Point,
         now: Point,
         points: HashMap<Id, [Point; 5]>,
@@ -179,6 +179,11 @@ fn rectangle([left, top, right, bottom]: [i32; 4]) -> [Point; 4] {
     [[left, top], [right, top], [left, bottom], [right, bottom]]
 }
 
+fn moved_quad(quad: &Quad, offset: Point) -> Quad {
+    let points = quad.points.map(|p| add(p, offset));
+    Quad { points, ..*quad }
+}
+
 fn new_quad(id: Id, center: [f32; 2]) -> Quad {
     let center = center.map(|v| (v as i32).saturating_mul(1024));
     let half = 32 << 10;
@@ -273,9 +278,18 @@ impl Editor {
         layers.take(MAX_BRUSHES).collect()
     }
 
-    /// The quads of all these layers
-    pub fn all_quads(&self) -> impl Iterator<Item = &Quad> {
-        self.quad_layers().into_iter().flat_map(|l| l.1)
+    /// The quads of all these layers, with their layer, and what to add to their points to get the
+    /// place in the selected layer. Groups can have different offsets.
+    pub fn placed_quads(&self) -> impl Iterator<Item = (Id, Point, &Quad)> {
+        self.quad_layers().into_iter().flat_map(|(layer, quads)| {
+            let offset = self.quad_offset(layer.id);
+            quads.iter().map(move |q| (layer.id, offset, q))
+        })
+    }
+
+    fn quad_offset(&self, layer: Id) -> Point {
+        let offset = self.doc.layer_offset(layer);
+        offset.map(|v| v.saturating_mul(1024))
     }
 
     fn quad_layer(&self, quad: Id) -> Option<(&Layer, &[Quad])> {
@@ -380,9 +394,9 @@ impl Editor {
         let at = t.world(mouse);
         let mut best = (REACH * t.scale() * t.scale(), false);
         let mut found = None;
-        for quad in self.all_quads() {
+        for (_, offset, quad) in self.placed_quads() {
             for (i, point) in quad.points.iter().enumerate() {
-                let [x, y] = world(*point);
+                let [x, y] = world(add(*point, offset));
                 let distance = (x - at[0]).powi(2) + (y - at[1]).powi(2);
                 if distance > best.0 {
                     continue;
@@ -400,8 +414,8 @@ impl Editor {
     /// The place of the point that the mouse would take
     pub fn nearest_point(&self, t: &Transform, mouse: Pos2) -> Option<[f32; 2]> {
         let (id, point) = self.quad_handle_at(t, mouse)?;
-        let quad = self.all_quads().find(|q| q.id == id)?;
-        Some(world(quad.points[point]))
+        let (_, offset, quad) = self.placed_quads().find(|q| q.2.id == id)?;
+        Some(world(add(quad.points[point], offset)))
     }
 
     pub fn use_quads(&mut self, response: &Response, t: &Transform, typing: bool) {
@@ -487,13 +501,15 @@ impl Editor {
                 return;
             }
             if !self.quad_brush.is_empty() {
-                let offset = fixed(at);
                 let parts = self.quad_brush_parts().into_iter();
                 let parts = parts.map(|(l, part)| (l.id, self.quad_brush[part].clone()));
                 let mut layers: Vec<_> = parts.collect();
-                for quad in layers.iter_mut().flat_map(|l| &mut l.1) {
-                    quad.id = self.doc.session.new_id();
-                    quad.points = quad.points.map(|p| add(p, offset));
+                for (layer, quads) in &mut layers {
+                    let offset = sub(fixed(at), self.quad_offset(*layer));
+                    for quad in quads {
+                        quad.id = self.doc.session.new_id();
+                        quad.points = quad.points.map(|p| add(p, offset));
+                    }
                 }
                 return self.insert_quads("Place quads", layers);
             }
@@ -634,10 +650,12 @@ impl Editor {
             state.select(handle);
         }
         let corners = state.corners;
-        let Some(quad) = self.all_quads().find(|q| q.id == handle.0) else {
+        let mut quads = self.placed_quads();
+        let Some((_, offset, quad)) = quads.find(|q| q.2.id == handle.0) else {
             return Drag::None;
         };
-        let origin = quad.points[handle.1];
+        let origin = add(quad.points[handle.1], offset);
+        drop(quads);
         if handle.1 < PIVOT && shift {
             let texcoords = self.selected_quads().map(|q| (q.id, q.texcoords));
             let texcoords = texcoords.collect();
@@ -666,7 +684,10 @@ impl Editor {
     fn prepare_snapping(&self, moved: &HashMap<Id, [Point; 5]>, which: [bool; 5]) -> Snapping {
         let whole = which == [true; 5];
         let around = |points: &[Point; 5]| bounds(&points[..PIVOT]);
-        let bounds = whole.then(|| bounds(moved.values().flat_map(|p| &p[..PIVOT])));
+        let quads = self.placed_quads();
+        let quads = quads.map(|(_, offset, q)| (q.id, q.points.map(|p| add(p, offset))));
+        let (moving, others): (Vec<_>, Vec<_>) = quads.partition(|q| moved.contains_key(&q.0));
+        let bounds = whole.then(|| bounds(moving.iter().flat_map(|q| &q.1[..PIVOT])));
         let mut snapping = Snapping {
             points: vec![],
             targets: vec![],
@@ -680,23 +701,25 @@ impl Editor {
         snapping.points = match bounds {
             Some(bounds) => rectangle_points(bounds).into(),
             None => {
-                let points = |p: &[Point; 5]| (0..5).filter(chosen).map(|i| p[i]).collect();
-                moved.values().flat_map::<Vec<Point>, _>(points).collect()
+                let points = |p: &[Point; 5]| -> Vec<Point> {
+                    (0..5).filter(chosen).map(|i| p[i]).collect()
+                };
+                moving.iter().flat_map(|q| points(&q.1)).collect()
             }
         };
-        for quad in self.all_quads() {
-            let selected = moved.contains_key(&quad.id);
+        for (id, points) in moving.iter().chain(&others) {
+            let selected = moved.contains_key(id);
             let targets = &mut snapping.targets;
             if whole {
                 if !selected {
-                    targets.extend(rectangle_points(around(&quad.points)));
+                    targets.extend(rectangle_points(around(points)));
                 }
                 continue;
             }
             let fixed = (0..5).filter(|i| !selected || !which[*i]);
-            targets.extend(fixed.map(|i| quad.points[i]));
+            targets.extend(fixed.map(|i| points[i]));
             if !selected {
-                targets.push(rectangle_points(around(&quad.points))[PIVOT]);
+                targets.push(rectangle_points(around(points))[PIVOT]);
             }
         }
         snapping
@@ -716,11 +739,12 @@ impl Editor {
         let Some(mut knife) = self.canvas.quads.knife.take() else {
             return;
         };
-        let layer = self.quad_layer(knife.quad).map(|l| l.0.id);
-        let quad = self.all_quads().find(|q| q.id == knife.quad).copied();
-        let (Some(layer), Some(quad), false) = (layer, quad, secondary) else {
+        let quad = self.placed_quads().find(|q| q.2.id == knife.quad);
+        let (Some((layer, offset, quad)), false) = (quad, secondary) else {
             return;
         };
+        // Everything here happens where the quad is seen in the selected layer.
+        let quad = moved_quad(quad, offset);
         let grid = self.show_grid && !ignore_grid;
         let grid = grid.then_some((TILE * self.grid_factor as f32) as f64);
         let reach = (KNIFE_REACH * t.scale()) as f64;
@@ -734,6 +758,7 @@ impl Editor {
         if let Ok(points) = knife.points[..].try_into() {
             let id = self.doc.session.new_id();
             if let Some(new) = slice(&quad, points, id) {
+                let new = moved_quad(&new, sub([0; 2], offset));
                 self.insert_quads("Slice quad", vec![(layer, vec![new])]);
             }
             knife.points.clear();
@@ -777,21 +802,24 @@ impl Editor {
     fn finish_quad_area(&mut self, a: [f32; 2], b: [f32; 2], select: bool) {
         let min = [0, 1].map(|i| a[i].min(b[i]));
         let max = [0, 1].map(|i| a[i].max(b[i]));
-        let inside = |q: &&Quad| {
+        let inside = |q: &Quad| {
             let pivot = world(q.points[PIVOT]);
             (0..2).all(|i| pivot[i] > min[i] && pivot[i] < max[i])
         };
         if select {
-            let quads = self.all_quads().filter(inside).map(|q| q.id);
+            let quads = self.placed_quads();
+            let quads = quads.map(|(_, offset, q)| moved_quad(q, offset));
+            let quads = quads.filter(inside).map(|q| q.id);
             self.canvas.quads.selected = quads.collect();
             return;
         }
-        let relative = |q: &Quad| Quad {
-            points: q.points.map(|p| sub(p, fixed(min))),
-            ..*q
-        };
+        let corner = sub([0; 2], fixed(min));
         let layers = self.quad_layers().into_iter();
-        let layers = layers.map(|l| l.1.iter().filter(inside).map(relative).collect());
+        let layers = layers.map(|(layer, quads)| {
+            let offset = self.quad_offset(layer.id);
+            let quads = quads.iter().map(|q| moved_quad(q, offset)).filter(inside);
+            quads.map(|q| moved_quad(&q, corner)).collect()
+        });
         let mut brush: Vec<Vec<Quad>> = layers.collect();
         if brush.iter().all(Vec::is_empty) {
             brush.clear();
@@ -844,13 +872,18 @@ impl Editor {
         if layers.is_empty() || !self.quad_brush.is_empty() {
             return;
         }
-        let find = |id| self.all_quads().find(|q| q.id == id);
+        let find = |id| self.placed_quads().find(|q| q.2.id == id);
+        // Every group has a view of its own. The offset would not give exactly the same pixels.
+        let view = |layer| {
+            self.layer_transform(layer, t.window)
+                .map_or(t.view, |t| t.view)
+        };
         // The graphics card draws all of them, as a layer can have many thousands.
         let scale = painter.pixels_per_point();
         let window: [f32; 2] = (t.window.size() * scale).round().into();
         let size = (HANDLE * scale).round();
         for (layer, _) in layers {
-            show(renderer.draw_quad_handles(layer.id, t.view, window, size));
+            show(renderer.draw_quad_handles(layer.id, view(layer.id), window, size));
         }
 
         let state = &self.canvas.quads;
@@ -862,8 +895,8 @@ impl Editor {
         let visible = painter.clip_rect().expand(HANDLE);
         let mut mesh = Mesh::default();
         let border = line_width(scale);
-        let mut square = |point, outlined, color| {
-            let [x, y] = square_at(point, t.view, window, size).map(|v| v / scale);
+        let mut square = |point, view, outlined, color| {
+            let [x, y] = square_at(point, view, window, size).map(|v| v / scale);
             let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size / scale));
             if visible.contains(rect.min) {
                 if outlined {
@@ -893,32 +926,44 @@ impl Editor {
             if now[0] == origin[0] || now[1] == origin[1] {
                 let line = [origin, now].map(|p| snap(scale, t.screen(world(*p))));
                 painter.line_segment(line, Stroke::new(border, red));
-                square(*origin, false, red);
+                square(*origin, t.view, false, red);
             }
         }
         // Pivots first, as corners at the same place are drawn above them.
+        let selected = match state.selected.is_empty() {
+            true => vec![],
+            false => self.quad_layers(),
+        };
+        let selected = selected.into_iter().map(|(layer, quads)| {
+            let quads = quads.iter().filter(|q| state.selected.contains(&q.id));
+            (view(layer.id), quads.collect::<Vec<_>>())
+        });
+        let selected: Vec<_> = selected.collect();
+        let quads = selected
+            .iter()
+            .flat_map(|(v, q)| q.iter().map(|q| (*v, *q)));
         for pivots in [true, false] {
-            for quad in self.selected_quads() {
+            for (view, quad) in quads.clone() {
                 for i in (0..5).filter(|i| (*i == PIVOT) == pivots) {
                     if state.is_selected((quad.id, i)) {
                         let color = match pivots {
                             true => Color32::from_rgb(255, 0, 255),
                             false => Color32::from_rgb(0, 255, 255),
                         };
-                        square(quad.points[i], true, color);
+                        square(quad.points[i], view, true, color);
                     }
                 }
             }
         }
         if let Some((id, i)) = active {
-            if let Some(quad) = find(id) {
-                square(quad.points[i], false, Color32::WHITE);
+            if let Some((layer, _, quad)) = find(id) {
+                square(quad.points[i], view(layer), false, Color32::WHITE);
             }
         }
         painter.add(Shape::mesh(mesh));
         if let Some(knife) = &state.knife {
-            if let Some(quad) = find(knife.quad) {
-                self.draw_knife(painter, t, knife, quad);
+            if let Some((_, offset, quad)) = find(knife.quad) {
+                self.draw_knife(painter, t, knife, &moved_quad(quad, offset));
             }
         }
         if let Some((_, point)) = state.hot {

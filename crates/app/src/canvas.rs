@@ -466,8 +466,12 @@ impl Editor {
                     false => {
                         let map = self.doc.session.map();
                         let layers = self.painted_layers().into_iter();
-                        let tiles = layers.filter_map(|(id, _)| map.layer(id)?.tiles());
-                        tiles.filter_map(|t| Brush::grab(t, x, y, w, h)).collect()
+                        let grab = |(id, _)| {
+                            let [dx, dy] = self.doc.tile_offset(id);
+                            let tiles = map.layer(id)?.tiles()?;
+                            Brush::grab(tiles, x - dx, y - dy, w, h)
+                        };
+                        layers.filter_map(grab).collect()
                     }
                 };
                 self.picker_pinned = false;
@@ -518,12 +522,15 @@ impl Editor {
         Some([tiles.width as i32, tiles.height as i32])
     }
 
-    /// Fills an area of all selected layers.
+    /// Fills an area of all selected layers, which is given for the first one.
     fn paint_area(&mut self, area: [i32; 4]) {
         let layers = self.painted_layers().into_iter();
         let layers: Vec<_> = layers.map(|(id, b)| (id, b.cloned())).collect();
         self.warn_about_unused(&layers);
+        let [x, y, w, h] = area;
         for (layer, brush) in layers {
+            let [dx, dy] = self.doc.tile_offset(layer);
+            let area = [x - dx, y - dy, w, h];
             let rules = self.painting_rules();
             let session = &mut self.doc.session;
             paint(session, layer, brush.as_ref(), area, rules);
@@ -663,7 +670,9 @@ impl Editor {
         }
         let layers = self.painted_layers();
         let several = layers.len() == self.brush.len();
-        let mut shown = false;
+        let size = self.brush_size().unwrap_or_default();
+        // Usually one, but groups can be moved by a part of a tile.
+        let mut outlines = vec![];
         for (i, (id, brush)) in layers.into_iter().enumerate() {
             let layer = self.doc.session.map().layer(id);
             let tiles = layer.and_then(Layer::tiles).zip(brush);
@@ -672,7 +681,11 @@ impl Editor {
             };
             let (kind, image) = (tiles.kind, layer.and_then(|l| l.props.image));
             let id = render::brush(if several { i } else { 0 });
+            let layer_id = layer.map_or(Id(0), |l| l.id);
+            let [dx, dy] = self.doc.tile_offset(layer_id);
+            let [x, y] = [x - dx, y - dy];
             let at = [x as f32, y as f32];
+            let t = &self.layer_transform(layer_id, t.window).unwrap_or(*t);
             let color = self.brush_color(layer);
             show(renderer.draw_tiles(id, kind, image, color, t.view, at, None));
             let tiles = Tiles {
@@ -680,10 +693,14 @@ impl Editor {
                 ..brush.tiles.clone()
             };
             draw_numbers(painter, t, &tiles, [x, y]);
-            shown = true;
+            let area = t.tiles([x, y, size[0], size[1]]);
+            let near = |r: &Rect| r.min.distance(area.min) < 0.1;
+            if !outlines.iter().any(near) {
+                outlines.push(area);
+            }
         }
-        if let (true, Some([w, h])) = (shown, self.brush_size()) {
-            outline(painter, t.tiles([x, y, w, h]), Color32::WHITE);
+        for area in outlines {
+            outline(painter, area, Color32::WHITE);
         }
     }
 

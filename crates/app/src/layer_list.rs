@@ -127,12 +127,18 @@ impl Editor {
         popup(&response, true, 145.0, |ui| self.edit_group(ui, id));
     }
 
-    fn show_layer_row(&mut self, ui: &mut Ui, mut rect: Rect, layer: &Row, group: &GroupRows) {
+    fn show_layer_row(
+        &mut self,
+        ui: &mut Ui,
+        mut rect: Rect,
+        layer: &Row,
+        group: &GroupRows,
+        selection: &[Id],
+    ) {
         let id = layer.id;
         let top = rect.top();
         rect.cut_left(12.0);
         self.show_eye(ui, rect.cut_left(15.0), id, &group.ids(), Look::Normal);
-        let selection = self.doc.selected_layers();
         let selected = selection.contains(&id);
         let look = match (selected, layer.physics) {
             (true, true) => Look::DimSelected,
@@ -140,19 +146,26 @@ impl Editor {
             (false, true) => Look::Dim,
             (false, false) => Look::Normal,
         };
-        let tooltip = "Select layer. Hold shift to select multiple. Right click for options.";
+        let tooltip = "Select layer. Hold shift to select multiple, also from other groups. Right click for options.";
         let button = Button::new(&layer.label, look, tooltip)
             .margin(5.0)
             .corners(Corners::Right);
         let response = button.show(ui, rect, ("layer", id));
         self.mark_peers(ui, rect, &response, &[id]);
         if response.clicked() && ui.input(|i| i.modifiers.shift) {
-            self.doc.toggle_layer(id);
+            if !self.doc.toggle_layer(id) {
+                let text = "Only layers of groups with the same parallax can be selected together.";
+                self.notify(text.into());
+            }
         } else if response.clicked() || response.secondary_clicked() && !selected {
             self.doc.select_layers(vec![id]);
         }
         if response.drag_started_by(eframe::egui::PointerButton::Primary) {
-            let layers = if selected { selection } else { vec![id] };
+            let layers = if selected {
+                selection.to_vec()
+            } else {
+                vec![id]
+            };
             if !selected {
                 self.doc.select_layers(layers.clone());
             }
@@ -188,6 +201,7 @@ impl Editor {
             ui.allocate_space(vec2(width, rows as f32 * STEP - (STEP - ROW)));
         };
         let groups = self.group_rows();
+        let selection = self.doc.selected_layers();
         let group_ids: Vec<Id> = groups.iter().map(|g| g.id).collect();
         let (mouse, down, escape) = ui.input(|i| {
             let mouse = i.pointer.latest_pos().map_or(0.0, |p| p.y);
@@ -237,7 +251,7 @@ impl Editor {
                     }
                 }
                 let rect = row(ui);
-                self.show_layer_row(ui, rect, layer, group);
+                self.show_layer_row(ui, rect, layer, group, &selection);
             }
             ui.add_space(SPACE);
             previous = Some(group.id);
@@ -280,7 +294,7 @@ impl Editor {
                     Item::Layers(layers) => layers.contains(&layer.id),
                 };
                 if dragged {
-                    self.show_layer_row(ui, next(), layer, group);
+                    self.show_layer_row(ui, next(), layer, group, &selection);
                 }
             }
         }

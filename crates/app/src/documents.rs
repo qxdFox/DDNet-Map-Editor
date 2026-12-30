@@ -26,7 +26,7 @@ pub struct Document {
 
     pub camera: Camera,
     pub selected: Option<Id>,
-    /// All selected layers, if several are and the first one is `selected`. They are in one group.
+    /// All selected layers, if several are and the first one is `selected`
     selection: Vec<Id>,
     pub selected_image: Option<Id>,
     pub selected_sound: Option<Id>,
@@ -105,15 +105,42 @@ impl Document {
         }
     }
 
-    /// The selected layers in the order of the group
+    /// The selected layers in the order of the map. Only those that move together with the first
+    /// one, as the parallax of a group can change after they were selected.
     pub fn selected_layers(&self) -> Vec<Id> {
+        let selection: HashSet<Id> = self.selection().into_iter().collect();
+        let mut layers = self.moving_together();
+        layers.retain(|id| selection.contains(id));
+        layers
+    }
+
+    /// The layers that can be edited together with the selected one. Others would only be at the
+    /// same place until the view moves.
+    fn moving_together(&self) -> Vec<Id> {
         let map = self.session.map();
         let Some((group, _)) = self.selected.and_then(|id| map.locate(id)) else {
             return vec![];
         };
-        let selection = self.selection();
-        let ids = map.groups[group].layers.iter().map(|l| l.id);
-        ids.filter(|id| selection.contains(id)).collect()
+        let parallax = map.groups[group].props.parallax;
+        let groups = map.groups.iter().filter(|g| g.props.parallax == parallax);
+        groups.flat_map(|g| &g.layers).map(|l| l.id).collect()
+    }
+
+    /// What to add to a position in a layer to get the position in the selected layer that is at
+    /// the same place, for layers that can be edited together
+    pub fn layer_offset(&self, layer: Id) -> [i32; 2] {
+        let map = self.session.map();
+        let offset = |id| Some(map.groups[map.locate(id)?.0].props.offset);
+        match (self.selected.and_then(offset), offset(layer)) {
+            (Some(a), Some(b)) => [0, 1].map(|i| a[i].saturating_sub(b[i])),
+            _ => [0; 2],
+        }
+    }
+
+    /// The same in whole tiles, as near as possible
+    pub fn tile_offset(&self, layer: Id) -> [i32; 2] {
+        let offset = self.layer_offset(layer);
+        offset.map(|v| v.saturating_add(16).div_euclid(32))
     }
 
     pub fn select_layers(&mut self, layers: Vec<Id>) {
@@ -121,12 +148,10 @@ impl Document {
         self.selection = layers;
     }
 
-    /// Adds a layer of the same group to the selection, or removes it.
-    pub fn toggle_layer(&mut self, id: Id) {
-        let map = self.session.map();
-        let group = |id| map.locate(id).map(|l| l.0);
-        if self.selected.and_then(group) != group(id) {
-            return;
+    /// Adds a layer to the selection, or removes it. Returns whether that is possible.
+    pub fn toggle_layer(&mut self, id: Id) -> bool {
+        if !self.moving_together().contains(&id) {
+            return false;
         }
         let mut selection = self.selection();
         match selection.iter().position(|s| *s == id) {
@@ -135,18 +160,17 @@ impl Document {
             None => selection.push(id),
         }
         self.select_layers(selection);
+        true
     }
 
     /// Adds the layer next to the one that was selected last.
     pub fn extend_selection(&mut self, step: i32) {
         let mut selection = self.selection();
-        let map = self.session.map();
-        let last = selection.last().and_then(|id| map.locate(*id));
-        let next = last.and_then(|(group, index)| {
-            let index = index.checked_add_signed(step as isize)?;
-            Some(map.groups[group].layers.get(index)?.id)
-        });
-        if let Some(next) = next {
+        let layers = self.moving_together();
+        let last = selection.last();
+        let last = last.and_then(|last| layers.iter().position(|id| id == last));
+        let next = last.and_then(|index| index.checked_add_signed(step as isize));
+        if let Some(next) = next.and_then(|index| layers.get(index)).copied() {
             selection.retain(|id| *id != next || Some(next) == self.selected);
             if !selection.contains(&next) {
                 selection.push(next);
@@ -311,6 +335,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ddmap::{Group, GroupProps, Layer, LayerContent, LayerProps};
 
     #[test]
     fn switching_keeps_the_order_of_tabs() {
@@ -326,6 +351,78 @@ mod tests {
                 assert_eq!(order, [0, 1, 2, 3]);
             }
         }
+    }
+
+    /// A document with groups of two layers each, in front of the group with the game layer
+    fn grouped(groups: &[([i32; 2], [i32; 2])]) -> (Document, Vec<[Id; 2]>) {
+        let mut session = Session::new(Map::default_map());
+        let mut layers = vec![];
+        for (index, (offset, parallax)) in groups.iter().enumerate() {
+            let ids = [session.new_id(), session.new_id()];
+            let layer = |id| Layer {
+                id,
+                props: LayerProps::default(),
+                content: LayerContent::Quads(vec![]),
+            };
+            let group = Box::new(Group {
+                id: session.new_id(),
+                props: GroupProps {
+                    offset: *offset,
+                    parallax: *parallax,
+                    ..Default::default()
+                },
+                layers: ids.map(layer).into(),
+            });
+            let index = index as u32;
+            assert!(session.edit("", session::Op::InsertGroup { index, group }));
+            layers.push(ids);
+        }
+        (Document::new(session, None), layers)
+    }
+
+    #[test]
+    fn layers_of_groups_that_move_together_can_be_selected() {
+        let groups = [([0; 2], [100; 2]), ([0; 2], [50; 2]), ([40, -17], [100; 2])];
+        let (mut doc, layers) = grouped(&groups);
+        let [[a, b], [c, _], [d, e]] = layers[..] else {
+            panic!()
+        };
+        doc.select_layers(vec![d]);
+        assert!(doc.toggle_layer(b));
+        assert!(!doc.toggle_layer(c), "another parallax");
+        // In the order of the map, while the first one stays the selected one
+        assert_eq!((doc.selected_layers(), doc.selected), (vec![b, d], Some(d)));
+        assert!(doc.toggle_layer(d));
+        assert_eq!((doc.selected_layers(), doc.selected), (vec![b], Some(b)));
+        // The next one is in another group, and the one that does not fit is left out.
+        doc.extend_selection(1);
+        assert_eq!(doc.selected_layers(), [b, d]);
+        doc.extend_selection(1);
+        assert_eq!(doc.selected_layers(), [b, d, e]);
+        doc.select_layers(vec![a]);
+        doc.extend_selection(-1);
+        assert_eq!(doc.selected_layers(), [a]);
+        // From the group at 40, -17 to the one at 0, 0
+        assert_eq!(doc.layer_offset(b), [0, 0]);
+        assert_eq!(doc.layer_offset(d), [-40, 17]);
+        assert_eq!(doc.tile_offset(d), [-1, 1]);
+    }
+
+    #[test]
+    fn a_changed_parallax_separates_layers() {
+        let (mut doc, layers) = grouped(&[([0; 2], [100; 2]), ([0; 2], [100; 2])]);
+        let (a, b) = (layers[0][0], layers[1][0]);
+        doc.select_layers(vec![a, b]);
+        assert_eq!(doc.selected_layers(), [a, b]);
+        let group = &doc.session.map().groups[1];
+        let mut props = group.props.clone();
+        props.parallax = [100, 90];
+        let op = session::Op::SetGroupProps {
+            group: group.id,
+            props,
+        };
+        assert!(doc.session.edit("", op));
+        assert_eq!(doc.selected_layers(), [a]);
     }
 
     #[test]

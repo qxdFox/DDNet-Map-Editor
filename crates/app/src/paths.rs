@@ -78,9 +78,22 @@ fn place(quad: &Quad, point: &EnvPoint) -> [f32; 2] {
 }
 
 impl Editor {
-    /// Quads that an envelope moves, either all of them or only those with this envelope
-    fn quads_on_paths(&self, only: Option<Id>) -> Vec<(&Quad, &Envelope)> {
-        self.on_paths(self.all_quads(), only)
+    /// Quads that an envelope moves, either all of them or only those with this envelope. They are
+    /// where they are seen in the selected layer.
+    fn quads_on_paths(&self, only: Option<Id>) -> Vec<(Quad, &Envelope)> {
+        let mut found = vec![];
+        for (layer, quads) in self.quad_layers() {
+            let offset = self.doc.layer_offset(layer.id);
+            for (quad, envelope) in self.on_paths(quads, only) {
+                let mut quad = *quad;
+                for point in &mut quad.points {
+                    let moved = |i: usize| point[i].saturating_add(offset[i].saturating_mul(1024));
+                    *point = [0, 1].map(moved);
+                }
+                found.push((quad, envelope));
+            }
+        }
+        found
     }
 
     fn on_paths<'a>(
@@ -131,7 +144,7 @@ impl Editor {
         let mut best = self.nearest_point(t, mouse).map_or(REACH, distance);
         for (quad, envelope) in self.quads_on_paths(None) {
             for (i, point) in envelope.points.iter().enumerate() {
-                let distance = distance(place(quad, point));
+                let distance = distance(place(&quad, point));
                 if distance < best {
                     best = distance;
                     hot = Some(Handle {
@@ -158,12 +171,12 @@ impl Editor {
     }
 
     fn drag_path(&mut self, handle: Handle, rotates: bool, at: [f32; 2], turn: f32, free: bool) {
-        let quad = self.all_quads().find(|q| q.id == handle.quad);
+        let quad = self.placed_quads().find(|q| q.2.id == handle.quad);
         let envelope = self.doc.session.map().envelope(handle.envelope);
-        let (Some(quad), Some(envelope)) = (quad, envelope) else {
+        let (Some((_, offset, quad)), Some(envelope)) = (quad, envelope) else {
             return;
         };
-        let pivot = quad.points[4];
+        let pivot = [0, 1].map(|i| quad.points[4][i].saturating_add(offset[i]));
         let mut envelope = envelope.clone();
         let Some(point) = envelope.points.get_mut(handle.point) else {
             return;
@@ -251,7 +264,8 @@ impl Editor {
             }
         }
         for (i, (layer, _)) in self.quad_layers().into_iter().enumerate() {
-            show(renderer.draw_quads(paths(i), layer.props.image, t.view, None));
+            let view = self.layer_transform(layer.id, t.window).unwrap_or(*t).view;
+            show(renderer.draw_quads(paths(i), layer.props.image, view, None));
         }
         let active = self.active_path();
         for (quad, envelope) in &quads {
