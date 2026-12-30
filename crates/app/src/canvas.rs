@@ -132,6 +132,30 @@ pub fn outline(painter: &Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(rect, 0.0, Stroke::new(pixel, color), StrokeKind::Inside);
 }
 
+/// An outline that is visible on every tileset
+fn clear_outline(painter: &Painter, rect: Rect) {
+    let pixel = 1.0 / painter.pixels_per_point();
+    outline(painter, rect.expand(pixel), Color32::BLACK);
+    outline(painter, rect, Color32::WHITE);
+    outline(painter, rect.shrink(pixel), Color32::BLACK);
+}
+
+/// Text on tiles, with a shadow
+fn tile_text(painter: &Painter, at: Pos2, text: &str, size: f32) {
+    let pixel = 1.0 / painter.pixels_per_point();
+    let write = |at, color| {
+        let font = FontId::proportional(size);
+        painter.text(at, Align2::LEFT_TOP, text, font, color);
+    };
+    for shadow in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+        write(
+            at + Vec2::from(shadow) * pixel,
+            Color32::from_black_alpha(160),
+        );
+    }
+    write(at, Color32::WHITE);
+}
+
 fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
     let rect = t.tiles(area);
     painter.rect_filled(
@@ -142,13 +166,7 @@ fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
     let text = format!("{}⨯{}", area[2], area[3]);
     // DDNet's size on the tileset, where tiles are always big
     let size = (rect.width() / area[2] as f32 * 15.0 / TILE).max(10.0);
-    painter.text(
-        rect.min + vec2(3.0, 3.0),
-        Align2::LEFT_TOP,
-        text,
-        FontId::proportional(size.min(17.0)),
-        Color32::WHITE,
-    );
+    tile_text(painter, rect.min + vec2(3.0, 3.0), &text, size.min(17.0));
 }
 
 /// A quad with a whole image that fills an area
@@ -685,8 +703,8 @@ impl Editor {
             let area = tiles_between(start, mouse);
             show_selection(painter, t, area);
             if picking {
-                // The tint is hard to see on bright tilesets.
-                outline(painter, t.tiles(area), Color32::WHITE);
+                // The tint cannot be seen on white tiles.
+                clear_outline(painter, t.tiles(area));
             }
             return;
         }
@@ -698,15 +716,9 @@ impl Editor {
                     set_tooltip(painter.ctx(), text);
                 }
                 let rect = t.tiles([x, y, 1, 1]);
-                outline(painter, rect, Color32::WHITE);
-                let text = format!("{}", y * 16 + x);
-                painter.text(
-                    rect.min,
-                    Align2::LEFT_TOP,
-                    text,
-                    FontId::proportional(8.0),
-                    Color32::WHITE,
-                );
+                clear_outline(painter, rect);
+                let at = rect.min + vec2(2.0, 1.0);
+                tile_text(painter, at, &format!("{}", y * 16 + x), 8.0);
             }
             return;
         }
