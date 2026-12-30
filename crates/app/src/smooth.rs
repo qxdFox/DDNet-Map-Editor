@@ -54,15 +54,31 @@ impl Track {
         }
     }
 
+    /// How long something else that has just arrived has to wait to be shown together with where
+    /// the cursor was when it was sent. It took as long to get here as the last position.
+    pub fn delay(&self) -> f64 {
+        let Some(last) = self.travel.back() else {
+            return 0.0;
+        };
+        let (fastest, jitter) = self.unevenness();
+        (fastest + jitter + INTERVAL - last).clamp(0.0, MAX_JITTER + INTERVAL)
+    }
+
+    /// The shortest travel, and how much longer it usually takes at most
+    fn unevenness(&self) -> (f64, f64) {
+        let mut travel: Vec<f64> = self.travel.iter().copied().collect();
+        travel.sort_by(f64::total_cmp);
+        let fastest = travel[0];
+        let jitter = travel[(travel.len() - 1) * 95 / 100] - fastest;
+        (fastest, jitter.min(MAX_JITTER))
+    }
+
     /// The cursor to show now. Has to be called every frame.
     pub fn advance(&mut self, now: f64) -> Option<Cursor> {
         if self.travel.is_empty() {
             return self.latest();
         }
-        let mut travel: Vec<f64> = self.travel.iter().copied().collect();
-        travel.sort_by(f64::total_cmp);
-        let fastest = travel[0];
-        let jitter = (travel[(travel.len() - 1) * 95 / 100] - fastest).min(MAX_JITTER);
+        let (fastest, jitter) = self.unevenness();
         let wanted = now - fastest - jitter - INTERVAL;
         // Runs a bit faster or slower to get there, but never backwards.
         let time = match self.shown {
@@ -180,6 +196,32 @@ mod tests {
         let shown = play(|i| if i == 30 { 0.25 } else { 0.05 });
         assert_eq!(shown.last(), Some(&1980.0));
         assert!(steps(&shown[20..]).all(|s| (0.0..13.0).contains(&s)));
+    }
+
+    #[test]
+    fn edits_are_shown_when_the_cursor_gets_there() {
+        for uneven in [0.0, 0.01] {
+            let mut track = Track::default();
+            let mut arrival = 0.0f64;
+            let mut edits = VecDeque::new();
+            // One frame is 5 milliseconds, in which the cursor moves by 5.
+            for frame in 0..600 {
+                let now = frame as f64 / 200.0;
+                if frame % 6 == 0 {
+                    let i = frame / 6;
+                    let sent = i as f64 * INTERVAL;
+                    arrival = arrival.max(sent + 0.05 + (i * 7 % 5) as f64 * uneven);
+                    track.push(arrival, sent, at(sent * 1000.0));
+                    // Edits are sent right before the position.
+                    edits.push_back((arrival + track.delay(), sent * 1000.0));
+                }
+                let shown = track.advance(now).unwrap().position[0] as f64;
+                while edits.front().is_some_and(|(due, _)| *due <= now) {
+                    let (_, x) = edits.pop_front().unwrap();
+                    assert!(now < 1.0 || (shown - x).abs() < 15.0, "{shown} {x}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use eframe::egui::*;
 use session::net::*;
 use session::relay_host::RelayLogin;
 use session::{Op, Session};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ mod chat;
 mod window;
 
 /// How long tiles light up after somebody else has changed them
-const HIGHLIGHT: Duration = Duration::from_millis(900);
+const HIGHLIGHT: Duration = Duration::from_millis(250);
 const MAX_HIGHLIGHTS: usize = 1000;
 
 pub struct Peer {
@@ -112,6 +112,9 @@ pub struct Coop {
     pub peers: BTreeMap<u32, Peer>,
     pub highlights: Vec<Highlight>,
     chat: chat::Chat,
+    /// Edits that wait until the cursors are where they were made, with the time for each. They
+    /// keep their order, so that the map stays the same for everybody.
+    delayed: VecDeque<(f64, ToClient)>,
     last_cursor: Option<Cursor>,
     last_held: Option<Held>,
     last_sent: Instant,
@@ -241,6 +244,7 @@ impl Editor {
             peers: BTreeMap::new(),
             highlights: vec![],
             chat: Default::default(),
+            delayed: VecDeque::new(),
             last_cursor: None,
             last_held: None,
             last_sent: Instant::now(),
@@ -286,7 +290,55 @@ impl Editor {
         }
     }
 
+    /// Applies the edits of others that are due.
+    fn apply_edits(&mut self, now: f64) {
+        while let Some(coop) = &mut self.coop {
+            let Some((due, _)) = coop.delayed.front() else {
+                return;
+            };
+            if *due > now {
+                let wait = Duration::from_secs_f64(due - now);
+                return self.ctx.request_repaint_after(wait);
+            }
+            match coop.delayed.pop_front() {
+                Some((_, ToClient::Op { client, seq, op })) => self.apply_edit(client, seq, &op),
+                Some((_, ToClient::Denied { seq })) => {
+                    if let Some(session) = self.shared_session() {
+                        session.deny(seq);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_edit(&mut self, client: u32, seq: u64, op: &Op) {
+        let Some(coop) = &mut self.coop else { return };
+        if coop.id == Some(client) {
+            if let Some(session) = self.shared_session() {
+                session.acknowledge(seq);
+            }
+            return;
+        }
+        if let Op::SetCells { layer, cells } = op {
+            let highlight = |area| Highlight {
+                layer: *layer,
+                area,
+                color: peer_color(client),
+                since: Instant::now(),
+            };
+            let new = areas(cells).into_iter().map(highlight);
+            coop.highlights.extend(new);
+            let excess = coop.highlights.len().saturating_sub(MAX_HIGHLIGHTS);
+            coop.highlights.drain(..excess);
+        }
+        if let Some(session) = self.shared_session() {
+            session.receive(op);
+        }
+    }
+
     pub fn leave_coop(&mut self) {
+        self.apply_edits(f64::INFINITY);
         let document = self.coop.take().and_then(|c| c.document);
         if let Some(document) = document.and_then(|id| self.document_mut(id)) {
             document.session.go_offline();
@@ -329,6 +381,10 @@ impl Editor {
     pub fn update_coop(&mut self) {
         self.check_relay();
         while let Some(message) = self.coop.as_ref().and_then(|c| c.client.poll()) {
+            // These end or replace the map, which must not miss anything then.
+            if matches!(message, Err(_) | Ok(ToClient::Welcome { .. })) {
+                self.apply_edits(f64::INFINITY);
+            }
             let coop = self.coop.as_mut().unwrap();
             match message {
                 Err(Ended::Lost(reason)) if coop.resume.is_some() => {
@@ -386,29 +442,6 @@ impl Editor {
                         false => "Coop: connected. You can only watch.".into(),
                     });
                 }
-                Ok(ToClient::Op { client, seq, op }) => {
-                    if coop.id == Some(client) {
-                        if let Some(session) = self.shared_session() {
-                            session.acknowledge(seq);
-                        }
-                    } else {
-                        if let Op::SetCells { layer, cells } = &op {
-                            let highlight = |area| Highlight {
-                                layer: *layer,
-                                area,
-                                color: peer_color(client),
-                                since: Instant::now(),
-                            };
-                            coop.highlights
-                                .extend(areas(cells).into_iter().map(highlight));
-                            let excess = coop.highlights.len().saturating_sub(MAX_HIGHLIGHTS);
-                            coop.highlights.drain(..excess);
-                        }
-                        if let Some(session) = self.shared_session() {
-                            session.receive(&op);
-                        }
-                    }
-                }
                 Ok(ToClient::Cursor {
                     client,
                     time,
@@ -465,10 +498,15 @@ impl Editor {
                     }
                 }
                 Ok(ToClient::Chat { client, text }) => coop.chat_message(client, &text),
-                Ok(ToClient::Denied { seq }) => {
-                    if let Some(session) = self.shared_session() {
-                        session.deny(seq);
-                    }
+                Ok(message @ (ToClient::Op { .. } | ToClient::Denied { .. })) => {
+                    let delay = match &message {
+                        ToClient::Op { client, .. } => coop.peers.get(client),
+                        _ => None,
+                    };
+                    let delay = delay.map_or(0.0, |p| p.track.delay());
+                    let due = coop.start.elapsed().as_secs_f64() + delay;
+                    let last = coop.delayed.back().map_or(0.0, |(last, _)| *last);
+                    coop.delayed.push_back((due.max(last), message));
                 }
                 Ok(ToClient::Left { client }) => {
                     if let Some(peer) = coop.peers.remove(&client) {
@@ -480,6 +518,9 @@ impl Editor {
                     ToClient::Rejected(_) | ToClient::Closed | ToClient::Ping | ToClient::Pong(_),
                 ) => {}
             }
+        }
+        if let Some(coop) = &self.coop {
+            self.apply_edits(coop.start.elapsed().as_secs_f64());
         }
         if self.shared_session().is_some_and(Session::take_refused) {
             let text = "Coop: You can only watch. The host can let you edit.";

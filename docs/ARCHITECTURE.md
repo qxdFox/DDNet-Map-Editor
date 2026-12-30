@@ -41,7 +41,9 @@ theirs. So everybody ends up with the same map, which
 
 The others also get the position of the mouse about 33 times per second, what it is doing, and the
 brush. [smooth.rs](../crates/app/src/smooth.rs) plays the positions back with the timing of the
-sender, a little in the past, depending on how uneven the connection is. Edits are never held back.
+sender, a little in the past, depending on how uneven the connection is. Edits are
+sent at once, but those of others wait in a queue for as long as their cursor is behind, so that both are
+seen at the same place. All of them keep their order, which is no different from a slower connection.
 
 When the connection is lost, local edits stay pending and the client connects again. The server knows
 the number of the last edit it got from everybody who left, and sends it together with the map. Only
