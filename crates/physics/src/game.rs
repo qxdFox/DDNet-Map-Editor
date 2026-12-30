@@ -95,6 +95,8 @@ pub struct Game {
     /// For the default, red and blue team
     pub(crate) spawns: [Vec<Vec2>; 3],
     pub(crate) timers: Vec<Timer>,
+    /// A changed version of the map, and the tick from which on it is played
+    pub(crate) next_map: Option<(i32, crate::NextMap)>,
 }
 
 impl Game {
@@ -127,6 +129,7 @@ impl Game {
             order: Vec::new(),
             spawns,
             timers: Vec::new(),
+            next_map: None,
         };
         for team in 0..TEAMS {
             new.reset_switches(team);
@@ -136,10 +139,14 @@ impl Game {
 
     /// Continues in a changed version of the map. Everybody stays where they are.
     pub fn change_map(&mut self, map: &Map) {
-        let Some(new) = Self::new(map, [0; 2]) else {
-            return;
-        };
+        if let Some(new) = Self::new(map, [0; 2]) {
+            self.continue_in(new);
+        }
+    }
+
+    pub(crate) fn continue_in(&mut self, new: Self) {
         let old = std::mem::replace(self, new);
+        self.next_map = old.next_map;
         self.world.prng = old.world.prng;
         self.world.cores = old.world.cores;
         let switchers = self.world.switchers.iter_mut();
@@ -281,6 +288,7 @@ impl Game {
     }
 
     pub fn tick(&mut self) {
+        self.change_map_until(self.tick + 1);
         self.events.clear();
         for id in 0..self.players.len() {
             self.take_input(id);

@@ -498,7 +498,15 @@ impl Editor {
                         self.notify(format!("Coop: {name} wants to join"));
                     }
                 }
-                Ok(ToClient::Game { place, state }) => self.receive_game(place, &state),
+                Ok(ToClient::Game { place, state }) => {
+                    self.apply_edits(f64::INFINITY);
+                    self.receive_game(place, &state);
+                }
+                Ok(ToClient::GameMap { tick }) => {
+                    // The edits before it belong to the map of this tick.
+                    self.apply_edits(f64::INFINITY);
+                    self.receive_game_map(tick);
+                }
                 Ok(ToClient::Step(step)) => self.receive_step(&step),
                 Ok(ToClient::Seen(seen)) => self.receive_seen(seen),
                 Ok(ToClient::Testers(testers)) => self.receive_testers(testers),

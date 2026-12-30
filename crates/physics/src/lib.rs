@@ -13,6 +13,7 @@ mod entities;
 mod game;
 mod hook_line;
 mod math;
+mod next_map;
 mod practice;
 mod prng;
 mod seen;
@@ -35,6 +36,7 @@ pub use entities::{
 pub use game::{Game, Race, Tee};
 pub use hook_line::{HookLine, Outcome};
 pub use math::{Vec2, vec2};
+pub use next_map::{NextMap, playable};
 pub use practice::{Emotes, Eyes};
 pub use prng::Prng;
 pub use seen::{SEEN_INTERVAL, Seen, SeenBullet, SeenLaser, SeenTee};

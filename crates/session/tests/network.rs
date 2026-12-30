@@ -980,29 +980,27 @@ fn edits_get_into_a_running_test_for_everybody() {
     // A new pickup is something that has to be the same as well.
     let armor = physics::tile::ENTITY_OFFSET + 6;
     paint(&mut session, &a, 3, armor);
-    let mut lost = 0;
-    let mut same_since = 0;
-    let end = game.tick + 250;
-    while game.tick < end && same_since < 2 {
+    let (mut checks, mut changed) = (0, None);
+    while checks < 3 {
         match next(&a).unwrap() {
-            ToClient::Op { client, seq, .. } if client == a_id => {
-                session.acknowledge(seq);
-                game.change_map(session.map());
+            ToClient::Op { client, seq, .. } if client == a_id => session.acknowledge(seq),
+            ToClient::GameMap { tick } => {
+                assert!(tick > game.tick + 3);
+                game.change_map_at(tick, physics::NextMap::read(session.confirmed()));
+                changed = Some(tick);
             }
             ToClient::Step(step) => {
                 game.step(&step);
-                match step.check {
-                    Some(check) if check == game.check() => same_since += 1,
-                    Some(_) => {
-                        (lost, same_since) = (lost + 1, 0);
-                        a.send(ToServer::PlayLost);
-                    }
-                    None => {}
+                let is_new = changed.is_some_and(|tick| game.tick >= tick);
+                assert_eq!(game.entities.pickups.len(), is_new as usize);
+                if let Some(check) = step.check {
+                    // Nobody ever has another game than the host.
+                    assert_eq!(check, game.check());
+                    checks += is_new as usize;
                 }
             }
             ToClient::Game { state, .. } => assert!(game.load(&state)),
             _ => {}
         }
     }
-    assert_eq!((game.entities.pickups.len(), same_since), (1, 2), "{lost}");
 }

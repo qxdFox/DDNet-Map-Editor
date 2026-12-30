@@ -508,6 +508,17 @@ impl Session {
         }
     }
 
+    /// The map without the local edits that the server has not confirmed yet
+    pub fn confirmed(&self) -> Map {
+        let mut map = self.map.clone();
+        for pending in self.pending.iter().rev() {
+            if let Some(inverse) = &pending.inverse {
+                inverse.apply(&mut map);
+            }
+        }
+        map
+    }
+
     /// Applies an operation of someone else.
     pub fn receive(&mut self, op: &Op) {
         let pending = self.take_back();

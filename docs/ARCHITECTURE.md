@@ -114,7 +114,12 @@ still blocks the window for about 1.6 seconds, while its tiles are copied to the
 The server plays the game itself, 50 ticks per second ([arena.rs](../crates/session/src/arena.rs)). It sends what
 decides about each tick, which are the changed inputs and the commands, and everybody computes the same game from
 that. Those who join get the whole game once. Every second, a checksum tells whether a copy is still the same, and
-otherwise it is sent again. This also covers edits, which get into the game at slightly different times.
+otherwise it is sent again.
+
+Edits get into the game in the same tick for everybody ([next_map.rs](../crates/physics/src/next_map.rs)). The server
+chooses a tick that is far enough ahead for the slowest tester to learn about it in time, and says that the map as it
+is at this point of the messages counts from then on. So what is tried out ahead is right as well, and nobody's tee
+jumps when the ground changes. The map is read in the background, and only if something changed that matters for tees.
 
 Inputs are sent for a tick in the future, early enough to arrive in time. Until then, each editor tries out what will
 happen with them, so the own tee reacts at once ([together.rs](../crates/app/src/play/together.rs)). Fast input

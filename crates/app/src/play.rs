@@ -752,7 +752,10 @@ impl Editor {
         };
         self.settings.entities = client.variables.number("cl_overlay_entities") as _;
 
-        play.update_map(&self.doc.session, false);
+        // The host decides when changes get into the game of all.
+        if play.together.is_none() {
+            play.update_map(&self.doc.session, false);
+        }
 
         // In the menu, the keys and the mouse do not control the tee.
         let focused = ctx.input(|i| i.focused) && !play.menu && !writes;

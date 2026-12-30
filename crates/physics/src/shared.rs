@@ -69,6 +69,7 @@ impl Game {
         let Ok(new) = postcard::from_bytes::<Loaded>(bytes) else {
             return false;
         };
+        self.change_map_until(new.tick);
         let count = new.players.len();
         let is_alive = |id: &usize| {
             let player = new.players.get(*id).and_then(Option::as_ref);

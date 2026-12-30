@@ -319,6 +319,10 @@ pub enum ToClient {
     },
     /// What happens in the next tick of that game
     Step(Step),
+    /// The map as it is after all edits before this message gets into the game in this tick.
+    GameMap {
+        tick: i32,
+    },
     /// Who tests the map, for everybody
     Testers(Players),
     /// What those see of the test who do not take part
@@ -793,6 +797,8 @@ struct Member {
     can_edit: bool,
     is_host: bool,
     origin: Origin,
+    /// Milliseconds a message needs there and back
+    latency: u32,
 }
 
 /// Somebody who has left, but may come back
@@ -889,6 +895,9 @@ impl Room {
                         ToServer::Ping { time, latency } => {
                             self.send(client, &ToClient::Pong(time));
                             if let Some(millis) = latency {
+                                if let Some(member) = self.clients.get_mut(&client) {
+                                    member.latency = millis;
+                                }
                                 self.broadcast(Some(client), &ToClient::Latency { client, millis });
                             }
                         }
@@ -1113,6 +1122,7 @@ impl Room {
                 can_edit,
                 is_host,
                 origin,
+                latency: 0,
             },
         );
         if let Some(testers) = self.arena.as_ref().map(Arena::players) {
@@ -1189,7 +1199,14 @@ impl Room {
     fn play(&mut self) {
         let Some(arena) = &mut self.arena else { return };
         let clients: Vec<_> = arena.clients().collect();
-        let Ok(steps) = arena.advance(&self.map) else {
+        let latency = clients
+            .iter()
+            .filter_map(|id| Some(self.clients.get(id)?.latency));
+        let lag = Duration::from_millis(latency.max().unwrap_or(0) as u64);
+        // Everybody has the edits already, as messages keep their order.
+        let change = arena.plan_map(&self.map, lag);
+        let change = change.map(|tick| ToClient::GameMap { tick });
+        let Ok(steps) = arena.advance() else {
             self.arena = None;
             return self.send_testers();
         };
@@ -1206,8 +1223,9 @@ impl Room {
             }
         }
         let mut lost = vec![];
-        for step in steps {
-            let Ok(frame) = encode(&ToClient::Step(step)).map(Arc::new) else {
+        let steps = steps.into_iter().map(ToClient::Step);
+        for message in change.into_iter().chain(steps) {
+            let Ok(frame) = encode(&message).map(Arc::new) else {
                 continue;
             };
             for client in &clients {

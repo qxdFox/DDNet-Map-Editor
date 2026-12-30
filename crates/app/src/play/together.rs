@@ -8,7 +8,7 @@ use super::{Cores, Play};
 use crate::app::Editor;
 use client::{Client, TEES};
 use eframe::egui::Vec2;
-use physics::{Act, Game, HookState, Input, Step, TICKS_PER_SECOND};
+use physics::{Act, Game, HookState, Input, NextMap, Step, TICKS_PER_SECOND, playable};
 use session::net::ToServer;
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -441,6 +441,16 @@ impl Editor {
             together.arrived(play.game.tick, now);
             play.ahead.clear();
         }
+    }
+
+    /// The current map gets into the game in this tick, for everybody at the same time.
+    pub fn receive_game_map(&mut self, tick: i32) {
+        let Some(play) = self.play.as_mut().filter(|p| p.together.is_some()) else {
+            return;
+        };
+        let map = playable(&self.doc.session.confirmed());
+        play.game.change_map_at(tick, NextMap::read(map));
+        play.is_outdated = true;
     }
 
     /// Plays the next tick as the host has decided.

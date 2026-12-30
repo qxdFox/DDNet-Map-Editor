@@ -3,7 +3,7 @@
 
 use crate::net::ToClient;
 use ddmap::Map;
-use physics::{Act, Game, Input, Seen, Step, TICKS_PER_SECOND, vec2};
+use physics::{Act, Game, Input, NextMap, Seen, Step, TICKS_PER_SECOND, playable, vec2};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -19,8 +19,12 @@ const MAX_ACTS: usize = 8;
 const MAX_COMMAND: usize = 100;
 /// Ticks between two checks whether everybody has the same game
 const CHECK_INTERVAL: i32 = TICKS_PER_SECOND;
-/// How long to wait before edits get into the game. They have to arrive everywhere.
-const RELOAD: Duration = Duration::from_millis(400);
+/// How long edits are collected before they get into the game
+const COLLECT: Duration = Duration::from_millis(60);
+/// How much earlier than needed everybody learns about a change of the map
+const MARGIN: Duration = Duration::from_millis(120);
+/// Nobody waits longer than that for a slow connection.
+const MAX_LAG: Duration = Duration::from_millis(600);
 /// How often somebody can ask for the whole game
 const RESEND: Duration = Duration::from_millis(500);
 
@@ -41,9 +45,14 @@ pub(crate) struct Arena {
     members: BTreeMap<u8, Member>,
     acts: Vec<(u8, Act)>,
     next: Instant,
-    /// When the map was changed, and from when on the game can follow
+    /// What the game has read of the map, or will have soon
+    map: Map,
+    /// When the map was changed after that
     changed: Option<Instant>,
-    reload_from: Instant,
+    /// The change that is coming, and from which tick on it counts
+    next_map: Option<(i32, NextMap)>,
+    /// How long it takes to read the map
+    reading: Duration,
     /// The clock stops when this is gone.
     pub running: Arc<()>,
 }
@@ -60,6 +69,7 @@ fn limit(mut input: Input) -> Input {
 impl Arena {
     /// Fails if the map has no game layer. The place is for maps without a spawn point.
     pub fn new(map: &Map, seed: u64, spawn: [f32; 2]) -> Option<Self> {
+        let start = Instant::now();
         let create = || Game::new(map, [seed, seed.rotate_left(32)]);
         let mut game = catch_unwind(AssertUnwindSafe(create)).ok()??;
         if !game.has_spawn() {
@@ -71,8 +81,10 @@ impl Arena {
             members: BTreeMap::new(),
             acts: vec![],
             next: Instant::now() + TICK,
+            map: playable(map),
             changed: None,
-            reload_from: Instant::now(),
+            next_map: None,
+            reading: start.elapsed(),
             running: Arc::new(()),
         })
     }
@@ -181,24 +193,43 @@ impl Arena {
         self.changed.get_or_insert(Instant::now());
     }
 
-    /// Runs what is due. Fails if the physics cannot go on, which must not end the session.
-    pub fn advance(&mut self, map: &Map) -> Result<Vec<Step>, ()> {
-        catch_unwind(AssertUnwindSafe(|| self.run(map))).map_err(|_| ())
+    /// Prepares the next change of the map, if there is one. Returns the tick from which on it
+    /// counts, which is late enough for those whose messages need `lag` there and back: they play
+    /// ahead by that time, and learn about it before they get there.
+    pub fn plan_map(&mut self, map: &Map, lag: Duration) -> Option<i32> {
+        if let Some((tick, next)) = &self.next_map {
+            if self.game.tick < *tick {
+                return None;
+            }
+            self.reading = next.duration().unwrap_or(self.reading);
+            self.next_map = None;
+        }
+        self.changed.filter(|c| c.elapsed() >= COLLECT)?;
+        self.changed = None;
+        let new = playable(map);
+        if new == self.map {
+            return None;
+        }
+        self.map = new.clone();
+        // Others can be slower, or busy with drawing it.
+        let wait = lag.min(MAX_LAG) + MARGIN + self.reading * 2;
+        let tick = self.game.tick + 1 + (wait.as_millis() / TICK.as_millis()) as i32;
+        let next = NextMap::read(new);
+        self.game.change_map_at(tick, next.clone());
+        self.next_map = Some((tick, next));
+        Some(tick)
     }
 
-    fn run(&mut self, map: &Map) -> Vec<Step> {
+    /// Runs what is due. Fails if the physics cannot go on, which must not end the session.
+    pub fn advance(&mut self) -> Result<Vec<Step>, ()> {
+        catch_unwind(AssertUnwindSafe(|| self.run())).map_err(|_| ())
+    }
+
+    fn run(&mut self) -> Vec<Step> {
         let now = Instant::now();
         let mut steps = vec![];
         if now > self.next + TICK * MAX_BEHIND {
             self.next = now;
-        }
-        let is_settled = self.changed.is_some_and(|c| c + RELOAD <= now);
-        let mut reloaded = false;
-        if is_settled && self.reload_from <= now {
-            self.game.change_map(map);
-            // Huge maps take longer, and nothing else happens meanwhile.
-            self.reload_from = now + RELOAD.max(now.elapsed() * 20);
-            (self.changed, reloaded) = (None, true);
         }
         while self.next <= now {
             self.next += TICK;
@@ -225,7 +256,7 @@ impl Arena {
                 check: None,
             };
             self.game.step(&step);
-            if tick % CHECK_INTERVAL == 0 || std::mem::take(&mut reloaded) {
+            if tick % CHECK_INTERVAL == 0 {
                 step.check = Some(self.game.check());
             }
             steps.push(step);
