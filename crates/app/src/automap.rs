@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::assets;
+use crate::panels::open_page;
 use crate::widgets::{Choice, set_tooltip};
 use ddmap::{Automapper, Id, Image, Layer, LayerContent, Tiles, TilesKind};
 use eframe::egui::containers::menu::{MenuState, SubMenuButton};
@@ -14,6 +15,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// How often files are checked, so that rules can be written while the editor is open
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Another project, which makes rule files
+const CREATOR: &str = "https://imilchshake.github.io/ddnet-automap-creator/";
 
 struct RuleFile {
     /// `None` if there are no rules for the image
@@ -120,6 +124,15 @@ fn show_options(
                 if let Some(folder) = assets::own_rules("").and_then(|p| Some(p.parent()?.into())) {
                     show_rules_folder(folder);
                 }
+                chosen = true;
+            }
+            let creator = ui.button("Create rules");
+            if creator.hovered() {
+                let text = "Open the DDNet Automap Creator by iMilchshake in a web browser.";
+                set_tooltip(ui.ctx(), text);
+            }
+            if creator.clicked() {
+                open_page(ui.ctx(), CREATOR);
                 chosen = true;
             }
             ui.separator();

@@ -94,7 +94,9 @@ In the envelope editor (**Envelopes** at the bottom):
 | Ctrl + left or middle mouse button | Move the view |
 
 Automapper rules are chosen in the options of a tile layer. Rule files in `editor/automap` of DDNet's
-own folder are used as well, and changes to them are noticed while the editor is open.
+own folder are used as well, and changes to them are noticed while the editor is open. **Create rules**
+in the list of rules opens the [DDNet Automap Creator](https://imilchshake.github.io/ddnet-automap-creator/),
+a separate project by iMilchshake that helps with writing such files.
 
 **Server settings** at the bottom lists the commands of the map. While typing one, Tab completes it
 (Ctrl+Space shows everything that fits), Enter adds it or replaces the one about the same thing,

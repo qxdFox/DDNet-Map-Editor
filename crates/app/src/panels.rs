@@ -11,8 +11,8 @@ use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    Align2, Color32, DragValue, FontId, Grid, Popup, PopupCloseBehavior, Rect, Response,
-    ScrollArea, TextEdit, Ui, UiBuilder, vec2,
+    Align2, Color32, Context, DragValue, FontId, Grid, OpenUrl, Popup, PopupCloseBehavior, Rect,
+    Response, ScrollArea, TextEdit, Ui, UiBuilder, vec2,
 };
 use session::Op;
 use session::brush::add_physics_layer;
@@ -52,6 +52,11 @@ fn pair(ui: &mut Ui, label: &str, values: &mut [i32]) {
             .for_each(|v| drop(ui.add(DragValue::new(v))))
     });
     ui.end_row();
+}
+
+/// Shows a page in the web browser.
+pub fn open_page(ctx: &Context, page: &str) {
+    ctx.open_url(OpenUrl::new_tab(page));
 }
 
 impl Editor {
@@ -236,8 +241,7 @@ impl Editor {
     }
 
     pub fn show_help(&self) {
-        let page = "https://wiki.ddnet.org/wiki/Mapping";
-        self.ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
+        open_page(&self.ctx, "https://wiki.ddnet.org/wiki/Mapping");
     }
 
     fn show_tabs(&mut self, ui: &mut Ui, row: Rect) {
