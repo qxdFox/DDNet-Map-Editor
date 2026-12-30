@@ -1014,6 +1014,7 @@ impl eframe::App for Editor {
                 self.send_coop(self.canvas.cursor);
             });
         if self.play.is_some() {
+            outline_text(ctx, background.0, background.1);
             return self.update_title();
         }
         self.quad_menu();

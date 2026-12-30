@@ -6,6 +6,7 @@ use crate::camera::Camera;
 use crate::canvas::{Transform, checker_colors};
 use crate::keybinds::Bind;
 use crate::render::{Paint, Scene};
+use crate::widgets::{Button, Cut, Look};
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
 use physics::{Core, Game, HookState, Input, Race, TICKS_PER_SECOND};
@@ -59,6 +60,8 @@ pub struct Play {
     editor_camera: Camera,
     position: Vec2,
     grabbed: bool,
+    /// Whether the menu of the Escape key is open. The game goes on behind it.
+    menu: bool,
     /// Has the crosshair and the hook
     sprites: TextureHandle,
 }
@@ -141,6 +144,7 @@ impl Editor {
             editor_camera: self.doc.camera.clone(),
             position: self.doc.camera.position.into(),
             grabbed: false,
+            menu: false,
             sprites: load_texture(&self.ctx, "game"),
         });
         self.doc.camera = Camera::ingame(self.doc.camera.position);
@@ -159,9 +163,8 @@ impl Editor {
     /// Takes the place of the editor's own keys while playing.
     pub fn update_play(&mut self) {
         let ctx = self.ctx.clone();
-        let leaves = self.pressed(Bind::Play) || ctx.input(|i| i.key_pressed(Key::Escape));
         let other_map = |p: &Play| p.document != self.doc.id;
-        if leaves || self.play.as_ref().is_some_and(other_map) {
+        if self.pressed(Bind::Play) || self.play.as_ref().is_some_and(other_map) {
             return self.stop_playing();
         }
         if self.pressed(Bind::Fullscreen) {
@@ -170,11 +173,14 @@ impl Editor {
         if self.pressed(Bind::DebugInfo) {
             self.toggle_debug_info();
         }
+        let Some(play) = &mut self.play else { return };
+        play.menu ^= ctx.input(|i| i.key_pressed(Key::Escape));
+        let menu = play.menu;
         let wheel = crate::widgets::wheel(&ctx);
         let zoom = self.pressed(Bind::ZoomIn) as i32 - self.pressed(Bind::ZoomOut) as i32;
         // The same steps as in DDNet
         let steps = zoom as f32 + wheel;
-        if steps != 0.0 {
+        if steps != 0.0 && !menu {
             self.doc.camera.zoom_by(0.866025f32.powf(steps), [0.5; 2]);
         }
 
@@ -188,7 +194,8 @@ impl Editor {
             play.revision = (revision, start + wait);
         }
 
-        let focused = ctx.input(|i| i.focused);
+        // In the menu, the keys and the mouse do not control the tee.
+        let focused = ctx.input(|i| i.focused) && !menu;
         // Windows lets go of the mouse when the window loses the focus.
         if focused != play.grabbed {
             let grab = match focused {
@@ -221,7 +228,7 @@ impl Editor {
             play.aim *= play.mouse.max_distance / length;
         }
 
-        if ctx.input(|i| i.key_pressed(Key::K)) {
+        if !menu && ctx.input(|i| i.key_pressed(Key::K)) {
             play.game.kill(ID);
         }
         let (left, right, jump, hook) = ctx.input(|i| {
@@ -296,9 +303,11 @@ impl Editor {
             play.draw_tee(&painter, &t, core, tee);
         }
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
-        let points = window.width() / crate::camera::screen_size(aspect)[0];
-        let at = window.center() + play.aim * points;
-        play.sprite(&painter, [0, 4, 2, 2], at, vec2(64.0, 64.0) * points, 0.0);
+        if !play.menu {
+            let points = window.width() / crate::camera::screen_size(aspect)[0];
+            let at = window.center() + play.aim * points;
+            play.sprite(&painter, [0, 4, 2, 2], at, vec2(64.0, 64.0) * points, 0.0);
+        }
         play.draw_time(&painter, window);
         if play.grabbed {
             ctx.set_cursor_icon(CursorIcon::None);
@@ -311,6 +320,39 @@ impl Editor {
             tool: Tool::Away,
             view: self.doc.camera.shared(None),
         });
+        if play.menu {
+            self.play_menu(ui, window);
+        }
+    }
+
+    /// The bar with buttons at the top that DDNet has as well
+    fn play_menu(&mut self, ui: &mut Ui, mut window: Rect) {
+        let bar = window.cut_top(38.0);
+        let below = CornerRadius {
+            sw: 8,
+            se: 8,
+            ..CornerRadius::ZERO
+        };
+        ui.painter()
+            .rect_filled(bar, below, Color32::from_black_alpha(130));
+        // Clicks next to the buttons do nothing.
+        ui.interact(bar, ui.id().with("play menu"), Sense::click());
+        let mut bar = bar.shrink(8.0);
+        let button = |rect, text| {
+            let button = Button::new(text, Look::Normal, "");
+            button.show(ui, rect, text).clicked()
+        };
+        let resume = button(bar.cut_left(100.0), "Continue");
+        bar.cut_left(5.0);
+        let respawn = button(bar.cut_left(100.0), "Respawn");
+        if button(bar.cut_right(100.0), "Back to editor") {
+            return self.stop_playing();
+        }
+        let Some(play) = &mut self.play else { return };
+        if respawn {
+            play.game.kill(ID);
+        }
+        play.menu &= !(resume || respawn);
     }
 }
 
@@ -415,7 +457,7 @@ impl Play {
         let hundredths = ticks * 100 / TICKS_PER_SECOND;
         let (minutes, rest) = (hundredths / 6000, hundredths % 6000);
         painter.text(
-            window.center_top() + vec2(0.0, 4.0),
+            window.center_top() + vec2(0.0, if self.menu { 42.0 } else { 4.0 }),
             Align2::CENTER_TOP,
             format!("{minutes:02}:{:02}.{:02}", rest / 100, rest % 100),
             FontId::proportional(16.0),

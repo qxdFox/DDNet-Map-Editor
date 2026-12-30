@@ -35,7 +35,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Ctrl + A | Add everything of another map |
 | Ctrl + U | Allow tiles that DDNet does not use in the physics layers |
 | Alt (hold) | Move the brush in a straight line |
-| F5 | Test the map |
+| F5 or Ctrl + Shift + E | Test the map |
 | F11 | Fullscreen |
 | F1 | Open the DDNet Wiki page about mapping |
 | Ctrl + T | Show the values of new tele, switch, tune and speedup tiles |
@@ -145,7 +145,7 @@ for it, and the rest is waiting for the next one.
 
 ## Testing the map
 
-**Test** in the toolbar, or F5, puts a tee on the map at one of its spawn points. Without any, it starts
+**Test** in the toolbar, F5 or Ctrl + Shift + E puts a tee on the map at one of its spawn points. Without any, it starts
 in the middle of the view. Layers that are hidden in the editor stay hidden.
 
 | Input | Action |
@@ -155,7 +155,8 @@ in the middle of the view. Layers that are hidden in the editor stay hidden.
 | Right mouse button | Hook |
 | K | Give up and start again |
 | Mouse wheel | Zoom |
-| F5 or Escape | Back to editing |
+| Escape | Menu with Continue, Respawn and Back to editor |
+| F5 or Ctrl + Shift + E | Back to editing |
 
 It moves exactly like in DDNet, and the mouse is as fast as in your DDNet settings. Weapons and
 entities like lasers and draggers do nothing yet. In coop, the others only see where you are, and what

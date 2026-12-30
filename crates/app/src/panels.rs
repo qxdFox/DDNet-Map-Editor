@@ -402,7 +402,7 @@ impl Editor {
         };
         let (normal, selected) = (Look::Normal, Look::selected);
 
-        let tooltip = "[{play}] Test the map. A and D to walk, Space to jump, right mouse button to hook, K to respawn, Escape to leave.";
+        let tooltip = "[{play}] Test the map. A and D to walk, Space to jump, right mouse button to hook, K to respawn, Escape for the menu.";
         if button(&mut top, 40.0, "Test", normal, All, tooltip) {
             self.toggle_play();
         }
