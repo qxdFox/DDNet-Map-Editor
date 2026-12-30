@@ -265,7 +265,14 @@ impl Watched {
     }
 
     /// What must not be hidden by the map
-    fn draw_front(&self, painter: &Painter, t: &Transform, client: &Client, names: &[TeeName]) {
+    fn draw_front(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        client: &Client,
+        names: &[TeeName],
+        presence: &Presence,
+    ) {
         let Some(moment) = self.moment() else { return };
         let (plates, bars) = (Plates::new(client), FreezeBars::new(client));
         let tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
@@ -274,6 +281,7 @@ impl Watched {
                 name: names.iter().find(|n| n.id == tee.id as usize),
                 keys: name_plate::keys(tee.keys.0 as i32, tee.keys.1),
                 is_own: false,
+                is_controlled: presence.controls(tee.id as usize),
                 hook: None,
             };
             let pictures = &self.pictures;
@@ -331,7 +339,7 @@ impl Editor {
 
     pub fn draw_watched_front(&self, painter: &Painter, t: &Transform) {
         if let Some((watched, client)) = self.watched().zip(self.ddnet.as_ref()) {
-            watched.draw_front(painter, t, client, &self.colored_names());
+            watched.draw_front(painter, t, client, &self.colored_names(), &self.presence());
         }
     }
 }

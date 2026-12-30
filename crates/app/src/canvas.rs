@@ -365,6 +365,7 @@ impl Editor {
                     layer: self.doc.selected,
                     tool,
                     is_typing: false,
+                    on_dummy: false,
                     view: self.doc.camera.shared(self.following()),
                 },
             }

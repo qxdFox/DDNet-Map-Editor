@@ -33,6 +33,7 @@ const NAMES: &[&str] = &[
     "ec_cursor_opacity_spec",
     "cl_spec_cursor",
     "cl_nameplates_strong",
+    "ed_show_controlled",
     "cl_show_others_alpha",
     "cl_text_entities",
     "cl_text_entities_size",
@@ -164,6 +165,8 @@ impl Page<'_> {
             let text = "How big these numbers are (cl_text_entities_size).";
             self.number(ui, "cl_text_entities_size", "Size of numbers", "%", text);
         }
+        let text = "Show a gamepad above every tee that somebody plays right now.";
+        self.switch(ui, "ed_show_controlled", "Mark controlled tees", text);
         let hooks = self.value("cl_nameplates_strong");
         row(ui, "Strong/weak hook", |ui| {
             for (value, label, text) in [

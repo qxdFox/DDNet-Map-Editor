@@ -1,6 +1,7 @@
 //! Pictures of names with the letters and the outline of DDNet's `text.cpp`. egui has no outlines,
 //! and its font sizes mean the height of a line instead of the size of the letters.
 
+use crate::widgets::icon;
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use eframe::egui::*;
 use skrifa::charmap::Charmap;
@@ -109,7 +110,11 @@ pub struct Letters<'a> {
 
 impl Letters<'_> {
     pub fn new(size: u32) -> Self {
-        let font = FontRef::new(crate::assets::FONT).expect("a font");
+        Self::of(crate::assets::FONT, size)
+    }
+
+    fn of(font: &'static [u8], size: u32) -> Self {
+        let font = FontRef::new(font).expect("a font");
         let (scale, place) = (Size::new(size as f32), LocationRef::default());
         let glyphs = font.outline_glyphs();
         Self {
@@ -218,7 +223,10 @@ fn thickness(size: u32) -> usize {
 
 /// The pixels with the space around them, and the width without it
 fn draw(name: &str, size: u32) -> (ColorImage, usize, usize) {
-    let font = Letters::new(size);
+    let font = match name {
+        icon::GAMEPAD => Letters::of(crate::assets::ICON_FONT, size),
+        _ => Letters::new(size),
+    };
     let thickness = thickness(size);
     let border = thickness + 1;
     let space = size as usize / 2 + border;
@@ -329,5 +337,9 @@ mod tests {
         let edge = (0..w).flat_map(|x| [x, x + (h - 1) * w]);
         assert!(edge.map(|i| image.pixels[i].a()).all(|a| a == 0));
         assert_eq!(draw("", 16).1, 0);
+        // The sign is wider than high, and has its own font.
+        let (image, width, _) = draw(icon::GAMEPAD, 20);
+        assert!((24..=32).contains(&width), "{width}");
+        assert!(image.pixels.iter().any(|p| p.a() == 255));
     }
 }

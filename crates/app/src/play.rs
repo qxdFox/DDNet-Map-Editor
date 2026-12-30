@@ -466,7 +466,14 @@ impl Play {
     }
 
     /// What is in front of the whole map, and must not be hidden by anything
-    fn draw_front(&self, painter: &Painter, t: &Transform, client: &Client, names: &[TeeName]) {
+    fn draw_front(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        client: &Client,
+        names: &[TeeName],
+        presence: &Presence,
+    ) {
         let (bars, plates) = (FreezeBars::new(client), Plates::new(client));
         let tees = self.tees(client);
         let others = self.others(client);
@@ -483,7 +490,8 @@ impl Play {
                     }
                 };
                 let plate = Plate {
-                    name: names.iter().find(|n| n.id == id && own.is_none()),
+                    name: names.iter().find(|n| n.id == id),
+                    is_controlled: presence.controls(id),
                     keys: name_plate::keys(direction, jumps),
                     is_own: own == Some(client.active()),
                     hook: self.hook_against(client, id),
@@ -1317,15 +1325,11 @@ impl Editor {
         let Some(play) = &self.play else { return };
         play.draw(&painter, &t, client, &presence, false);
         show(in_front);
-        let above = names.iter().map(|(id, name)| (*id, name.clone()));
-        let above = above.map(|(id, name)| TeeName {
-            id,
-            name,
-            color: Color32::WHITE,
-            ping: self.tester_ping(id),
-        });
-        let above: Vec<_> = above.collect();
-        play.draw_front(&painter, &t, client, &above);
+        let mut above = self.plate_names();
+        for name in &mut above {
+            name.ping = self.tester_ping(name.id);
+        }
+        play.draw_front(&painter, &t, client, &above, &presence);
         self.draw_peers(&painter, &t, Some(play.stillness.strength));
         self.draw_edge_marks(&painter, window, &t);
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
@@ -1387,6 +1391,7 @@ impl Editor {
             layer: None,
             tool,
             is_typing: false,
+            on_dummy: self.ddnet.as_ref().is_some_and(|c| c.active() == 1),
             view: self.doc.camera.shared(None),
         });
         let menu = play.menu;

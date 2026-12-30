@@ -136,6 +136,7 @@ mod tests {
             layer: None,
             tool: Tool::Brush,
             is_typing: false,
+            on_dummy: false,
             view: View {
                 position: [x as f32, 0.0],
                 shift: [0.0; 2],

@@ -1,11 +1,12 @@
 //! What is above a tee: its name, the keys that are pressed and who has the strong hook. This follows
-//! `nameplates.cpp`. The ping is only here.
+//! `nameplates.cpp`. The ping and the sign for tees that somebody plays are only here.
 //! Unlike in DDNet, the keys of others are also shown while they are frozen.
 
 use crate::camera::screen_size;
 use crate::canvas::Transform;
 use crate::play::TeeName;
 use crate::tee::Pictures;
+use crate::widgets::icon;
 use client::Client;
 use eframe::egui::*;
 use std::cmp::Ordering;
@@ -57,6 +58,8 @@ pub struct Plate<'a> {
     pub keys: Keys,
     /// Whether it is the tee that is played. The dummy that is not played counts as somebody else.
     pub is_own: bool,
+    /// Whether somebody plays it right now
+    pub is_controlled: bool,
     /// The number for the strong hook as well
     pub hook: Option<(Hook, usize)>,
 }
@@ -67,6 +70,7 @@ pub struct Plates {
     directions: i64,
     size: f32,
     shows_names: bool,
+    shows_controlled: bool,
     font: f32,
     offset: f32,
     /// As in `cl_nameplates_strong`: nothing, signs, or signs and numbers
@@ -82,6 +86,7 @@ impl Plates {
             directions: client.variables.number("cl_show_direction"),
             size: size("cl_direction_size"),
             shows_names: client.variables.is_on("cl_nameplates"),
+            shows_controlled: client.variables.is_on("ed_show_controlled"),
             font: size("cl_nameplates_size"),
             offset: number("cl_nameplates_offset"),
             hooks: client.variables.number("cl_nameplates_strong"),
@@ -122,6 +127,7 @@ impl Plates {
             name,
             keys: Default::default(),
             is_own: false,
+            is_controlled: false,
             hook: None,
         };
         self.draw(&painter, t, pictures, at, plate);
@@ -160,10 +166,24 @@ impl Plates {
         };
         let padding = PADDING / t.scale();
         let mut bottom = t.screen([tee.x, bottom]);
-        if let Some(name) = plate.name.filter(|_| self.shows_names) {
+        let name = plate.name.filter(|_| self.shows_names);
+        let is_marked = plate.is_controlled && self.shows_controlled;
+        // The sign is in front of the name, or alone.
+        let mark = |at: Pos2, half: f32, color: Color32| {
+            let (picture, scale, small) = text(icon::GAMEPAD, self.font * PING);
+            let left = match half {
+                0.0 => 0.0,
+                half => half + small / 2.0 + picture.width() * scale / 2.0,
+            };
+            picture.draw(painter, at - vec2(left, 0.0), scale, color);
+        };
+        if let Some(name) = name {
             let (picture, scale, height) = text(&name.name, self.font);
             let at = bottom - vec2(0.0, (height + padding) / 2.0);
             picture.draw(painter, at, scale, name.color);
+            if is_marked {
+                mark(at, picture.width() * scale / 2.0, name.color);
+            }
             if let Some(ping) = name.ping {
                 let half = picture.width() * scale / 2.0;
                 let (picture, scale, small) = text(&format!("{ping} ms"), self.font * PING);
@@ -174,6 +194,10 @@ impl Plates {
                 picture.draw(painter, at, scale, name.color.gamma_multiply(0.7));
             }
             bottom.y -= height + padding;
+        } else if is_marked {
+            let height = text("", self.font).2 + padding;
+            mark(bottom - vec2(0.0, height / 2.0), 0.0, Color32::WHITE);
+            bottom.y -= height;
         }
         let Some((hook, number)) = plate.hook else {
             return;

@@ -215,6 +215,7 @@ fn cursor(x: f32) -> Cursor {
         layer: Some(GAME),
         tool: Tool::Brush,
         is_typing: false,
+        on_dummy: false,
         view: View {
             position: [x, 1.0],
             shift: [0.0; 2],

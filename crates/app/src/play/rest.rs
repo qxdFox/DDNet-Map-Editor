@@ -7,7 +7,7 @@ use crate::canvas::Transform;
 use crate::coop::peer_color;
 use crate::keybinds::Bind;
 use client::{Client, Controls};
-use eframe::egui::{Painter, PointerButton, Pos2, Rect, Response, pos2, vec2};
+use eframe::egui::{Color32, Painter, PointerButton, Pos2, Rect, Response, pos2, vec2};
 use physics::{Act, NextMap, TICKS_PER_SECOND, playable};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -285,25 +285,47 @@ impl Editor {
         }
     }
 
-    /// The names of the others in the test in the colors of their cursors
-    pub fn colored_names(&self) -> Vec<TeeName> {
-        let names = self.tee_names().into_iter().map(|(id, name)| {
-            let mut testers = self.testers.iter();
-            let client = testers.find(|(place, _)| *place as usize == id / 2);
-            TeeName {
-                id,
-                name,
-                color: peer_color(client.map_or(0, |c| c.1)),
-                ping: None,
-            }
+    /// What is above the tees of the others and above the own dummy
+    pub(super) fn plate_names(&self) -> Vec<TeeName> {
+        let own = match &self.play {
+            Some(play) => Some(play.ids[1]),
+            None => self.doc.rest.id().map(|id| id + 1),
+        };
+        let own = own.map(|id| (id, self.settings.coop_name.clone()));
+        let names = self.tee_names().into_iter().chain(own);
+        let names = names.map(|(id, name)| TeeName {
+            id,
+            // Like the names that DDNet makes up for dummies
+            name: if id % 2 == 1 {
+                format!("[D] {name}")
+            } else {
+                name
+            },
+            color: Color32::WHITE,
+            ping: None,
         });
         names.collect()
+    }
+
+    /// The same in the colors of the cursors of the others
+    pub fn colored_names(&self) -> Vec<TeeName> {
+        let mut names = self.plate_names();
+        let own = self.doc.rest.id();
+        for name in names
+            .iter_mut()
+            .filter(|n| Some(n.id / 2) != own.map(|o| o / 2))
+        {
+            let mut testers = self.testers.iter();
+            let client = testers.find(|(place, _)| *place as usize == name.id / 2);
+            name.color = peer_color(client.map_or(0, |c| c.1));
+        }
+        names
     }
 
     /// Like [`Self::draw_rest`], but in front of the whole map
     pub fn draw_rest_front(&self, painter: &Painter, t: &Transform) {
         if let (Some(play), Some(client)) = (&self.doc.rest.game, &self.ddnet) {
-            play.draw_front(painter, t, client, &self.colored_names());
+            play.draw_front(painter, t, client, &self.colored_names(), &self.presence());
         }
     }
 

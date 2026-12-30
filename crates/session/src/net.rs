@@ -32,7 +32,7 @@ pub const NAME_BYTES: usize = 15;
 /// The most bytes of a chat message, also as in DDNet
 pub const CHAT_BYTES: usize = 255;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 20;
+const PROTOCOL: u32 = 21;
 /// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
 /// history contain both.
 pub(crate) const HISTORY_FORMAT: u32 = 13;
@@ -157,6 +157,8 @@ pub struct Cursor {
     pub tool: Tool,
     /// Whether the chat is open to write something
     pub is_typing: bool,
+    /// Whether the dummy is the one that is played, while testing
+    pub on_dummy: bool,
     pub view: View,
 }
 
