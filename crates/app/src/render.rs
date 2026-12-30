@@ -21,6 +21,10 @@ use wgpu::util::DeviceExt;
 const CHUNK: u32 = 4096;
 /// Tiles next to each other of which is known whether there are any
 const PART: u32 = 8;
+/// So many tiles away from the map, everything dies.
+const DEATH: i32 = 201;
+/// How far away from the map something is drawn, in tiles
+const OUTSIDE: i32 = 300;
 /// With more of these in the view, looking for empty ones would take too long.
 const MANY_PARTS: usize = 1024;
 /// Blocks of tiles next to each other in a texture, also in `shader.wgsl`
@@ -44,6 +48,8 @@ struct DrawUniform {
     padding: u32,
     first: [f32; 2],
     second_color: [f32; 4],
+    limit: [f32; 2],
+    padding_at_end: [f32; 2],
 }
 
 #[repr(C)]
@@ -197,6 +203,7 @@ pub struct Renderer {
     play_entities: Option<[wgpu::BindGroup; 2]>,
     /// Whether the map is drawn as in the game
     is_game: bool,
+    start: Instant,
     /// The map that is shown
     pub map: Buffers,
     /// Envelope values the quads refer to. The first two are "no movement" and "no tint".
@@ -300,6 +307,62 @@ impl Filled<'_> {
         let max = [0, 1].map(|i| (max[i] * PART).min(self.size[i]));
         Some([min.map(|v| v * PART), max])
     }
+
+    /// The same for the game, where a layer goes on with the tiles at its edges: the areas that
+    /// have tiles, inside of the layer and on each side of it.
+    fn extended_parts(&self, view: [[f32; 2]; 2]) -> Vec<[[i32; 2]; 2]> {
+        // The areas along one axis, and the tiles that are shown there
+        let ranges = |i: usize| {
+            let size = self.size[i] as i32;
+            let start = (view[i][0].floor() as i32).max(-OUTSIDE);
+            let end = (view[i][1].ceil() as i32).min(size + OUTSIDE);
+            let all = [
+                (start..end.min(0), Some(0)),
+                (start.max(0)..end.min(size), None),
+                (start.max(size)..end, Some(size - 1)),
+            ];
+            all.into_iter().filter(|(range, _)| !range.is_empty())
+        };
+        let mut parts = vec![];
+        for ((xs, column), (ys, row)) in
+            ranges(1).flat_map(|y| ranges(0).map(move |x| (x, y.clone())))
+        {
+            let axes = [(&xs, column), (&ys, row)];
+            let source = axes.map(|(range, edge)| {
+                let range = edge.map_or(range.clone(), |edge| edge..edge + 1);
+                [range.start as f32, range.end as f32]
+            });
+            let Some([min, max]) = self.visible_part(source) else {
+                continue;
+            };
+            let part = [0, 1].map(|i| match axes[i] {
+                (range, Some(_)) => [range.start, range.end],
+                _ => [min[i] as i32, max[i] as i32],
+            });
+            parts.push([0, 1].map(|side| part.map(|range| range[side])));
+        }
+        parts
+    }
+}
+
+/// What is so far away from the map that everything dies
+fn deadly_parts(view: [[f32; 2]; 2], size: [i32; 2]) -> Vec<[[i32; 2]; 2]> {
+    let shown = [0, 1].map(|i| {
+        let limits = |v: f32| (v as i32).clamp(-OUTSIDE, size[i] + OUTSIDE);
+        [limits(view[i][0].floor()), limits(view[i][1].ceil())]
+    });
+    let [xs, ys] = shown;
+    let [left, top] = [-DEATH; 2];
+    let [right, bottom] = size.map(|v| v + DEATH);
+    let middle = [xs[0].max(left), xs[1].min(right)];
+    let parts = [
+        [[xs[0], xs[1].min(left)], ys],
+        [middle, [ys[0], ys[1].min(top)]],
+        [[xs[0].max(right), xs[1]], ys],
+        [middle, [ys[0].max(bottom), ys[1]]],
+    ];
+    let parts = parts.into_iter().filter(|p| p.iter().all(|r| r[0] < r[1]));
+    parts.map(|[x, y]| [[x[0], y[0]], [x[1], y[1]]]).collect()
 }
 
 fn cell_bytes(kind: TilesKind, cell: Cell) -> [u8; 4] {
@@ -504,6 +567,7 @@ impl Renderer {
             builtin: builtin.into(),
             play_entities: None,
             is_game: false,
+            start: Instant::now(),
             queue: state.queue.clone(),
             checker_pipeline,
             tile_pipeline,
@@ -978,6 +1042,10 @@ impl Renderer {
                 let visible = (scene.visible)(group.id) && (scene.visible)(layer.id);
                 if visible && opacity > 0.0 && scene.shows_detail(layer) {
                     self.draw_layer(scene, layer, view, clip, opacity);
+                    // DDNet does this before, so that a wall at the edge hides it.
+                    if let Some(tiles) = layer.tiles().filter(|t| t.kind == TilesKind::Game) {
+                        self.draw_death([tiles.width, tiles.height], view, clip, opacity);
+                    }
                 }
             }
         }
@@ -1160,42 +1228,76 @@ impl Renderer {
             places: &buffer.places,
             parts: &buffer.filled,
         };
-        let Some([min, max]) = filled.visible_part(tiles) else {
-            return start..start;
+        let parts = match self.is_game {
+            true => filled.extended_parts(tiles),
+            false => {
+                let part = filled.visible_part(tiles).into_iter();
+                part.map(|p| p.map(|v| v.map(|v| v as i32))).collect()
+            }
         };
-        let firsts = || {
-            let rows = (min[1]..max[1]).step_by(CHUNK as usize);
-            rows.flat_map(|y| {
-                (min[0]..max[0])
-                    .step_by(CHUNK as usize)
-                    .map(move |x| [x, y])
-            })
-        };
-        let mut draws = vec![];
+        let (cells, limit) = (buffer.bind.clone(), buffer.size.map(|v| v as f32));
         for (texture, arrows) in passes {
-            for first in firsts() {
+            let uniform = DrawUniform {
+                view,
+                color,
+                arrows,
+                limit,
+                ..Zeroable::zeroed()
+            };
+            self.push_tiles([&texture, &cells], &parts, uniform, position, clip);
+        }
+        start..self.calls.len()
+    }
+
+    fn push_tiles(
+        &mut self,
+        [texture, cells]: [&wgpu::BindGroup; 2],
+        parts: &[[[i32; 2]; 2]],
+        uniform: DrawUniform,
+        position: [f32; 2],
+        clip: Option<[f32; 4]>,
+    ) {
+        for [min, max] in parts {
+            let columns = || (min[0]..max[0]).step_by(CHUNK as usize);
+            let rows = (min[1]..max[1]).step_by(CHUNK as usize);
+            for first in rows.flat_map(|y| columns().map(move |x| [x, y])) {
                 let uniform = DrawUniform {
-                    view,
-                    color,
                     origin: [0, 1].map(|i| first[i] as f32 + position[i]),
-                    size: [0, 1].map(|i| (max[i] - first[i]).min(CHUNK) as f32),
-                    arrows,
+                    size: [0, 1].map(|i| (max[i] - first[i]).min(CHUNK as i32) as f32),
                     first: first.map(|v| v as f32),
-                    ..Zeroable::zeroed()
+                    ..uniform
                 };
-                draws.push((
-                    Item::Tiles {
-                        texture: texture.clone(),
-                        cells: buffer.bind.clone(),
-                    },
-                    uniform,
-                ));
+                let (texture, cells) = (texture.clone(), cells.clone());
+                self.push(Item::Tiles { texture, cells }, uniform, clip);
             }
         }
-        draws
-            .into_iter()
-            .for_each(|(item, uniform)| self.push(item, uniform, clip));
-        start..self.calls.len()
+    }
+
+    /// Shows where tees die outside of the map. It blinks slowly, as it is not a part of the map.
+    fn draw_death(&mut self, size: [u32; 2], view: [f32; 4], clip: Option<[f32; 4]>, opacity: f32) {
+        let tiles = [0, 1].map(|i| [view[i] / 32.0, (view[i] + view[i + 2]) / 32.0]);
+        let parts = deadly_parts(tiles, size.map(|v| v as i32));
+        let Some([_, entities]) = self.play_entities.clone().filter(|_| !parts.is_empty()) else {
+            return;
+        };
+        if !self.map.tiles.contains_key(&DEATH_TILE) {
+            let mut tile = Tiles::new(TilesKind::Game, 1, 1);
+            let cell = Cell {
+                index: 2,
+                ..Cell::default()
+            };
+            tile.set(0, 0, cell);
+            self.upload_tiles(DEATH_TILE, &tile);
+        }
+        let cells = self.map.tiles[&DEATH_TILE].bind.clone();
+        let blink = (std::f32::consts::TAU * self.start.elapsed().as_secs_f32() / 3.0).sin();
+        let uniform = DrawUniform {
+            view,
+            color: [1.0, 1.0, 1.0, (0.65 + 0.35 * blink) * opacity],
+            limit: [1.0; 2],
+            ..Zeroable::zeroed()
+        };
+        self.push_tiles([&entities, &cells], &parts, uniform, [0.0; 2], clip);
     }
 
     fn push(&mut self, item: Item, uniform: DrawUniform, clip: Option<[f32; 4]>) {
@@ -1277,6 +1379,9 @@ pub const INGAME: [Id; 2] = [Id(MORE_BRUSHES - 2), Id(MORE_BRUSHES - 1)];
 
 /// The brushes of others are uploaded with ids above this one, plus their client number.
 const PEER_BRUSHES: u64 = u64::MAX - u32::MAX as u64 - 1;
+
+/// A layer with one deadly tile
+const DEATH_TILE: Id = Id(PEER_BRUSHES);
 
 pub fn peer_brush(client: u32) -> Id {
     Id(PEER_BRUSHES + 1 + client as u64)
@@ -1613,5 +1718,34 @@ mod tests {
             assert!(area.is_none_or(|[_, max]| max[0] <= 150 && max[1] <= 100));
         }
         assert_eq!(filled.visible_part([[10.0, 40.0], [10.0, 40.0]]), None);
+
+        // The game shows the tile at [149, 99] again and again behind its corner.
+        let parts = filled.extended_parts([[140.0, 160.5], [90.0, 110.0]]);
+        let shows = |x, y| {
+            let is_in = |[min, max]: &&[[i32; 2]; 2]| {
+                (min[0]..max[0]).contains(&x) && (min[1]..max[1]).contains(&y)
+            };
+            parts.iter().filter(is_in).count()
+        };
+        assert_eq!(
+            [(149, 99), (149, 105), (160, 99), (160, 109)].map(|(x, y)| shows(x, y)),
+            [1; 4]
+        );
+        assert!(
+            filled
+                .extended_parts([[-20.0, -10.0], [10.0, 40.0]])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn death_begins_far_outside() {
+        let parts = |x: f32, y: f32| deadly_parts([[x, x + 20.0], [y, y + 10.0]], [50, 40]);
+        assert!(parts(-201.0, -201.0).is_empty());
+        assert!(parts(231.0, 231.0).is_empty());
+        assert_eq!(parts(-203.0, 0.0), [[[-203, 0], [-201, 10]]]);
+        assert_eq!(parts(0.0, 240.0), [[[0, 241], [20, 250]]]);
+        let corner = parts(240.0, 240.0);
+        assert_eq!(corner, [[[251, 240], [260, 250]], [[240, 241], [251, 250]]]);
     }
 }

@@ -11,6 +11,8 @@ struct Draw {
     first: vec2f,
     // Checkerboard only: the other squares
     second_color: vec4f,
+    // Tiles only: the size of the layer. Outside, it goes on with the tiles at its edge.
+    limit: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> draw: Draw;
@@ -79,7 +81,7 @@ fn fs_tiles(in: TileVertex) -> @location(0) vec4f {
     let dx = dpdx(in.tile);
     let dy = dpdy(in.tile);
     let at = clamp(floor(in.tile), vec2f(0.0), draw.size - 1.0);
-    let tile = vec2u(at + draw.first);
+    let tile = vec2u(clamp(at + draw.first, vec2f(0.0), draw.limit - 1.0));
     let block = textureLoad(blocks, tile / 64u, 0).r;
     if block == 0u {
         discard;
