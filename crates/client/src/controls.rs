@@ -197,7 +197,7 @@ impl Controls {
         positions: [Option<Vec2>; TEES],
         has_dummy: bool,
     ) -> [Input; TEES] {
-        let active = variables.is_on("cl_dummy") as usize;
+        let active = (has_dummy && variables.is_on("cl_dummy")) as usize;
         let other = 1 - active;
         if active != self.active {
             self.swap(active, variables.number("cl_dummy_resetonswitch"));

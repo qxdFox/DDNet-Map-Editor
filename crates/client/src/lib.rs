@@ -120,6 +120,8 @@ pub type Files = Box<dyn Fn(&str) -> Option<String>>;
 
 pub struct Client {
     pub variables: Variables,
+    /// Without a dummy, there is nothing to switch to.
+    pub has_dummy: bool,
     binds: Binds,
     controls: Controls,
     /// What was printed
@@ -139,6 +141,7 @@ impl Client {
     pub fn new(files: Files) -> Self {
         let mut new = Self {
             variables: Variables::default(),
+            has_dummy: false,
             binds: Binds::default(),
             controls: Controls::default(),
             lines: vec![],
@@ -222,7 +225,7 @@ impl Client {
 
     /// Whether the dummy is the one that is played
     pub fn plays_dummy(&self) -> bool {
-        self.variables.is_on("cl_dummy")
+        self.has_dummy && self.variables.is_on("cl_dummy")
     }
 
     /// Which tee is played: 0 for the player, 1 for the dummy
@@ -296,6 +299,7 @@ impl Client {
         positions: [Option<physics::Vec2>; TEES],
         has_dummy: bool,
     ) -> [Input; TEES] {
+        self.has_dummy = has_dummy;
         if !has_dummy {
             self.variables.set_number("cl_dummy", 0);
         }

@@ -455,6 +455,7 @@ impl Play {
 
     fn dummy_changed(&mut self, client: &mut Client, connected: bool) {
         (self.has_dummy, self.is_outdated) = (connected, true);
+        client.has_dummy = connected;
         client.new_dummy();
         if !connected {
             client.variables.set_number("cl_dummy", 0);
@@ -961,6 +962,8 @@ impl Editor {
         if !writes && !menu {
             self.test_keys();
         }
+        let has_dummy = self.play.as_ref().is_some_and(|p| p.has_dummy);
+        self.ddnet().has_dummy = has_dummy;
         let before = self.ddnet().buttons();
         let used = self.play_keys();
         if !used && !writes && self.pressed(Bind::Entities) {

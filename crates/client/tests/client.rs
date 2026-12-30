@@ -430,3 +430,15 @@ fn a_pause_changes_nothing_and_never_shoots() {
         }
     }
 }
+
+#[test]
+fn there_is_nothing_to_switch_to_without_a_dummy() {
+    let mut c = client(&[]);
+    c.tick([None; 2], false);
+    c.set_aim([50.0, 60.0]);
+    c.run("toggle cl_dummy 0 1");
+    // Not even until the next tick
+    assert_eq!((c.active(), c.aim()), (0, [50.0, 60.0]));
+    c.tick([None; 2], false);
+    assert_eq!(c.variables.number("cl_dummy"), 0);
+}
