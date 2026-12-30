@@ -1,8 +1,9 @@
 //! State of the editor, files, shortcuts and the overall layout.
 
 use crate::documents::Document;
+use crate::keybinds::{BINDS, Bind};
 use crate::render::Renderer;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::widgets::*;
 use crate::{assets, canvas, coop};
 use ddmap::{Id, Layer, Map, Quad, SoundSource};
@@ -17,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "DDNet Map Editor";
-const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const AUTOSAVES_PER_MAP: usize = 10;
+/// Settings can change many times in a row, for example while typing.
+const SAVE_SETTINGS_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -125,6 +126,11 @@ pub struct Editor {
     pub open_numbers: bool,
     pub show_interface: bool,
     pub settings: Settings,
+    /// When they were changed, until they are saved
+    settings_changed: Option<Instant>,
+    pub more_settings: crate::more_settings::State,
+    /// The maps that the next start would open
+    last_maps: Vec<PathBuf>,
     pub rule_files: crate::automap::RuleFiles,
     /// Tiles between two lines of the grid
     pub grid_factor: i32,
@@ -141,8 +147,8 @@ pub struct Editor {
     pub saved_colors: [[u8; 4]; 8],
     /// What the prompt did last
     pub last_action: String,
-    /// The tab key was pressed, with these modifiers.
-    tab_key: Option<Modifiers>,
+    /// Kept away from the buttons
+    tab_events: Vec<Event>,
     may_quit: bool,
     pub message: Option<(String, Instant)>,
     pub log: Vec<String>,
@@ -181,7 +187,7 @@ fn write_map(map: &Map, path: &Path) -> Result<(), String> {
     })
 }
 
-fn write_autosave(map: &Map, folder: &Path, name: &str) -> Result<(), String> {
+fn write_autosave(map: &Map, folder: &Path, name: &str, keep: usize) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -203,19 +209,24 @@ fn write_autosave(map: &Map, folder: &Path, name: &str) -> Result<(), String> {
         })
         .collect();
     old.sort();
-    for path in old.iter().rev().skip(AUTOSAVES_PER_MAP) {
+    for path in old.iter().rev().skip(keep) {
         let _ = std::fs::remove_file(path);
     }
     Ok(())
 }
 
 impl Editor {
-    pub fn new(cc: &eframe::CreationContext, paths: Vec<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext, mut paths: Vec<PathBuf>) -> Self {
         setup(&cc.egui_ctx);
         let state = cc
             .wgpu_render_state
             .as_ref()
             .expect("the wgpu renderer is always used");
+        let folder = assets::data_folder();
+        let settings = Settings::load(folder.as_deref(), assets::ddnet_folder().as_deref());
+        if paths.is_empty() && settings.reopen_maps {
+            paths = settings::load_last_maps(folder.as_deref());
+        }
         let editor = Self {
             ctx: cc.egui_ctx.clone(),
             pace: crate::pace::Pace::start(cc.egui_ctx.clone()),
@@ -253,7 +264,10 @@ impl Editor {
             tile_info: TileInfo::Off,
             open_numbers: false,
             show_interface: true,
-            settings: Settings::load(assets::data_folder().as_deref()),
+            settings,
+            settings_changed: None,
+            more_settings: Default::default(),
+            last_maps: vec![],
             rule_files: Default::default(),
             grid_factor: 1,
             quarter_turns: 1,
@@ -265,7 +279,7 @@ impl Editor {
             pipette: None,
             saved_colors: crate::pipette::default_colors(),
             last_action: String::new(),
-            tab_key: None,
+            tab_events: vec![],
             may_quit: false,
             message: None,
             log: vec![],
@@ -280,9 +294,31 @@ impl Editor {
     /// Applies and remembers settings that were changed.
     pub fn change_settings(&mut self, settings: Settings) {
         self.settings = settings;
-        set_dark_mode(&self.ctx, settings.dark_mode);
+        set_dark_mode(&self.ctx, self.settings.dark_mode);
+        self.settings_changed = Some(Instant::now());
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_changed = None;
         if let Err(e) = self.settings.save(assets::data_folder().as_deref()) {
             self.notify(format!("Could not save the settings: {e}"));
+        }
+    }
+
+    fn update_settings(&mut self) {
+        let changed = self.settings_changed;
+        if changed.is_some_and(|time| time.elapsed() > SAVE_SETTINGS_AFTER) {
+            self.save_settings();
+        }
+        // Remembered at once, so that they are also there after a crash.
+        let opening = self.is_loading() || !self.load_next.is_empty();
+        let open = || self.documents().filter_map(|d| d.path.as_ref());
+        if self.settings.reopen_maps && !opening && !open().eq(&self.last_maps) {
+            self.last_maps = open().cloned().collect();
+            let folder = assets::data_folder();
+            if let Err(e) = settings::save_last_maps(folder.as_deref(), &self.last_maps) {
+                self.notify(format!("Could not remember the open maps: {e}"));
+            }
         }
     }
 
@@ -433,7 +469,8 @@ impl Editor {
                 }
             }
         }
-        if self.autosaved.elapsed() > AUTOSAVE_INTERVAL && self.is_idle() {
+        let interval = Duration::from_secs(self.settings.autosave_minutes as u64 * 60);
+        if !interval.is_zero() && self.autosaved.elapsed() > interval && self.is_idle() {
             self.autosaved = Instant::now();
             self.autosave();
         }
@@ -451,10 +488,11 @@ impl Editor {
         if maps.is_empty() {
             return;
         }
+        let keep = self.settings.autosave_count as usize;
         std::thread::spawn(move || {
             for (map, name) in maps {
                 let folder = assets::data_folder().ok_or("no data folder".to_owned());
-                let saved = folder.and_then(|f| write_autosave(&map, &f.join("auto"), &name));
+                let saved = folder.and_then(|f| write_autosave(&map, &f.join("auto"), &name, keep));
                 if let Err(e) = saved {
                     eprintln!("Autosave failed: {e}");
                 }
@@ -518,6 +556,9 @@ impl Editor {
 
     fn quit_now(&mut self) {
         self.may_quit = true;
+        if self.settings_changed.is_some() {
+            self.save_settings();
+        }
         // The others are told, so that they do not wait for this one to come back.
         self.leave_coop();
         self.ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -617,160 +658,105 @@ impl Editor {
         let dropped = self.ctx.input(|i| i.raw.dropped_files.clone());
         self.load_next
             .extend(dropped.into_iter().filter_map(|f| Some((f.path?, None))));
-        let tab_key = self.tab_key.take();
         if typing || self.use_text_mode() {
             return;
         }
-        let pressed = |modifiers: Modifiers, key: Key| {
-            self.ctx
-                .input(|i| i.key_pressed(key) && i.modifiers.matches_exact(modifiers))
-        };
-        let (ctrl, shift, none) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::NONE);
-        let keys = [
-            pressed(ctrl, Key::N),
-            pressed(ctrl, Key::O) || pressed(ctrl, Key::L),
-            pressed(ctrl, Key::S),
-            pressed(ctrl | shift, Key::S),
-            pressed(ctrl, Key::Z),
-            pressed(ctrl, Key::Y) || pressed(ctrl | shift, Key::Z),
-            pressed(ctrl, Key::H),
-            pressed(ctrl, Key::M),
-            pressed(ctrl, Key::G),
-            pressed(ctrl, Key::I),
-            pressed(ctrl, Key::D),
-            tab_key == Some(none),
-            pressed(none, Key::Home),
-            pressed(shift, Key::G),
-            pressed(ctrl, Key::F4),
-            tab_key.is_some_and(|m| m.matches_exact(ctrl)),
-            tab_key.is_some_and(|m| m.matches_exact(ctrl | shift)),
-        ];
-        let step = |down, up| pressed(none, down) as i32 - pressed(none, up) as i32;
-        let (layer_step, mode_step) = (
-            step(Key::ArrowDown, Key::ArrowUp),
-            step(Key::ArrowRight, Key::ArrowLeft),
-        );
-        let free_numbers = pressed(ctrl, Key::F);
-        let append = pressed(ctrl, Key::A);
-        let unused = pressed(ctrl, Key::U);
-        let save_copy = pressed(ctrl | shift | Modifiers::ALT, Key::S);
-        let hex = pressed(ctrl | shift, Key::I);
-        let numbers = pressed(ctrl, Key::T);
-        let help = pressed(none, Key::F1);
-        let prompt = pressed(ctrl, Key::P);
-        // Everything with Ctrl+C arrives as copying instead of as a key.
-        let copying = self.ctx.input(|i| i.events.contains(&Event::Copy));
-        let pipette = copying && self.ctx.input(|i| i.modifiers.matches_exact(ctrl | shift));
-        let picker = pressed(ctrl, Key::Space);
-        let more_layers =
-            pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
-        let brush_keys = [Key::N, Key::M, Key::R, Key::T].map(|k| pressed(none, k));
-        let digits = [
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-            Key::Num6,
-            Key::Num7,
-            Key::Num8,
-            Key::Num9,
-            Key::Num0,
-        ];
-        let stored = digits.iter().position(|k| pressed(ctrl, *k));
-        let recalled = digits.iter().position(|k| pressed(none, *k));
+        let keys = &self.settings.keys;
+        let binds = BINDS.iter().map(|b| b.bind);
+        let pressed: Vec<_> = self
+            .ctx
+            .input(|i| binds.filter(|b| keys.pressed(i, *b)).collect());
+        // With the same key as in DDNet, this needs a brush or the popup, and it searches otherwise.
+        let free_numbers = pressed.contains(&Bind::FreeNumbers)
+            && (self.has_numbered_brush() || Popup::is_any_open(&self.ctx));
+        for bind in pressed {
+            match bind {
+                Bind::FreeNumbers if free_numbers => self.use_free_numbers(),
+                Bind::Search if free_numbers => {}
+                _ => self.run(bind),
+            }
+        }
+    }
 
-        for (key, _) in keys.iter().enumerate().filter(|(_, pressed)| **pressed) {
-            match key {
-                0 => self.new_map(),
-                1 => self.choose_maps(),
-                2 => drop(self.save(SaveTo::SameFile)),
-                3 => drop(self.save(SaveTo::NewFile)),
-                4 => self.undo(),
-                5 => self.redo(),
-                6 => self.doc.show_detail ^= true,
-                7 => self.doc.animate ^= true,
-                8 => self.show_grid ^= true,
-                9 => {
-                    self.tile_info = match self.tile_info {
-                        TileInfo::Decimal => TileInfo::Off,
-                        _ => TileInfo::Decimal,
-                    }
-                }
-                10 => self.destructive ^= true,
-                11 => self.show_interface ^= true,
-                12 => self.doc.camera.refocus(self.doc.proof.focus()),
-                13 => self.toggle_physics_layers(),
-                14 => self.close_map(self.doc.id),
-                _ => {
-                    let count = self.other_docs.len() + 1;
-                    let step = if key == 15 { 1 } else { count - 1 };
-                    self.select_tab((self.tab + step) % count);
-                }
-            }
-        }
-        if append {
-            self.choose_map_to_append();
-        }
-        if save_copy {
-            self.save(SaveTo::Copy);
-        }
-        if hex {
-            self.tile_info = match self.tile_info {
-                TileInfo::Hex => TileInfo::Off,
-                _ => TileInfo::Hex,
+    pub fn pressed(&self, bind: Bind) -> bool {
+        self.ctx.input(|i| self.settings.keys.pressed(i, bind))
+    }
+
+    /// What a key does. Those that need the mouse are handled where they are used.
+    fn run(&mut self, bind: Bind) {
+        let toggle_info = |e: &mut Self, info| {
+            e.tile_info = match e.tile_info == info {
+                true => TileInfo::Off,
+                false => info,
             };
-        }
-        if pipette {
-            self.toggle_pipette();
-        }
-        if prompt {
-            self.open_prompt();
-        }
-        if picker && self.selected_layer().is_some_and(|l| l.tiles().is_some()) {
-            self.picker_pinned ^= true;
-        }
-        if help {
-            self.show_help();
-        }
-        if numbers {
-            let tiles = self.selected_layer().and_then(Layer::tiles);
-            match tiles.is_some_and(|t| t.kind.is_physics()) {
-                true => self.open_numbers = true,
-                false => self.start_text_mode(),
+        };
+        match bind {
+            Bind::NewMap => self.new_map(),
+            Bind::Open => self.choose_maps(),
+            Bind::Append => self.choose_map_to_append(),
+            Bind::Save => drop(self.save(SaveTo::SameFile)),
+            Bind::SaveAs => drop(self.save(SaveTo::NewFile)),
+            Bind::SaveCopy => drop(self.save(SaveTo::Copy)),
+            Bind::CloseMap => self.close_map(self.doc.id),
+            Bind::NextMap => self.select_tab((self.tab + 1) % (self.other_docs.len() + 1)),
+            Bind::PreviousMap => {
+                let count = self.other_docs.len() + 1;
+                self.select_tab((self.tab + count - 1) % count);
             }
-        }
-        if unused {
-            self.toggle_unused();
-        }
-        if free_numbers {
-            // The same key as in DDNet, where numbers also need a brush or the popup.
-            match self.has_numbered_brush() || Popup::is_any_open(&self.ctx) {
-                true => self.use_free_numbers(),
-                false => self.start_search(),
+            Bind::Undo => self.undo(),
+            Bind::Redo => self.redo(),
+            Bind::Prompt => self.open_prompt(),
+            Bind::Search => self.start_search(),
+            Bind::LayerUp => self.step_in_list(-1),
+            Bind::LayerDown => self.step_in_list(1),
+            Bind::ExtendUp | Bind::ExtendDown if self.mode == Mode::Layers => {
+                let step = if bind == Bind::ExtendUp { -1 } else { 1 };
+                let listed = self.found_layers();
+                self.doc.extend_selection(step, &listed);
             }
+            Bind::ModeLeft | Bind::ModeRight => {
+                let step = if bind == Bind::ModeLeft { 2 } else { 1 };
+                let modes = [Mode::Layers, Mode::Images, Mode::Sounds];
+                self.mode = modes[(self.mode as usize + step) % 3];
+            }
+            Bind::Pipette => self.toggle_pipette(),
+            Bind::Help => self.show_help(),
+            Bind::Refocus => self.doc.camera.refocus(self.doc.proof.focus()),
+            Bind::Grid => self.show_grid ^= true,
+            Bind::HighDetail => self.doc.show_detail ^= true,
+            Bind::Animate => self.doc.animate ^= true,
+            Bind::TileInfo => toggle_info(self, TileInfo::Decimal),
+            Bind::TileInfoHex => toggle_info(self, TileInfo::Hex),
+            Bind::PhysicsLayers => self.toggle_physics_layers(),
+            Bind::Interface => self.show_interface ^= true,
+            Bind::PinPicker => {
+                if self.selected_layer().is_some_and(|l| l.tiles().is_some()) {
+                    self.picker_pinned ^= true;
+                }
+            }
+            Bind::FlipX => self.transform_brush(0),
+            Bind::FlipY => self.transform_brush(1),
+            Bind::RotateLeft => self.transform_brush(2),
+            Bind::RotateRight => self.transform_brush(3),
+            Bind::Destructive => self.destructive ^= true,
+            Bind::Unused => self.toggle_unused(),
+            Bind::Values => {
+                let tiles = self.selected_layer().and_then(Layer::tiles);
+                match tiles.is_some_and(|t| t.kind.is_physics()) {
+                    true => self.open_numbers = true,
+                    false => self.start_text_mode(),
+                }
+            }
+            _ => self.use_brush_slot(bind as usize),
         }
-        if layer_step != 0 {
-            self.step_in_list(layer_step);
-        } else if more_layers != 0 && self.mode == Mode::Layers {
-            let listed = self.found_layers();
-            self.doc.extend_selection(more_layers, &listed);
-        }
-        if mode_step != 0 {
-            let modes = [Mode::Layers, Mode::Images, Mode::Sounds];
-            self.mode = modes[(self.mode as i32 + mode_step).rem_euclid(3) as usize];
-        }
-        for (key, _) in brush_keys
-            .iter()
-            .enumerate()
-            .filter(|(_, pressed)| **pressed)
-        {
-            self.transform_brush(key);
-        }
-        if let Some(slot) = stored.filter(|_| !self.brush.is_empty()) {
+    }
+
+    fn use_brush_slot(&mut self, bind: usize) {
+        let slot = |first: Bind| bind.checked_sub(first as usize).filter(|slot| *slot < 10);
+        if let Some(slot) = slot(Bind::Store1).filter(|_| !self.brush.is_empty()) {
             self.brush_slots[slot].clone_from(&self.brush);
         }
-        if let Some(slot) = recalled.filter(|slot| !self.brush_slots[*slot].is_empty()) {
+        if let Some(slot) = slot(Bind::Recall1).filter(|s| !self.brush_slots[*s].is_empty()) {
             self.brush.clone_from(&self.brush_slots[slot]);
         }
     }
@@ -816,7 +802,8 @@ impl Editor {
                 i.pixels_per_point,
             )
         });
-        let wanted = (height / DESIGN_HEIGHT * 20.0).round() / 20.0;
+        let size = self.settings.scale as f32 / 100.0;
+        let wanted = (height / DESIGN_HEIGHT * size * 20.0).round() / 20.0;
         if height > 0.0 && (wanted - scale).abs() > 0.01 {
             self.ctx.set_pixels_per_point(wanted);
         }
@@ -861,27 +848,20 @@ impl eframe::App for Editor {
         if ctx.wants_keyboard_input() {
             return;
         }
-        input.events.retain(|event| match event {
-            Event::Key {
-                key: Key::Tab,
-                pressed,
-                modifiers,
-                ..
-            } => {
-                if *pressed {
-                    self.tab_key = Some(*modifiers);
-                }
-                false
-            }
-            _ => true,
-        });
+        let is_tab = |e: &Event| matches!(e, Event::Key { key: Key::Tab, .. });
+        self.tab_events
+            .extend(input.events.iter().filter(|e| is_tab(e)).cloned());
+        input.events.retain(|e| !is_tab(e));
     }
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.pace.update(ctx);
+        let tab_events = std::mem::take(&mut self.tab_events);
+        ctx.input_mut(|i| i.events.extend(tab_events));
         self.update_scale();
         self.update_saves();
         self.update_loading();
+        self.update_settings();
         self.update_coop();
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.may_quit;
         if closing {
@@ -947,6 +927,7 @@ impl eframe::App for Editor {
         self.quad_menu();
         self.source_menu();
         self.coop_window();
+        self.show_more_settings();
         self.show_prompt();
         self.show_pipette();
         self.show_dialog();
@@ -976,12 +957,12 @@ mod tests {
         for i in 0..15 {
             std::fs::write(folder.join(format!("a_10000000{i:02}.map")), "").unwrap();
         }
-        write_autosave(&Map::default_map(), &folder, "a").unwrap();
+        write_autosave(&Map::default_map(), &folder, "a", 10).unwrap();
         let exists = |name: &str| folder.join(name).exists();
         assert!(others.iter().all(|name| exists(name)));
         assert!(!exists("a_1000000005.map") && exists("a_1000000006.map"));
         let count = std::fs::read_dir(&folder).unwrap().count();
         std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(count, others.len() + AUTOSAVES_PER_MAP);
+        assert_eq!(count, others.len() + 10);
     }
 }

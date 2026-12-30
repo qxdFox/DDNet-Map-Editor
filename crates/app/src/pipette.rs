@@ -63,8 +63,7 @@ impl Editor {
         const GAP: f32 = 2.0;
         let count = ((row.width() - 40.0) / (COLOR + GAP)).clamp(0.0, 8.0) as usize;
         row.min.x = row.max.x - count as f32 * (COLOR + GAP) - 32.0;
-        let tooltip =
-            "[Ctrl+Shift+C] Color pipette. Pick a color from the screen by clicking on it.";
+        let tooltip = "[{pipette}] Color pipette. Pick a color from the screen by clicking on it.";
         let mut rect = row;
         rect.max.x = rect.min.x + 30.0;
         let look = Look::selected(self.pipette.is_some());

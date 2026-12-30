@@ -3,12 +3,13 @@
 use crate::app::{Editor, TileInfo};
 use crate::coop::peer_color;
 use crate::explanations::explain;
+use crate::keybinds::Bind;
 use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, Renderer, Scene, peer_brush};
 use crate::widgets::{is_free, line_width, set_tooltip, snap, wheel};
 use ddmap::*;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Key, Painter, PointerButton, Pos2, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, Vec2, vec2,
+    Align2, Color32, Context, FontId, Painter, PointerButton, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, Vec2, vec2,
 };
 use eframe::egui_wgpu::Callback;
 use session::brush::{Brush, paint};
@@ -158,8 +159,11 @@ impl Editor {
         let ctx = ui.ctx().clone();
         let typing =
             ctx.wants_keyboard_input() || self.text_mode.is_some() || self.pipette.is_some();
-        let (seconds, space) =
-            ctx.input(|i| (i.stable_dt.min(0.1), i.key_down(Key::Space) && !typing));
+        let keys = &self.settings.keys;
+        let (seconds, space) = ctx.input(|i| {
+            let down = !typing && keys.down(i, Bind::PickTiles);
+            (i.stable_dt.min(0.1), down)
+        });
 
         let on_tiles = self.selected_layer().is_some_and(|l| l.tiles().is_some());
         let on_quads = self.quads().is_some();
@@ -356,36 +360,43 @@ impl Editor {
         };
         let anchor = ((mouse - window.min) / window.size()).into();
         let wheel = wheel(&ctx);
+        let zoom_speed = self.settings.zoom_speed as f32 / 100.0;
         if wheel != 0.0 {
             match modifiers.shift && !self.brush.is_empty() {
                 true => {
                     let by = wheel.signum() as i16;
                     self.brush.iter_mut().for_each(|b| b.adjust(by));
                 }
-                false => self.doc.camera.zoom_by(1.1f32.powf(-wheel), anchor),
+                false => self
+                    .doc
+                    .camera
+                    .zoom_by(1.1f32.powf(-wheel * zoom_speed), anchor),
             }
         }
-        if typing || modifiers.command {
+        if typing {
             return;
         }
-        let pressed = |key| ctx.input(|i| i.key_pressed(key));
+        let keys = &self.settings.keys;
+        let pressed = |bind| ctx.input(|i| keys.pressed_with_any(i, bind));
         let step = if modifiers.shift { 200.0 } else { 64.0 } * scale;
-        for (key, x, y) in [
-            (Key::A, -1.0, 0.0),
-            (Key::D, 1.0, 0.0),
-            (Key::W, 0.0, -1.0),
-            (Key::S, 0.0, 1.0),
+        let step = step * self.settings.move_speed as f32 / 100.0;
+        for (bind, x, y) in [
+            (Bind::MoveLeft, -1.0, 0.0),
+            (Bind::MoveRight, 1.0, 0.0),
+            (Bind::MoveUp, 0.0, -1.0),
+            (Bind::MoveDown, 0.0, 1.0),
         ] {
-            if pressed(key) {
+            if pressed(bind) {
                 self.doc.camera.position[0] += x * step;
                 self.doc.camera.position[1] += y * step;
             }
         }
-        if pressed(Key::Minus) {
-            self.doc.camera.zoom_by(1.331, anchor);
+        let factor = 1.331f32.powf(zoom_speed);
+        if pressed(Bind::ZoomOut) {
+            self.doc.camera.zoom_by(factor, anchor);
         }
-        if pressed(Key::Plus) || pressed(Key::Equals) {
-            self.doc.camera.zoom_by(1.0 / 1.331, anchor);
+        if pressed(Bind::ZoomIn) {
+            self.doc.camera.zoom_by(1.0 / factor, anchor);
         }
     }
 

@@ -1,6 +1,7 @@
 //! The search bar above the lists of layers, images and sounds.
 
 use crate::app::{Editor, Mode};
+use crate::keybinds::Bind;
 use crate::widgets::{Button, Corners, Cut, Look, icon, set_tooltip};
 use ddmap::*;
 use eframe::egui::text::{CCursor, CCursorRange};
@@ -85,7 +86,10 @@ impl Editor {
         let (mut step, mut clear) = (0, false);
         let mut focus = std::mem::take(&mut self.focus_search);
         if ui.memory(|m| m.has_focus(id)) {
-            focus |= ui.input(|i| i.modifiers.command_only() && i.key_pressed(Key::F));
+            let keys = &self.settings.keys;
+            let mut chords = keys.get(Bind::Search).into_iter().flatten();
+            let writes = chords.any(|c| c.writes_text());
+            focus |= !writes && ui.input(|i| keys.pressed(i, Bind::Search));
             // The text field would use these keys itself.
             ui.input_mut(|i| {
                 let mut count = |key| i.count_and_consume_key(Modifiers::NONE, key) as i32;
@@ -127,9 +131,9 @@ impl Editor {
         if response.hovered() {
             let text = match mode {
                 Mode::Layers => {
-                    "[Ctrl+F] Search for groups, and for layers by name, type, image or sound. Up and down select a result."
+                    "[{search}] Search for groups, and for layers by name, type, image or sound. Up and down select a result."
                 }
-                _ => "[Ctrl+F] Search by name. Up and down select a result.",
+                _ => "[{search}] Search by name. Up and down select a result.",
             };
             set_tooltip(ui.ctx(), text);
         }

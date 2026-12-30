@@ -45,7 +45,7 @@ fn number(ui: &mut Ui, label: &str, value: &mut u8, tiles: &Tiles, checkpoint: b
         });
         let button = ui.button("F");
         if button.hovered() {
-            set_tooltip(ui.ctx(), "[Ctrl+F] Find the next free number.");
+            set_tooltip(ui.ctx(), "[{free_numbers}] Find the next free number.");
         }
         if button.clicked() {
             *value = next_free(tiles, checkpoint).unwrap_or(*value);

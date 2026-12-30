@@ -4,6 +4,7 @@ use crate::app::{Editor, Mode, Panel, SaveTo, TileInfo};
 use crate::assets;
 use crate::automap::Action as Automap;
 use crate::images::fits_tiles;
+use crate::keybinds::Bind;
 use crate::proof::Mode as Proof;
 use crate::quads::{choose_envelope, color_button};
 use crate::widgets::*;
@@ -71,29 +72,30 @@ impl Editor {
         let file = item(&mut bar, ui, "File");
         Popup::menu(&file).gap(-1.0).show(|ui| {
             ui.set_width(160.0);
-            let item = |ui: &mut Ui, text, keys| {
-                let button = eframe::egui::Button::new(text).shortcut_text(keys);
+            let keys = self.settings.keys.clone();
+            let item = |ui: &mut Ui, text, bind| {
+                let button = eframe::egui::Button::new(text).shortcut_text(keys.text(bind));
                 ui.add(button).clicked()
             };
-            if item(ui, "New", "Ctrl+N") {
+            if item(ui, "New", Bind::NewMap) {
                 self.new_map();
             }
-            if item(ui, "Open", "Ctrl+O") {
+            if item(ui, "Open", Bind::Open) {
                 self.choose_maps();
             }
-            if item(ui, "Append", "Ctrl+A") {
+            if item(ui, "Append", Bind::Append) {
                 self.choose_map_to_append();
             }
-            for (text, keys, to) in [
-                ("Save", "Ctrl+S", SaveTo::SameFile),
-                ("Save as", "Ctrl+Shift+S", SaveTo::NewFile),
-                ("Save copy", "Ctrl+Shift+Alt+S", SaveTo::Copy),
+            for (text, bind, to) in [
+                ("Save", Bind::Save, SaveTo::SameFile),
+                ("Save as", Bind::SaveAs, SaveTo::NewFile),
+                ("Save copy", Bind::SaveCopy, SaveTo::Copy),
             ] {
-                if item(ui, text, keys) {
+                if item(ui, text, bind) {
                     self.save(to);
                 }
             }
-            if item(ui, "Close", "Ctrl+F4") {
+            if item(ui, "Close", Bind::CloseMap) {
                 self.close_map(self.doc.id);
             }
             ui.separator();
@@ -113,8 +115,7 @@ impl Editor {
         let menu = item(&mut bar, ui, "Settings");
         popup(&menu, false, 130.0, |ui| {
             self.entities_options(ui);
-            let mut settings = self.settings;
-            checkbox(ui, &mut settings.dark_mode, "Dark mode");
+            let mut settings = self.settings.clone();
             checkbox(ui, &mut settings.align_quads, "Align quads");
             checkbox(ui, &mut settings.show_quad_bounds, "Show quads bounds");
             checkbox(ui, &mut settings.brush_colors, "Brush coloring");
@@ -132,11 +133,15 @@ impl Editor {
                 ui.label("Show info");
                 for (info, text, tooltip) in [
                     (TileInfo::Off, "Off", "Do not show tile information."),
-                    (TileInfo::Decimal, "Dec", "[Ctrl+I] Show tile information."),
+                    (
+                        TileInfo::Decimal,
+                        "Dec",
+                        "[{tile_info}] Show tile information.",
+                    ),
                     (
                         TileInfo::Hex,
                         "Hex",
-                        "[Ctrl+Shift+I] Show tile information in hexadecimal.",
+                        "[{tile_info_hex}] Show tile information in hexadecimal.",
                     ),
                 ] {
                     let choice = ui.selectable_value(&mut self.tile_info, info, text);
@@ -147,6 +152,11 @@ impl Editor {
             });
             if settings != self.settings {
                 self.change_settings(settings);
+            }
+            ui.separator();
+            if ui.button("More settings").clicked() {
+                self.more_settings.open = true;
+                ui.close();
             }
         });
         let look = if self.coop.is_some() {
@@ -180,7 +190,7 @@ impl Editor {
         {
             self.quit();
         }
-        let tooltip = "[F1] Open the DDNet Wiki page about mapping in a web browser.";
+        let tooltip = "[{help}] Open the DDNet Wiki page about mapping in a web browser.";
         if Button::new("?", Look::Normal, tooltip)
             .show(ui, help, "help")
             .clicked()
@@ -367,7 +377,7 @@ impl Editor {
         };
         let (normal, selected) = (Look::Normal, Look::selected);
 
-        let tooltip = "[Ctrl+H] Toggle high detail.";
+        let tooltip = "[{high_detail}] Toggle high detail.";
         if button(
             &mut top,
             40.0,
@@ -388,7 +398,7 @@ impl Editor {
             true => icon::PAUSE,
             false => icon::PLAY,
         };
-        let tooltip = "[Ctrl+M] Toggle animation.";
+        let tooltip = "[{animate}] Toggle animation.";
         if button(
             &mut top,
             25.0,
@@ -451,7 +461,7 @@ impl Editor {
         }
         top.cut_left(5.0);
 
-        let tooltip = "[Ctrl+G] Toggle grid.";
+        let tooltip = "[{grid}] Toggle grid.";
         if button(
             &mut top,
             25.0,
@@ -475,14 +485,28 @@ impl Editor {
         });
         top.cut_left(5.0);
 
-        if button(&mut top, 20.0, icon::MINUS, normal, Left, "[-] Zoom out.") {
+        if button(
+            &mut top,
+            20.0,
+            icon::MINUS,
+            normal,
+            Left,
+            "[{zoom_out}] Zoom out.",
+        ) {
             self.doc.camera.zoom_by(1.331, [0.5; 2]);
         }
         let tooltip = "Zoom to normal and remove editor offset.";
         if button(&mut top, 25.0, icon::MAGNIFIER, normal, Middle, tooltip) {
             self.doc.camera.reset_zoom();
         }
-        if button(&mut top, 20.0, icon::PLUS, normal, Right, "[+] Zoom in.") {
+        if button(
+            &mut top,
+            20.0,
+            icon::PLUS,
+            normal,
+            Right,
+            "[{zoom_in}] Zoom in.",
+        ) {
             self.doc.camera.zoom_by(1.0 / 1.331, [0.5; 2]);
         }
         top.cut_left(5.0);
@@ -490,11 +514,11 @@ impl Editor {
         let (undo, redo) = self.doc.session.history();
         let undo = Look::enabled(undo.count() > 0);
         let redo = Look::enabled(redo.count() > 0);
-        let tooltip = "[Ctrl+Z] Undo the last action.";
+        let tooltip = "[{undo}] Undo the last action.";
         if button(&mut top, 25.0, icon::UNDO, undo, Left, tooltip) {
             self.undo();
         }
-        let tooltip = "[Ctrl+Y] Redo the last action.";
+        let tooltip = "[{redo}] Redo the last action.";
         if button(&mut top, 25.0, icon::REDO, redo, Right, tooltip) {
             self.redo();
         }
@@ -506,17 +530,17 @@ impl Editor {
             None => !self.brush.is_empty(),
         };
         let look = Look::enabled(has_brush);
-        let tooltip = "[N] Flip the brush horizontally.";
+        let tooltip = "[{flip_x}] Flip the brush horizontally.";
         if button(&mut top, 25.0, icon::FLIP_X, look, Left, tooltip) {
             self.transform_brush(0);
         }
-        let tooltip = "[M] Flip the brush vertically.";
+        let tooltip = "[{flip_y}] Flip the brush vertically.";
         if button(&mut top, 25.0, icon::FLIP_Y, look, Right, tooltip) {
             self.transform_brush(1);
         }
         top.cut_left(5.0);
 
-        let tooltip = "[R] Rotate the brush counter-clockwise.";
+        let tooltip = "[{rotate_left}] Rotate the brush counter-clockwise.";
         if button(&mut top, 25.0, icon::ROTATE_LEFT, look, Left, tooltip) {
             self.transform_brush(2);
         }
@@ -532,7 +556,7 @@ impl Editor {
             self.quarter_turns = (self.quarter_turns as f32 + steps).clamp(1.0, 3.0) as usize;
             ui.data_mut(|d| d.insert_temp(key, moved - steps * 10.0));
         }
-        let tooltip = "[T] Rotate the brush clockwise.";
+        let tooltip = "[{rotate_right}] Rotate the brush clockwise.";
         if button(&mut top, 25.0, icon::ROTATE_RIGHT, look, Right, tooltip) {
             self.transform_brush(3);
         }
@@ -543,7 +567,7 @@ impl Editor {
             true => Look::Disabled,
             false => Look::Selected,
         };
-        let tooltip = "[Home] Restore map focus.";
+        let tooltip = "[{refocus}] Restore map focus.";
         if button(&mut bottom, 50.0, "Refocus", look, All, tooltip) {
             self.doc.camera.refocus(self.doc.proof.focus());
         }
@@ -556,26 +580,27 @@ impl Editor {
             Some(_) => selected(self.picker_pinned),
             None => Look::Disabled,
         };
-        let tooltip = "[Ctrl+Space, Hold Space] Show the tiles to pick a brush from.";
+        let tooltip = "[{pin_picker}, Hold {pick_tiles}] Show the tiles to pick a brush from.";
         if button(&mut bottom, 25.0, icon::BRUSH, look, All, tooltip) {
             self.picker_pinned ^= true;
         }
         bottom.cut_left(5.0);
         if self.quads().is_some() {
-            let tooltip = "[Ctrl+Q] Add a new quad.";
+            let tooltip = "[{add_quad}] Add a new quad.";
             if button(&mut bottom, 60.0, "Add quad", normal, All, tooltip) {
                 self.canvas.quads.add = true;
             }
             bottom.cut_left(5.0);
         }
         if self.sources().is_some() {
-            let tooltip = "[Ctrl+Q] Add a new sound source.";
+            let tooltip = "[{add_quad}] Add a new sound source.";
             if button(&mut bottom, 105.0, "Add sound source", normal, All, tooltip) {
                 self.canvas.sources.add = true;
             }
             bottom.cut_left(5.0);
         }
-        let tooltip = "[Ctrl+D] Toggle brush draw mode: preserve or override existing tiles.";
+        let tooltip =
+            "[{destructive}] Toggle brush draw mode: preserve or override existing tiles.";
         let look = selected(self.destructive);
         if button(&mut bottom, 65.0, "Destructive", look, All, tooltip) {
             self.destructive ^= true;
@@ -586,7 +611,7 @@ impl Editor {
             kind @ (TilesKind::Tele | TilesKind::Switch | TilesKind::Speedup | TilesKind::Tune),
         ) = kind
         {
-            let tooltip = "[Ctrl+T] Values of new tiles and of the brush.";
+            let tooltip = "[{values}] Values of new tiles and of the brush.";
             let response = Button::new(kind.name(), Look::Normal, tooltip).show(
                 ui,
                 bottom.cut_left(60.0),
@@ -1260,7 +1285,7 @@ impl Editor {
             .filter(|(_, time)| time.elapsed() < shown);
         let followed = self.followed_name();
         let followed = followed.map(|n| format!("Following {n}. Move or zoom the view to stop."));
-        let tooltip = take_tooltip(ui.ctx());
+        let tooltip = take_tooltip(ui.ctx()).map(|t| self.settings.keys.fill(&t));
         let text = if let Some(tooltip) = &tooltip {
             tooltip
         } else if self.is_saving() {

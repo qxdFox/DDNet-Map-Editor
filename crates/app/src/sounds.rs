@@ -4,12 +4,13 @@ use crate::app::{Editor, Mode};
 use crate::assets;
 use crate::audio;
 use crate::images::{MAX_NAME, list_look, menu_item};
+use crate::keybinds::Bind;
 use crate::list_search::matches;
 use crate::panels::popup;
 use crate::tools::{Dialog, cut};
 use crate::widgets::*;
 use ddmap::*;
-use eframe::egui::{Align2, Color32, FontId, Key, Rect, Sense, TextEdit, Ui, vec2};
+use eframe::egui::{Align2, Color32, FontId, Rect, Sense, TextEdit, Ui, vec2};
 use session::Op;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -260,7 +261,7 @@ impl Editor {
             self.ctx.request_repaint();
         }
         let typing = self.ctx.wants_keyboard_input();
-        let space = self.ctx.input(|i| i.key_pressed(Key::Space));
+        let space = self.pressed(Bind::PlaySound);
         if self.mode == Mode::Sounds && space && !typing && self.dialog.is_none() {
             self.toggle_sound();
         }
@@ -291,7 +292,7 @@ impl Editor {
             true => icon::PAUSE,
             false => icon::PLAY,
         };
-        let toggle = button(icon, "[Space] Play/pause audio preview.");
+        let toggle = button(icon, "[{play_sound}] Play/pause audio preview.");
         let stop = button(icon::STOP, "Stop audio preview.");
         if toggle {
             self.toggle_sound();

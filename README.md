@@ -18,6 +18,8 @@ Only Windows has been tested so far.
 
 ## Controls
 
+These are the default keys. They can be changed under **Settings > More settings > Keybinds**.
+
 | Input | Action |
 |---|---|
 | Left mouse button | Pick up tiles as a brush, then paint with it |
@@ -122,7 +124,10 @@ their options.
 Unsaved changes are written to `auto` in the editor's data folder every five minutes
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 
-Dark mode can be switched on under **Settings**. It is remembered in `settings.cfg` in the same folder.
+**Settings > More settings** has dark mode, the size of the interface, how fast the view zooms and moves,
+autosaves, opening the last maps at the start, the name and port for coop, and all keybinds. Each action can
+have two keys, and those that are used twice are red. Everything is remembered in `settings.cfg` in the data
+folder. At the first start, the name is taken from DDNet's own settings, which are only read.
 
 ## Mapping together
 

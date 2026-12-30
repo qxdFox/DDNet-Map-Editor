@@ -15,7 +15,7 @@ type Run = Box<dyn Fn(&mut Editor)>;
 
 struct Action {
     name: String,
-    description: &'static str,
+    description: String,
     run: Run,
 }
 
@@ -49,9 +49,10 @@ impl Editor {
     /// Everything that is possible at the moment
     fn actions(&self) -> Vec<Action> {
         let mut actions = vec![];
-        let mut add = |possible: bool, name: &str, description, run: Run| {
+        let mut add = |possible: bool, name: &str, description: &str, run: Run| {
             if possible {
                 let name = name.to_owned();
+                let description = self.settings.keys.fill(description);
                 actions.push(Action {
                     name,
                     description,
@@ -68,7 +69,7 @@ impl Editor {
         add(
             true,
             "Show help",
-            "[F1] Open the DDNet Wiki page about mapping in a web browser.",
+            "[{help}] Open the DDNet Wiki page about mapping in a web browser.",
             Box::new(|e| e.show_help()),
         );
         add(
@@ -80,13 +81,13 @@ impl Editor {
         add(
             kind.is_some(),
             "Brush picker",
-            "[Ctrl+Space, Hold Space] Toggle brush picker.",
+            "[{pin_picker}, Hold {pick_tiles}] Toggle brush picker.",
             Box::new(|e| e.picker_pinned ^= true),
         );
         add(
             true,
             "Toggle grid",
-            "[Ctrl+G] Toggle grid.",
+            "[{grid}] Toggle grid.",
             Box::new(|e| e.show_grid ^= true),
         );
         if let Some(id) = layer.map(|l| l.id) {
@@ -127,19 +128,19 @@ impl Editor {
         add(
             true,
             "Zoom out",
-            "[-] Zoom out.",
+            "[{zoom_out}] Zoom out.",
             Box::new(|e| e.doc.camera.zoom_by(1.331, [0.5; 2])),
         );
         add(
             true,
             "Zoom in",
-            "[+] Zoom in.",
+            "[{zoom_in}] Zoom in.",
             Box::new(|e| e.doc.camera.zoom_by(1.0 / 1.331, [0.5; 2])),
         );
         add(
             true,
             "Refocus",
-            "[Home] Restore map focus.",
+            "[{refocus}] Restore map focus.",
             Box::new(|e| e.doc.camera.refocus(e.doc.proof.focus())),
         );
         add(
@@ -168,13 +169,13 @@ impl Editor {
         add(
             true,
             "High detail",
-            "[Ctrl+H] Toggle high detail.",
+            "[{high_detail}] Toggle high detail.",
             Box::new(|e| e.doc.show_detail ^= true),
         );
         add(
             true,
             "Animate",
-            "[Ctrl+M] Toggle animation.",
+            "[{animate}] Toggle animation.",
             Box::new(|e| e.doc.animate ^= true),
         );
         let group = layer.and_then(|l| Some(map.groups[map.locate(l.id)?.0].id));
@@ -200,19 +201,19 @@ impl Editor {
         add(
             true,
             "New map",
-            "[Ctrl+N] Create a new map.",
+            "[{new_map}] Create a new map.",
             Box::new(|e| e.new_map()),
         );
         for (name, description, to) in [
-            ("Save", "[Ctrl+S] Save the current map.", SaveTo::SameFile),
+            ("Save", "[{save}] Save the current map.", SaveTo::SameFile),
             (
                 "Save as",
-                "[Ctrl+Shift+S] Save the current map under a new name.",
+                "[{save_as}] Save the current map under a new name.",
                 SaveTo::NewFile,
             ),
             (
                 "Save copy",
-                "[Ctrl+Shift+Alt+S] Save a copy of the current map under a new name.",
+                "[{save_copy}] Save a copy of the current map under a new name.",
                 SaveTo::Copy,
             ),
         ] {
@@ -224,19 +225,19 @@ impl Editor {
         add(
             true,
             "Open map",
-            "[Ctrl+O] Open a map for editing.",
+            "[{open}] Open a map for editing.",
             Box::new(|e| e.choose_maps()),
         );
         add(
             true,
             "Append map",
-            "[Ctrl+A] Add everything from another map to the current map.",
+            "[{append}] Add everything from another map to the current map.",
             Box::new(|e| e.choose_map_to_append()),
         );
         add(
             true,
             "Close map",
-            "[Ctrl+F4] Close the current map.",
+            "[{close_map}] Close the current map.",
             Box::new(|e| e.close_map(e.doc.id)),
         );
         for (name, description, panel) in [
@@ -265,13 +266,13 @@ impl Editor {
         add(
             undo.count() > 0,
             "Undo",
-            "[Ctrl+Z] Undo the last action.",
+            "[{undo}] Undo the last action.",
             Box::new(|e| e.undo()),
         );
         add(
             redo.count() > 0,
             "Redo",
-            "[Ctrl+Y] Redo the last undone action.",
+            "[{redo}] Redo the last undone action.",
             Box::new(|e| e.redo()),
         );
         add(
@@ -300,12 +301,12 @@ impl Editor {
             ),
             (
                 "Show info: Dec",
-                "[Ctrl+I] Show tile information.",
+                "[{tile_info}] Show tile information.",
                 TileInfo::Decimal,
             ),
             (
                 "Show info: Hex",
-                "[Ctrl+Shift+I] Show tile information in hexadecimal.",
+                "[{tile_info_hex}] Show tile information in hexadecimal.",
                 TileInfo::Hex,
             ),
         ] {
@@ -325,39 +326,45 @@ impl Editor {
         add(
             quads,
             "Add quad",
-            "[Ctrl+Q] Add a new quad.",
+            "[{add_quad}] Add a new quad.",
             Box::new(|e| e.canvas.quads.add = true),
         );
         add(
             sources,
             "Add sound source",
-            "[Ctrl+Q] Add a new sound source.",
+            "[{add_quad}] Add a new sound source.",
             Box::new(|e| e.canvas.sources.add = true),
         );
         add(
             kind == Some(TilesKind::Tiles),
             "Text mode",
-            "[Ctrl+T] Write with the tiles of a font.",
+            "[{values}] Write with the tiles of a font.",
             Box::new(|e| e.start_text_mode()),
         );
         add(
             true,
             "Destructive",
-            "[Ctrl+D] Toggle whether the brush overrides existing tiles.",
+            "[{destructive}] Toggle whether the brush overrides existing tiles.",
             Box::new(|e| e.destructive ^= true),
         );
         add(
             true,
             "Allow unused",
-            "[Ctrl+U] Toggle whether tiles without a function can be placed.",
+            "[{unused}] Toggle whether tiles without a function can be placed.",
             Box::new(|e| e.toggle_unused()),
+        );
+        add(
+            true,
+            "More settings",
+            "Autosaves, dark mode, speeds, keybinds and more.",
+            Box::new(|e| e.more_settings.open = true),
         );
         add(
             true,
             "Dark mode",
             "Toggle the dark colors of the editor.",
             Box::new(|e| {
-                let mut settings = e.settings;
+                let mut settings = e.settings.clone();
                 settings.dark_mode ^= true;
                 e.change_settings(settings);
             }),
@@ -367,7 +374,7 @@ impl Editor {
             "Preview quad envelopes",
             "Toggle showing the ways of quads with a position envelope.",
             Box::new(|e| {
-                let mut settings = e.settings;
+                let mut settings = e.settings.clone();
                 settings.show_paths ^= true;
                 e.change_settings(settings);
             }),
@@ -377,7 +384,7 @@ impl Editor {
             "Show ingame entities",
             "Toggle showing weapons, shields, flags and doors as in the game.",
             Box::new(|e| {
-                let mut settings = e.settings;
+                let mut settings = e.settings.clone();
                 settings.show_ingame ^= true;
                 e.change_settings(settings);
             }),
@@ -385,13 +392,13 @@ impl Editor {
         add(
             true,
             "Search in list",
-            "[Ctrl+F] Search for layers, images or sounds in the list that is open.",
+            "[{search}] Search for layers, images or sounds in the list that is open.",
             Box::new(|e| e.start_search()),
         );
         add(
             true,
             "Pipette",
-            "[Ctrl+Shift+C] Pick a color from the screen by clicking on it.",
+            "[{pipette}] Pick a color from the screen by clicking on it.",
             Box::new(|e| e.toggle_pipette()),
         );
         add(
@@ -501,7 +508,7 @@ impl Editor {
                         painter.text(
                             text.right_center(),
                             Align2::RIGHT_CENTER,
-                            action.description,
+                            &action.description,
                             font,
                             Color32::from_white_alpha(if selected { 255 } else { 190 }),
                         );

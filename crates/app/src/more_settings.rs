@@ -1,0 +1,415 @@
+//! The window under Settings > More settings: what is rarely changed, and the keys.
+
+use crate::app::Editor;
+use crate::assets;
+use crate::keybinds::{BINDS, Bind, Chord, Info, Keybinds};
+use crate::list_search::matches;
+use crate::settings::{NAME_LENGTH, SCALES, Settings};
+use crate::widgets::{Button, Corners, Cut, Look, checkbox, set_tooltip};
+use eframe::egui::{
+    Align2, Color32, Context, DragValue, Event, EventFilter, FontId, Grid, Key, PointerButton,
+    Response, ScrollArea, Sense, TextEdit, Ui, Window, vec2,
+};
+
+const WIDTH: f32 = 420.0;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    General,
+    Keybinds,
+}
+
+/// Waits for the new key of an action.
+struct Capture {
+    bind: Bind,
+    slot: usize,
+    /// There is one, but it is still held down and must not do anything yet.
+    done: bool,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub open: bool,
+    tab: Tab,
+    filter: String,
+    capture: Option<Capture>,
+}
+
+enum Pressed {
+    Chord(Chord),
+    /// The system uses it for pasting, and does not always tell about it.
+    Paste,
+    Cancel,
+}
+
+fn pressed_key(events: &[Event], ctrl: bool) -> Option<Pressed> {
+    let control = |key| {
+        Pressed::Chord(Chord {
+            ctrl: true,
+            shift: false,
+            alt: false,
+            key,
+        })
+    };
+    events.iter().find_map(|event| match event {
+        Event::Key {
+            key: Key::Escape,
+            pressed: true,
+            ..
+        } => Some(Pressed::Cancel),
+        Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } => Some(Pressed::Chord(Chord::new(*key, *modifiers))),
+        Event::Copy if ctrl => Some(control(Key::C)),
+        Event::Cut if ctrl => Some(control(Key::X)),
+        Event::Paste(_) => Some(Pressed::Paste),
+        _ => None,
+    })
+}
+
+impl Editor {
+    pub fn show_more_settings(&mut self) {
+        if !self.more_settings.open {
+            self.more_settings.capture = None;
+            return;
+        }
+        let mut open = true;
+        let mut settings = self.settings.clone();
+        let ctx = self.ctx.clone();
+        Window::new("More settings")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_pos([110.0, 80.0])
+            .show(&ctx, |ui| {
+                ui.set_width(WIDTH);
+                ui.horizontal(|ui| {
+                    let tab = &mut self.more_settings.tab;
+                    ui.selectable_value(tab, Tab::General, "General");
+                    ui.selectable_value(tab, Tab::Keybinds, "Keybinds");
+                });
+                ui.separator();
+                match self.more_settings.tab {
+                    Tab::General => {
+                        self.more_settings.capture = None;
+                        self.general_settings(ui, &mut settings);
+                    }
+                    Tab::Keybinds => self.keybind_settings(ui, &mut settings.keys),
+                }
+            });
+        self.more_settings.open &= open;
+        if settings != self.settings {
+            self.change_settings(settings);
+        }
+    }
+
+    fn general_settings(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        let tip = |response: Response, text| {
+            if response.hovered() {
+                set_tooltip(&response.ctx, text);
+            }
+        };
+        let grid = |name| Grid::new(name).num_columns(2).min_col_width(130.0);
+
+        ui.strong("Files");
+        grid("files").show(ui, |ui| {
+            ui.label("Autosave every");
+            let minutes = DragValue::new(&mut settings.autosave_minutes)
+                .range(0..=120)
+                .speed(0.1)
+                .custom_formatter(|n, _| match n as u32 {
+                    0 => "Off".into(),
+                    1 => "1 minute".into(),
+                    n => format!("{n} minutes"),
+                })
+                .custom_parser(|text| match text.trim().to_lowercase().as_str() {
+                    "off" => Some(0.0),
+                    text => text.split(' ').next()?.parse().ok(),
+                });
+            let text = "How often maps with unsaved changes are saved to a folder of the editor. The map file itself stays as it is.";
+            tip(ui.add(minutes), text);
+            ui.end_row();
+            ui.label("Autosaves per map");
+            let count = DragValue::new(&mut settings.autosave_count)
+                .range(1..=100)
+                .speed(0.1);
+            let text = "How many autosaves of each map are kept. The next autosave deletes older ones.";
+            tip(ui.add(count), text);
+            ui.end_row();
+            ui.label("Autosave folder");
+            if ui.button("Open").clicked() {
+                self.open_autosaves();
+            }
+            ui.end_row();
+        });
+        let response = checkbox(ui, &mut settings.reopen_maps, "Open the last maps at start");
+        tip(
+            response,
+            "Start with the maps that were open the last time.",
+        );
+        ui.separator();
+
+        ui.strong("Look");
+        checkbox(ui, &mut settings.dark_mode, "Dark mode");
+        ui.horizontal(|ui| {
+            ui.label("Interface size");
+            for scale in SCALES {
+                let text = format!("{scale}%");
+                ui.selectable_value(&mut settings.scale, scale, text);
+            }
+        });
+        ui.separator();
+
+        ui.strong("View");
+        grid("view").show(ui, |ui| {
+            for (label, value, text) in [
+                (
+                    "Zoom speed",
+                    &mut settings.zoom_speed,
+                    "How fast the mouse wheel and the keys zoom the map.",
+                ),
+                (
+                    "Move speed",
+                    &mut settings.move_speed,
+                    "How far the keys move the view. With Shift it is three times as far.",
+                ),
+            ] {
+                ui.label(label);
+                let field = DragValue::new(value).range(25..=400).suffix("%");
+                tip(ui.add(field), text);
+                ui.end_row();
+            }
+        });
+        ui.separator();
+
+        ui.strong("Coop");
+        grid("coop").show(ui, |ui| {
+            ui.label("Your name");
+            let name = TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_LENGTH);
+            let text = "What others see. Changes count from the next time you host or join.";
+            tip(ui.add(name), text);
+            ui.end_row();
+            ui.label("Port");
+            let port = DragValue::new(&mut settings.coop_port).range(1024..=65535);
+            tip(ui.add(port), "The TCP port that you host maps on.");
+            ui.end_row();
+        });
+        ui.separator();
+        let reset = ui.button("Reset to defaults");
+        if reset.clicked() {
+            let old = settings.clone();
+            let new = Settings::default();
+            *settings = Settings {
+                autosave_minutes: new.autosave_minutes,
+                autosave_count: new.autosave_count,
+                reopen_maps: new.reopen_maps,
+                dark_mode: new.dark_mode,
+                scale: new.scale,
+                zoom_speed: new.zoom_speed,
+                move_speed: new.move_speed,
+                coop_port: new.coop_port,
+                ..old
+            };
+        }
+        tip(
+            reset,
+            "Reset everything on this page except for your name. Keybinds stay as they are.",
+        );
+    }
+
+    fn open_autosaves(&mut self) {
+        let Some(folder) = assets::data_folder().map(|f| f.join("auto")) else {
+            return;
+        };
+        let program = match () {
+            _ if cfg!(windows) => "explorer",
+            _ if cfg!(target_os = "macos") => "open",
+            _ => "xdg-open",
+        };
+        // Before the first autosave there is no folder yet.
+        let result = std::fs::create_dir_all(&folder)
+            .and_then(|_| std::process::Command::new(program).arg(&folder).spawn());
+        if let Err(e) = result {
+            self.notify(format!("Could not open '{}': {e}", folder.display()));
+        }
+    }
+
+    fn keybind_settings(&mut self, ui: &mut Ui, keys: &mut Keybinds) {
+        let conflict = |keys: &Keybinds, bind| {
+            let chords = keys.get(bind).into_iter().flatten();
+            chords.flat_map(|c| keys.conflicts(bind, c)).next()
+        };
+        ui.horizontal(|ui| {
+            let filter = TextEdit::singleline(&mut self.more_settings.filter)
+                .hint_text("Search by name or key")
+                .desired_width(150.0);
+            ui.add(filter);
+            if ui.button("Reset all").clicked() {
+                *keys = Keybinds::default();
+                self.more_settings.capture = None;
+            }
+            let double = BINDS.iter().filter(|b| conflict(keys, b.bind).is_some());
+            let double = double.count();
+            if double > 0 {
+                let text = format!("{double} actions share a key");
+                ui.colored_label(Color32::from_rgb(255, 120, 120), text);
+            }
+        });
+        ui.add_space(3.0);
+
+        let filter = self.more_settings.filter.clone();
+        let found = |info: &&Info| {
+            let keys = keys
+                .get(info.bind)
+                .map(|c| c.map_or(String::new(), Chord::text));
+            matches(
+                &format!("{} {} {}", info.section, info.label, keys.join(" ")),
+                &filter,
+            )
+        };
+        let found: Vec<_> = BINDS.iter().filter(found).collect();
+        let height = (ui.ctx().screen_rect().height() - 190.0).clamp(100.0, 330.0);
+        let mut shown = false;
+        ScrollArea::vertical()
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let mut section = "";
+                for info in &found {
+                    if info.section != section {
+                        section = info.section;
+                        ui.add_space(3.0);
+                        ui.strong(section);
+                    }
+                    shown |= self.keybind_row(ui, keys, info);
+                }
+                if found.is_empty() {
+                    ui.weak("Nothing found");
+                }
+            });
+        if !shown {
+            self.more_settings.capture = None;
+        }
+        ui.add_space(3.0);
+        ui.small("Click a key to change it, right click to remove it. Keys while typing, such as Enter and Escape, and mouse buttons stay as they are.");
+    }
+
+    /// Returns whether this is the one that gets a new key.
+    fn keybind_row(&mut self, ui: &mut Ui, keys: &mut Keybinds, info: &Info) -> bool {
+        let bind = info.bind;
+        let size = vec2(ui.available_width(), 13.0);
+        let (mut row, _) = ui.allocate_exact_size(size, Sense::hover());
+        // Space for the scroll bar
+        row.cut_right(10.0);
+        let reset = row.cut_right(36.0);
+        if !keys.is_default(bind) {
+            let button = Button::new("Reset", Look::Normal, "Go back to the default keys.");
+            if button.show(ui, reset, (bind as usize, "reset")).clicked() {
+                keys.reset(bind);
+            }
+        }
+        row.cut_right(4.0);
+        let mut slots = row.cut_right(204.0);
+        let mut captures = false;
+        for slot in 0..2 {
+            let mut rect = slots.cut_left(102.0);
+            rect.cut_right(2.0);
+            let chord = keys.get(bind)[slot];
+            let waits = self.more_settings.capture.as_ref();
+            let waits = waits.filter(|c| c.bind == bind && c.slot == slot);
+            let asks = waits.is_some_and(|c| !c.done);
+            let other = chord.and_then(|c| keys.conflicts(bind, c).next());
+            let text = match chord {
+                _ if asks => "Press a key...".into(),
+                Some(chord) => chord.text(),
+                None => String::new(),
+            };
+            let tooltip = match other {
+                _ if asks => {
+                    "Press the new key, with Ctrl, Shift or Alt if you like. Escape cancels.".into()
+                }
+                Some(other) => format!("Also used for: {}.", other.label),
+                None => "Click to change the key, right click to remove it.".into(),
+            };
+            let look = match other {
+                _ if asks => Look::Good,
+                Some(_) => Look::Selected,
+                None => Look::Normal,
+            };
+            let response = Button::new(&text, look, &tooltip)
+                .corners(Corners::All)
+                .show(ui, rect, (bind as usize, slot));
+            if self
+                .more_settings
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.bind == bind && c.slot == slot)
+            {
+                captures = true;
+                self.capture_key(&response, keys);
+            } else if response.clicked_by(PointerButton::Primary) {
+                captures = true;
+                self.more_settings.capture = Some(Capture {
+                    bind,
+                    slot,
+                    done: false,
+                });
+            } else if response.clicked_by(PointerButton::Secondary) {
+                keys.set(bind, slot, None);
+            }
+        }
+        ui.painter_at(row).text(
+            row.left_center() + vec2(5.0, 0.0),
+            Align2::LEFT_CENTER,
+            info.label,
+            FontId::proportional(10.0),
+            Color32::WHITE,
+        );
+        captures
+    }
+
+    fn capture_key(&mut self, response: &Response, keys: &mut Keybinds) {
+        let Some(capture) = &mut self.more_settings.capture else {
+            return;
+        };
+        let ctx: &Context = &response.ctx;
+        // Like a text field, so that the keys do nothing else.
+        response.request_focus();
+        let filter = EventFilter {
+            tab: true,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+        };
+        ctx.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
+        let (key, modifiers, released, clicked) = ctx.input(|i| {
+            let released = i.keys_down.is_empty() && !i.modifiers.any();
+            let key = pressed_key(&i.events, i.modifiers.command);
+            (key, i.modifiers, released, i.pointer.any_pressed())
+        });
+        if clicked || (capture.done && released) {
+            self.more_settings.capture = None;
+            return response.surrender_focus();
+        }
+        if capture.done {
+            return;
+        }
+        match key {
+            Some(Pressed::Chord(chord)) => {
+                let chord = Chord::new(chord.key, modifiers);
+                keys.set(capture.bind, capture.slot, Some(chord));
+                capture.done = true;
+            }
+            Some(Pressed::Paste) => self.notify("Ctrl+V is only for pasting text.".into()),
+            Some(Pressed::Cancel) => capture.done = true,
+            None => {}
+        }
+    }
+}

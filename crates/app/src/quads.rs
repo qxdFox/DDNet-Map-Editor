@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::canvas::{TILE, Transform, outline};
+use crate::keybinds::Bind;
 use crate::quad_tools::{
     Alignment, Knife, Point, align, is_inside, knife_position, rectangle_points, slice,
 };
@@ -438,10 +439,8 @@ impl Editor {
                 raw.unwrap_or(p.delta()),
             )
         });
-        let key = |command: bool, key| {
-            let matches = modifiers.command == command && !modifiers.alt && !modifiers.shift;
-            !typing && matches && ctx.input(|i| i.key_pressed(key))
-        };
+        let [shortcut, start_rotation] =
+            [Bind::AddQuad, Bind::RotateQuads].map(|bind| !typing && self.pressed(bind));
         let inside = crate::widgets::is_free(response);
 
         if self.canvas.quads.menu.is_some() {
@@ -458,7 +457,6 @@ impl Editor {
             let clicked = inside && pressed && !modifiers.command;
             return self.use_knife(ctx, t, at, clicked, secondary, modifiers.alt);
         }
-        let shortcut = key(true, Key::Q);
         if self.canvas.is_idle() && (std::mem::take(&mut self.canvas.quads.add) || shortcut) {
             let position = match shortcut && inside {
                 true => at,
@@ -473,7 +471,7 @@ impl Editor {
             let free = inside && self.quad_brush.is_empty() && self.canvas.is_idle();
             let hot = free.then(|| self.quad_handle_at(t, mouse)).flatten();
             self.canvas.quads.hot = hot;
-            if key(false, Key::R) && self.quad_brush.is_empty() && self.canvas.is_idle() {
+            if start_rotation && self.quad_brush.is_empty() && self.canvas.is_idle() {
                 let points = self.quad_points();
                 if !points.is_empty() {
                     self.doc.session.begin_group("Rotate quads");

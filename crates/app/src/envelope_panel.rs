@@ -3,6 +3,7 @@
 use crate::app::Editor;
 use crate::canvas::outline;
 use crate::envelopes::*;
+use crate::keybinds::Bind;
 use crate::widgets::*;
 use ddmap::{Envelope, Id, LayerContent, Map};
 use eframe::egui::{
@@ -695,7 +696,7 @@ impl Editor {
         let ctx = &response.ctx;
         let (modifiers, pressed, middle, scale) = ctx.input(|i| {
             let middle = i.pointer.button_pressed(PointerButton::Middle);
-            let scale = i.key_pressed(Key::S) && !i.modifiers.command;
+            let scale = self.settings.keys.pressed_with_any(i, Bind::ScalePoints);
             (i.modifiers, i.pointer.primary_pressed(), middle, scale)
         });
         self.doc.envelopes.action = match hot {
@@ -751,13 +752,14 @@ impl Editor {
 
     fn zoom_envelope(&mut self, response: &Response, area: Rect, mouse: Pos2, typing: bool) {
         let ctx = &response.ctx;
-        let (shift, command) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
-        let pressed = |key| !typing && !command && ctx.input(|i| i.key_pressed(key));
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let keys = &self.settings.keys;
+        let pressed = |bind| !typing && ctx.input(|i| keys.pressed_with_any(i, bind));
         let mut steps = wheel(ctx);
-        if pressed(Key::Minus) {
+        if pressed(Bind::ZoomOut) {
             steps -= 1.0;
         }
-        if pressed(Key::Plus) || pressed(Key::Equals) {
+        if pressed(Bind::ZoomIn) {
             steps += 1.0;
         }
         let anchor = [

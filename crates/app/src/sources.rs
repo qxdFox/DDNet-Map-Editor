@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::canvas::{TILE, Transform, outline};
+use crate::keybinds::Bind;
 use crate::quads::choose_envelope;
 use crate::widgets::{checkbox, set_tooltip, snap};
 use ddmap::*;
@@ -227,7 +228,7 @@ impl Editor {
                 i.pointer.secondary_pressed(),
                 i.pointer.delta() != Vec2::ZERO,
                 i.key_pressed(Key::Escape),
-                i.key_pressed(Key::Q) && i.modifiers.command && !typing,
+                !typing && self.settings.keys.pressed(i, Bind::AddQuad),
             )
         });
         let inside = crate::widgets::is_free(response);

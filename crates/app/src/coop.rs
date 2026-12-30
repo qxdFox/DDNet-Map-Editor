@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::documents::Document;
+use crate::settings::NAME_LENGTH;
 use crate::smooth::{INTERVAL, Track};
 use crate::widgets::checkbox;
 use ddmap::Id;
@@ -168,9 +169,7 @@ impl Coop {
 
 pub struct Form {
     pub open: bool,
-    name: String,
     address: String,
-    port: u16,
     password: String,
     /// Whether new guests can edit when hosting
     guests_can_edit: bool,
@@ -178,14 +177,9 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        // Not the name of the user account, as that is often a real name.
-        let name = "nameless tee".into();
         Self {
             open: false,
-            name,
             address: String::new(),
-            // Scripted test runs must not get in the way of a real session.
-            port: DEFAULT_PORT + if cfg!(feature = "script") { 95 } else { 0 },
             password: String::new(),
             guests_can_edit: true,
         }
@@ -200,7 +194,7 @@ impl Editor {
     fn connect(&mut self, address: String, host: Option<Server>) {
         let document = host.is_some().then_some(self.doc.id);
         let login = Login {
-            name: self.coop_form.name.clone(),
+            name: self.settings.coop_name.clone(),
             password: self.coop_form.password.clone(),
             host_token: host.as_ref().map(Server::host_token),
         };
@@ -233,6 +227,7 @@ impl Editor {
     fn host(&mut self) {
         self.doc.session.end_group();
         let form = &self.coop_form;
+        let port = self.settings.coop_port as u16;
         // Scripted test runs must not be reachable from outside.
         let interface = if cfg!(feature = "script") {
             Ipv4Addr::LOCALHOST
@@ -242,7 +237,7 @@ impl Editor {
         match Server::start(
             self.doc.session.map().clone(),
             interface,
-            form.port,
+            port,
             form.password.clone(),
         ) {
             Ok(server) => {
@@ -252,7 +247,7 @@ impl Editor {
                 self.doc.session.go_online();
                 self.connect(address, Some(server));
             }
-            Err(e) => self.notify(format!("Could not host on port {}: {e}", form.port)),
+            Err(e) => self.notify(format!("Could not host on port {port}: {e}")),
         }
     }
 
@@ -504,10 +499,11 @@ impl Editor {
 
     fn coop_login(&mut self, ui: &mut Ui) {
         let (mut host, mut join) = (false, false);
+        let mut settings = self.settings.clone();
         let form = &mut self.coop_form;
         Grid::new("login").num_columns(2).show(ui, |ui| {
             ui.label("Your name");
-            ui.add(TextEdit::singleline(&mut form.name).char_limit(24));
+            ui.add(TextEdit::singleline(&mut settings.coop_name).char_limit(NAME_LENGTH));
             ui.end_row();
             ui.label("Password");
             ui.add(
@@ -520,7 +516,7 @@ impl Editor {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Port");
-            ui.add(DragValue::new(&mut form.port).range(1024..=65535));
+            ui.add(DragValue::new(&mut settings.coop_port).range(1024..=65535));
             host = ui.button("Host this map").clicked();
         });
         checkbox(ui, &mut form.guests_can_edit, "Guests can edit");
@@ -539,6 +535,9 @@ impl Editor {
                 .clicked();
         });
         ui.small("Connections are encrypted. The password itself is never sent.");
+        if settings != self.settings {
+            self.change_settings(settings);
+        }
         if host {
             self.host();
         }

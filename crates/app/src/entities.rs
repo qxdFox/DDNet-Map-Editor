@@ -105,7 +105,7 @@ impl Editor {
         if self.entities.name == DDNET {
             let response = checkbox(ui, &mut self.entities.allow_unused, "Allow unused");
             if response.hovered() {
-                set_tooltip(ui.ctx(), "[Ctrl+U] Allow placing unused tiles.");
+                set_tooltip(ui.ctx(), "[{unused}] Allow placing unused tiles.");
             }
         }
     }

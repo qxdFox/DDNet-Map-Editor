@@ -2,6 +2,7 @@
 
 use crate::app::{Editor, load_texture};
 use crate::canvas::{TILE, Transform, tile_at};
+use crate::keybinds::{Bind, Chord};
 use crate::tools::Dialog;
 use crate::widgets::is_free;
 use ddmap::*;
@@ -99,10 +100,14 @@ impl Editor {
                 typing.step(session, step, modifiers.command);
                 continue;
             }
-            if key == Key::Escape || modifiers.command {
+            // Letters are written instead, whatever else they do.
+            let chord = Chord::new(key, modifiers);
+            let keys = self.settings.keys.get(Bind::Values);
+            let ends = keys.contains(&Some(chord)) && !chord.writes_text();
+            if key == Key::Escape || modifiers.command || ends {
                 self.stop_text_mode();
                 // Other shortcuts do what they always do, also in this frame.
-                return key == Key::Escape || key == Key::T;
+                return key == Key::Escape || ends;
             }
             match key {
                 Key::Backspace => typing.delete(session, true),
