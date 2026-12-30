@@ -532,7 +532,8 @@ impl Editor {
         match std::mem::take(&mut self.doc.envelopes.action) {
             Action::None => self.start_action(response, mouse, hot, on_time, edit),
             Action::Pan => {
-                let middle = response.dragged_by(PointerButton::Middle);
+                // A drag of the response only starts after the mouse moved a bit.
+                let middle = ctx.input(|i| i.pointer.middle_down());
                 if middle || (down && modifiers.command) {
                     if let Some(view) = &mut self.doc.envelopes.view {
                         view.offset[0] += (delta.x / area.width()) as f64;
