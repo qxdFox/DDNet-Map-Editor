@@ -849,7 +849,7 @@ fn follow(client: &Client, game: &mut physics::Game, until: i32) -> usize {
 
 fn join_test(client: &Client) -> u8 {
     let at = [300.0; 2];
-    client.send(ToServer::PlayJoin { at });
+    client.send(ToServer::PlayJoin { at, start: None });
     loop {
         if let ToClient::Game { place, .. } = next(client).unwrap() {
             return place;
@@ -867,7 +867,10 @@ fn everybody_computes_the_same_test_of_the_map() {
     let create = |session: &Session| Game::new(session.map(), [0; 2]).unwrap();
     let mut a_game = create(&a_session);
     let mut b_game = create(&b_session);
-    a.send(ToServer::PlayJoin { at: [300.0; 2] });
+    a.send(ToServer::PlayJoin {
+        at: [300.0; 2],
+        start: None,
+    });
     let act = Act::Join;
     let is_dummy = true;
     a.send(ToServer::PlayAct { is_dummy, act });
@@ -882,7 +885,10 @@ fn everybody_computes_the_same_test_of_the_map() {
     a.send(ToServer::PlayInput { tick, inputs });
     follow(&a, &mut a_game, 30);
     // Somebody joins later and gets the game as it is.
-    b.send(ToServer::PlayJoin { at: [0.0; 2] });
+    b.send(ToServer::PlayJoin {
+        at: [0.0; 2],
+        start: None,
+    });
     let act = Act::Command("emoticon 3".into());
     let is_dummy = false;
     a.send(ToServer::PlayAct { is_dummy, act });
@@ -904,12 +910,27 @@ fn everybody_computes_the_same_test_of_the_map() {
 }
 
 #[test]
+fn a_tee_can_start_where_it_was_put() {
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, session) = join(&server, "a");
+    let mut game = physics::Game::new(session.map(), [0; 2]).unwrap();
+    let (at, start) = ([300.0; 2], Some([900.0, 200.0]));
+    a.send(ToServer::PlayJoin { at, start });
+    follow(&a, &mut game, 10);
+    assert_eq!(game.core(0).unwrap().position.x, 900.0);
+}
+
+#[test]
 fn those_who_do_not_play_see_the_tees() {
     let local = std::net::Ipv4Addr::LOCALHOST;
     let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
     let (a, _, a_session) = join(&server, "a");
     let (b, _, _) = join(&server, "b");
-    a.send(ToServer::PlayJoin { at: [300.0; 2] });
+    a.send(ToServer::PlayJoin {
+        at: [300.0; 2],
+        start: None,
+    });
     let shoot = physics::Input {
         target: [100, 0],
         ..Default::default()
@@ -982,7 +1003,10 @@ fn edits_get_into_a_running_test_for_everybody() {
     let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
     let (a, a_id, mut session) = join(&server, "a");
     let mut game = physics::Game::new(session.map(), [0; 2]).unwrap();
-    a.send(ToServer::PlayJoin { at: [300.0; 2] });
+    a.send(ToServer::PlayJoin {
+        at: [300.0; 2],
+        start: None,
+    });
     follow(&a, &mut game, 10);
     // A new pickup is something that has to be the same as well.
     let armor = physics::tile::ENTITY_OFFSET + 6;

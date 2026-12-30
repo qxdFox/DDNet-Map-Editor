@@ -14,6 +14,7 @@ use eframe::egui::*;
 use physics::{Core, HookState, SEEN_INTERVAL, Seen, SeenTee, TICKS_PER_SECOND, Weapon};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::Instant;
 
 const TICKS: f64 = TICKS_PER_SECOND as f64;
@@ -33,7 +34,7 @@ pub struct Watched {
     last: f64,
     /// How many ticks later than usual something arrives sometimes
     late: f64,
-    pictures: Pictures,
+    pictures: Rc<Pictures>,
     colors: Colors,
     effects: RefCell<Shown>,
 }
@@ -126,7 +127,7 @@ fn moment(frames: &VecDeque<Seen>, time: f64) -> Option<Moment<'_>> {
 }
 
 impl Watched {
-    fn new(pictures: Pictures, colors: Colors) -> Self {
+    fn new(pictures: Rc<Pictures>, colors: Colors) -> Self {
         Self {
             frames: VecDeque::new(),
             start: Instant::now(),
@@ -277,7 +278,7 @@ impl Editor {
     /// Something new of the game of those who test the map
     pub fn receive_seen(&mut self, seen: Seen) {
         if self.watched.is_none() {
-            let pictures = Pictures::new(&self.ctx);
+            let pictures = self.pictures();
             let colors = Colors::new(self.ddnet());
             self.watched = Some(Watched::new(pictures, colors));
         }

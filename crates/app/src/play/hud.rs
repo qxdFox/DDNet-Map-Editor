@@ -22,6 +22,8 @@ const INFO: f32 = 62.0;
 const DUMMY: f32 = 16.0;
 /// How far the boxes are from the bottom
 const BOTTOM: f32 = 281.0;
+/// The size of the box that tells about the free view
+const VIEW: [f32; 2] = [180.0, 15.0];
 const FADED: Color32 = Color32::from_rgba_premultiplied(102, 102, 102, 102);
 
 /// A part of hud.png
@@ -125,7 +127,13 @@ fn degrees(aim: Vec2) -> f32 {
 }
 
 impl Play {
-    pub(super) fn draw_hud(&self, painter: &Painter, window: Rect, client: &Client) {
+    pub(super) fn draw_hud(
+        &self,
+        painter: &Painter,
+        window: Rect,
+        client: &Client,
+        names: &[(usize, String)],
+    ) {
         let is_on = |name: &str| client.variables.is_on(name);
         if !is_on("cl_showhud") {
             return;
@@ -140,9 +148,9 @@ impl Play {
             unit: unit * place.scale,
             pixels,
         };
-        let id = self.ids[client.active()];
-        let tee = self.game.tee(id).zip(self.game.core(id));
-        if let Some((tee, core)) = tee.filter(|_| !self.is_free && is_on("cl_showhud_ddrace")) {
+        let id = self.shown_tee(client);
+        let tee = id.and_then(|id| self.game.tee(id).zip(self.game.core(id)));
+        if let Some((tee, core)) = tee.filter(|_| is_on("cl_showhud_ddrace")) {
             let place = client.hud("player_state");
             let canvas = canvas(place, window.min, vec2(5.0, 8.5));
             self.draw_state(&canvas, tee, core, is_on("cl_showhud_jumps_indicator"));
@@ -150,7 +158,14 @@ impl Play {
 
         let corner = pos2(window.right(), window.bottom() - HEIGHT * unit);
         let place = client.hud("movement_info");
-        let right = canvas(place, corner, vec2(0.0, BOTTOM));
+        let mut right = canvas(place, corner, vec2(0.0, BOTTOM));
+        if self.is_free && is_on("cl_showhud_spectator") {
+            let place = client.hud("spectator_hud");
+            let label = canvas(place, corner, vec2(0.0, HEIGHT));
+            self.draw_view(&label, names);
+            let bottom = label.at(0.0, HEIGHT - VIEW[1]).y - 2.0 * unit;
+            right.zero.y += (bottom - right.at(0.0, BOTTOM).y).min(0.0);
+        }
         let height = self.draw_position(&right, client);
         if self.has_dummy && is_on("cl_showhud_dummy_actions") {
             let place = client.hud("dummy_actions");
@@ -172,6 +187,36 @@ impl Play {
                 dummy.icon(part, -DUMMY + 2.0, y, tint);
             }
         }
+    }
+
+    /// Whose state is shown: the own tee, or the one that is followed in the free view
+    fn shown_tee(&self, client: &Client) -> Option<usize> {
+        match self.is_free {
+            true => self.follows,
+            false => Some(self.ids[client.active()]),
+        }
+    }
+
+    /// Tells that the camera is free, or whom it follows.
+    fn draw_view(&self, canvas: &Canvas, names: &[(usize, String)]) {
+        let [width, height] = VIEW;
+        canvas.shade(HEIGHT - height, width, height);
+        let text = match self.follows {
+            None => "Free-View".to_owned(),
+            Some(id) => {
+                let name = names.iter().find(|n| n.0 == id).map(|n| n.1.as_str());
+                let name = name.unwrap_or(match self.own(id) {
+                    Some(1) => "the dummy",
+                    _ => "your tee",
+                });
+                format!("Following {name}")
+            }
+        };
+        let font = FontId::proportional(8.0 * LETTERS * canvas.unit);
+        let at = canvas.at(6.0 - width, HEIGHT - height / 2.0);
+        let at = at.round_to_pixels(canvas.pixels);
+        let painter = canvas.painter;
+        painter.text(at, Align2::LEFT_CENTER, text, font, Color32::WHITE);
     }
 
     /// The weapons, the jumps and everything that is different about the tee
@@ -267,11 +312,9 @@ impl Play {
     /// The position, speed, angle and checkpoint. Returns how high the box is.
     fn draw_position(&self, canvas: &Canvas, client: &Client) -> f32 {
         let is_on = |name: &str| client.variables.is_on(name);
-        let id = self.ids[client.active()];
-        let tee = self.game.tee(id).filter(|_| !self.is_free);
-        let Some(at) = tee.map_or(Some(self.position), |_| self.position(id)) else {
-            return 0.0;
-        };
+        let id = self.shown_tee(client).unwrap_or(usize::MAX);
+        let tee = self.game.tee(id);
+        let at = self.position(id).unwrap_or(self.position);
         let white = Color32::WHITE;
         let tiles = |v: f32| format!("{:.2}", v / 32.0);
         let mut lines: Vec<(&str, String, Color32)> = vec![];

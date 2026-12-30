@@ -400,7 +400,8 @@ impl Editor {
     pub(super) fn join_test(&mut self) {
         let at = self.doc.camera.position;
         self.wants_test = true;
-        self.send_play(ToServer::PlayJoin { at });
+        let start = self.doc.rest.place().map(|p| [p.x, p.y]);
+        self.send_play(ToServer::PlayJoin { at, start });
     }
 
     pub(super) fn send_play(&self, message: ToServer) {
@@ -420,7 +421,7 @@ impl Editor {
                 self.wants_test = false;
                 return self.send_play(ToServer::PlayLeave);
             }
-            self.start_play();
+            self.start_play(None);
         }
         let Some(play) = &mut self.play else { return };
         if play.together.is_none() && !is_new {

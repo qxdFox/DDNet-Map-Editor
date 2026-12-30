@@ -30,7 +30,6 @@ int	cl_showhud_healthammo	1	0	1	Show ingame HUD (Health + Ammo)
 int	cl_showhud_score	1	0	1	Show ingame HUD (Score)
 int	cl_showhud_time_cp_diff	1	0	1	Show ingame HUD (Time Checkpoint Difference)
 int	cl_showhud_spectator_count	1	0	1	Show ingame HUD (Spectator Count)
-int	cl_showhud_spectator	1	0	1	Show ingame HUD (Spectator HUD)
 int	cl_showrecord	0	0	1	Show old style DDRace client records
 int	cl_shownotifications	1	0	1	Make the client notify when someone highlights you
 int	cl_showemotes	1	0	1	Show tee emotes
@@ -55,8 +54,6 @@ int	cl_dyncam_smoothness	0	0	100	Transition amount of the camera movement, 0=ins
 int	cl_dyncam_stabilizing	0	0	100	Amount of camera slowdown during fast cursor movement. High value can cause delay in camera movement
 int	cl_multiview_sensitivity	100	0	200	Set how fast the camera will move to the desired location (higher = faster)
 int	cl_multiview_zoom_smoothness	1300	50	5000	Set the smoothness of the multi-view zoom (in ms, higher = slower)
-int	cl_spectator_mouseclicks	1	0	1	Enables left-click to toggle between spectating the closest player and free-view
-int	cl_smooth_spectating_time	300	0	5000	Time of smooth camera switch animation when spectating in ms (0 for off)
 int	ed_autosave_interval	10	0	240	Interval in minutes at which a copy of the current editor map is automatically saved to the 'auto' folder (0 for off)
 int	ed_autosave_max	10	0	1000	Maximum number of autosaves that are kept per map name (0 = no limit)
 int	ed_smooth_zoom_time	250	0	5000	Time of smooth zoom animation in the editor in ms (0 for off)

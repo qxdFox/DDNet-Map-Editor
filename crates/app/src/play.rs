@@ -6,6 +6,7 @@ mod bind_wheel;
 mod emotes;
 mod hook_lines;
 mod hud;
+pub mod rest;
 mod smoothing;
 mod together;
 
@@ -27,6 +28,7 @@ use eframe::egui_wgpu::Callback;
 use physics::{Act, Core, Game, Input, Race, TICKS_PER_SECOND, Weapon};
 use session::Session;
 use session::net::{Cursor, ToServer, Tool};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND as u64);
@@ -69,8 +71,14 @@ pub struct Play {
     next: Instant,
     /// Where the tee is, or the free camera
     position: Vec2,
+    /// Where the tee was put in the editor, until it is there
+    start: Option<physics::Vec2>,
     /// Looks around without the tee.
     is_free: bool,
+    /// The tee that the free camera follows
+    follows: Option<usize>,
+    /// Where the free camera was when that has changed, and when
+    glide: Option<(Vec2, Instant)>,
     zoom: f32,
     /// The wheel to choose an emote from
     wheel: emotes::Wheel,
@@ -80,7 +88,7 @@ pub struct Play {
     grabbed: bool,
     /// Whether the menu of the Escape key is open. The game goes on behind it.
     menu: bool,
-    pictures: Pictures,
+    pictures: Rc<Pictures>,
     shows_hitboxes: bool,
 }
 
@@ -149,6 +157,7 @@ impl Play {
             }
             let inputs = client.tick(self.own_positions(), self.has_dummy);
             self.tick(client, inputs);
+            self.go_to_start();
         }
     }
 
@@ -403,8 +412,36 @@ impl Play {
 
     fn set_free(&mut self, is_free: bool) {
         self.is_free = is_free;
+        (self.follows, self.glide) = (None, None);
         self.wheel.close();
         self.bind_wheel.close();
+    }
+
+    /// Follows the tee that is closest to the middle of the window, or stops it.
+    fn follow_nearest(&mut self) {
+        self.glide = Some((self.position, Instant::now()));
+        if self.follows.take().is_some() {
+            return;
+        }
+        let count = self.game.world.cores.len();
+        let distance = |id| Some(((self.position(id)? - self.position).length_sq(), id));
+        let nearest = (0..count).filter_map(distance);
+        self.follows = nearest.min_by(|a, b| a.0.total_cmp(&b.0)).map(|n| n.1);
+    }
+
+    /// The free camera, on its way to who it follows
+    fn glide(&mut self, client: &Client) -> Vec2 {
+        let Some((from, since)) = self.glide else {
+            return self.position;
+        };
+        let all = client.variables.number("cl_smooth_spectating_time") as f32 / 1000.0;
+        let time = since.elapsed().as_secs_f32() / all.max(0.001);
+        if time >= 1.0 {
+            self.glide = None;
+            return self.position;
+        }
+        let eased = time * time * (3.0 - 2.0 * time);
+        from + (self.position - from) * eased
     }
 }
 
@@ -430,12 +467,14 @@ impl Editor {
             }
             return self.join_test();
         }
-        self.start_play();
+        let game = self.wake_game();
+        self.start_play(game);
     }
 
-    fn start_play(&mut self) {
+    fn new_play(&mut self) -> Option<Play> {
         let Some(mut game) = Game::new(self.doc.session.map(), seed()) else {
-            return self.notify("The map has no game layer.".into());
+            self.notify("The map has no game layer.".into());
+            return None;
         };
         if !game.has_spawn() {
             let [x, y] = self.doc.camera.position;
@@ -443,13 +482,7 @@ impl Editor {
         }
         let ids = [0, 1];
         game.join(ids[0]);
-        self.reload_ddnet();
-        let entities = self.settings.entities as i32;
-        let client = self.ddnet();
-        client.start();
-        client.variables.set_number("cl_overlay_entities", entities);
-        let zoom = zoom_at(client.variables.number("cl_default_zoom") as f32);
-        self.play = Some(Play {
+        Some(Play {
             document: self.doc.id,
             game,
             revision: (self.doc.session.revision(), Instant::now()),
@@ -466,18 +499,50 @@ impl Editor {
             drawn: Instant::now(),
             next: Instant::now(),
             position: self.doc.camera.position.into(),
+            start: None,
             is_free: false,
-            zoom,
+            follows: None,
+            glide: None,
+            zoom: 1.0,
             wheel: Default::default(),
             bind_wheel: Default::default(),
             editor_camera: self.doc.camera.clone(),
             grabbed: false,
             menu: false,
-            pictures: Pictures::new(&self.ctx),
+            pictures: self.pictures(),
             shows_hitboxes: self.settings.show_hitboxes,
-        });
+        })
+    }
+
+    /// Continues a game, or starts a new one where the tee was put.
+    fn start_play(&mut self, game: Option<Play>) {
+        self.reload_ddnet();
+        let entities = self.settings.entities as i32;
+        let client = self.ddnet();
+        client.start();
+        client.variables.set_number("cl_overlay_entities", entities);
+        let zoom = zoom_at(client.variables.number("cl_default_zoom") as f32);
+        let start = self.doc.rest.place();
+        let Some(mut play) = game.or_else(|| self.new_play()) else {
+            return;
+        };
+        self.doc.rest = Default::default();
+        if play.game.tee(play.ids[0]).is_none() {
+            play.start = play.start.or(start);
+        }
+        play.editor_camera = self.doc.camera.clone();
+        // Pictures can be others in the meantime.
+        play.pictures = self.pictures();
+        play.zoom = zoom;
+        self.play = Some(play);
         self.doc.camera = Camera::ingame(self.doc.camera.position);
         self.doc.camera.zoom_to(zoom);
+    }
+
+    /// The pictures of the game, which are loaded when they are needed for the first time
+    pub fn pictures(&mut self) -> Rc<Pictures> {
+        let new = || Rc::new(Pictures::new(&self.ctx));
+        self.pictures.get_or_insert_with(new).clone()
     }
 
     pub fn stop_playing(&mut self) {
@@ -486,8 +551,12 @@ impl Editor {
                 self.wants_test = false;
                 self.send_play(ToServer::PlayLeave);
             }
-            if self.doc.id == play.document {
-                self.doc.camera = play.editor_camera;
+            let mut docs = std::iter::once(&mut self.doc).chain(&mut self.other_docs);
+            if let Some(doc) = docs.find(|d| d.id == play.document) {
+                // The editor continues where the game was looked at.
+                doc.camera = play.editor_camera.clone();
+                doc.camera.position = play.position.into();
+                doc.rest = play.rest();
             }
             if let Some(client) = &mut self.ddnet {
                 client.start();
@@ -541,9 +610,7 @@ impl Editor {
                         }
                     }
                 }
-                play.set_free(false);
             }
-            "r" | "rescue" | "back" | "lasttp" | "kill" => play.set_free(false),
             _ => {}
         }
         self.player_command(active, &text);
@@ -694,7 +761,7 @@ impl Editor {
                         play.wheel.move_by(delta * number("ui_mousesens"));
                     } else if play.bind_wheel.is_open {
                         play.bind_wheel.move_by(delta * number("ui_mousesens"));
-                    } else if play.is_free {
+                    } else if play.is_free && play.follows.is_none() {
                         play.position += delta * sensitivity * play.zoom;
                     } else {
                         let aim = Vec2::from(client.aim()) + delta * sensitivity;
@@ -729,6 +796,15 @@ impl Editor {
                     } else if !self.console.open {
                         play.menu ^= true;
                     }
+                }
+                Raw::Key("mouse1", true)
+                    if aims
+                        && play.is_free
+                        && !play.wheel.is_open
+                        && !play.bind_wheel.is_open
+                        && client.variables.is_on("cl_spectator_mouseclicks") =>
+                {
+                    play.follow_nearest();
                 }
                 Raw::Key(name, true) => {
                     let bind = client.bind(name).unwrap_or_default();
@@ -839,6 +915,12 @@ impl Editor {
                 play.position = tee;
             }
             camera = play.position + camera_offset(client);
+        } else if let Some(id) = play.follows {
+            match play.position(id) {
+                Some(tee) => play.position = tee,
+                None => play.follows = None,
+            }
+            camera = play.glide(client);
         }
         play.zoom = self.doc.camera.zoom;
         play.shows_hitboxes = self.settings.show_hitboxes;
@@ -971,11 +1053,22 @@ impl Editor {
             };
             play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
+        // The option of Entity Client for a crosshair in the middle of the free view
+        let opacity = client.variables.number("ec_cursor_opacity_spec") as f32 / 100.0;
+        let wheel = play.wheel.is_open || play.bind_wheel.is_open;
+        if play.is_free && play.follows.is_none() && !play.menu && !wheel && opacity > 0.0 {
+            let points = window.width() / crate::camera::screen_size(aspect)[0];
+            let size = Vec2::splat(64.0 * std::f32::consts::FRAC_1_SQRT_2) * points;
+            let sprite = (tee::Sheet::Game, [0, 4, 2, 2]);
+            let tint = Color32::WHITE.gamma_multiply(opacity);
+            let pictures = &play.pictures;
+            pictures.draw_flat(&painter, sprite, window.center(), size, 0.0, tint);
+        }
         let mut inside = window;
         if play.menu {
             inside.cut_top(MENU);
         }
-        play.draw_hud(&painter, inside, client);
+        play.draw_hud(&painter, inside, client, &names);
         play.draw_time(&painter, inside, client);
         if play.wheel.is_open {
             let has_eyes = client.variables.is_on("cl_eye_wheel");

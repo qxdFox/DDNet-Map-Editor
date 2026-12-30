@@ -228,9 +228,11 @@ pub enum ToServer {
         resume: Resume,
     },
     Chat(String),
-    /// Takes part in the test of the map. The place is for maps without a spawn point.
+    /// Takes part in the test of the map. The first place is for maps without a spawn point, and
+    /// the other one is where the tee starts instead of a spawn point.
     PlayJoin {
         at: [f32; 2],
+        start: Option<[f32; 2]>,
     },
     PlayLeave,
     /// What the player and the dummy do from this tick on
@@ -906,7 +908,7 @@ impl Room {
                                 self.broadcast(None, &ToClient::Chat { client, text });
                             }
                         }
-                        ToServer::PlayJoin { at } => self.join_test(client, at),
+                        ToServer::PlayJoin { at, start } => self.join_test(client, at, start),
                         ToServer::PlayLeave => self.leave_test(client),
                         ToServer::PlayInput { tick, inputs } => {
                             if let Some(arena) = &mut self.arena {
@@ -1158,7 +1160,7 @@ impl Room {
         }
     }
 
-    fn join_test(&mut self, client: u32, at: [f32; 2]) {
+    fn join_test(&mut self, client: u32, at: [f32; 2], start: Option<[f32; 2]>) {
         if self.arena.is_none() {
             self.arena = Arena::new(&self.map, random_token(), at);
             if let Some(arena) = &self.arena {
@@ -1167,7 +1169,7 @@ impl Room {
             }
         }
         if let Some(arena) = &mut self.arena {
-            arena.join(client);
+            arena.join(client, start);
         }
         self.send_game(client);
         self.send_testers();

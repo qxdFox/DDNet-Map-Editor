@@ -41,6 +41,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the next click on the map belongs to a popup
+    pub fn is_busy(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub fn is_idle(&self) -> bool {
         matches!(self.drag, Drag::None)
     }

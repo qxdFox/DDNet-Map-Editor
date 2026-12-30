@@ -51,6 +51,7 @@ pub struct Document {
     pub proof: crate::proof::State,
     pub envelopes: crate::envelope_panel::State,
     pub server_settings: crate::server_settings::State,
+    pub rest: crate::play::rest::Rest,
     /// What the renderer needs for this map, while it is not shown
     buffers: Buffers,
 }
@@ -86,6 +87,7 @@ impl Document {
             proof: Default::default(),
             envelopes: Default::default(),
             server_settings: Default::default(),
+            rest: Default::default(),
             buffers: Default::default(),
         };
         document.select_game_layer();

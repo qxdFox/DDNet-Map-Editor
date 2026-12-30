@@ -39,6 +39,8 @@ struct Member {
     acts: usize,
     /// When the whole game was sent
     sent: Instant,
+    /// Where the tee goes as soon as there is one
+    start: Option<[f32; 2]>,
 }
 
 pub(crate) struct Arena {
@@ -126,7 +128,7 @@ impl Arena {
         })
     }
 
-    pub fn join(&mut self, client: u32) {
+    pub fn join(&mut self, client: u32, start: Option<[f32; 2]>) {
         let is_free = |p: &u8| !self.members.contains_key(p);
         let limit = (physics::MAX_PLAYERS / 2) as u8;
         let free = (0..limit).find(is_free);
@@ -138,6 +140,7 @@ impl Arena {
             inputs: BTreeMap::new(),
             last: Default::default(),
             acts: 0,
+            start,
             sent: Instant::now() - RESEND.min(Duration::from_millis(500)),
         };
         self.members.insert(place, member);
@@ -265,6 +268,15 @@ impl Arena {
                 check: None,
             };
             self.game.step(&step);
+            // Tees can only be moved once they are there.
+            for (place, member) in &mut self.members {
+                let id = place * 2;
+                if self.game.tee(id as usize).is_some() {
+                    if let Some([x, y]) = member.start.take() {
+                        self.acts.push((id, Act::Command(format!("tc {x} {y}"))));
+                    }
+                }
+            }
             if self.events.len() < MAX_EVENTS {
                 self.events.extend_from_slice(&self.game.events);
             }

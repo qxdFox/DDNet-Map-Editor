@@ -247,6 +247,7 @@ impl Editor {
             window,
         };
         let active = if picking { picker } else { world };
+        let was_free = on_map && self.right_click_is_free();
         self.use_layer_tools(&response);
         let mut at = [0.0; 2];
         let on_proof = on_map && self.use_proof(&response, &game);
@@ -265,6 +266,9 @@ impl Editor {
             self.use_quads(&response, &world, typing);
         } else if on_sources {
             self.use_sources(&response, &world, typing);
+        }
+        if on_map && !on_proof && !on_path && self.text_mode.is_none() {
+            self.place_tee(&response, &game, was_free, typing);
         }
 
         let writing = self.text_mode.is_some();
@@ -317,6 +321,7 @@ impl Editor {
                 window: pixels.into(),
             });
             show(behind);
+            self.draw_rest(&painter, &game);
             self.draw_watched(&painter, &game);
             show(in_front);
             self.draw_overlays(&painter, &world, &game, &selected_group);
@@ -437,6 +442,11 @@ impl Editor {
         if pressed(Bind::ZoomIn) {
             self.doc.camera.zoom_by(1.0 / factor, anchor);
         }
+    }
+
+    /// Whether a quad or sound source has its menu open, or the next click belongs to a tool
+    pub fn has_canvas_menu(&self) -> bool {
+        !self.canvas.is_idle() || self.canvas.quads.is_busy() || self.canvas.sources.is_busy()
     }
 
     /// What works the same on all layers
