@@ -710,6 +710,14 @@ impl Editor {
         Some(&peer.name)
     }
 
+    /// The ping of who has this tee, if it is known and shown
+    pub fn tester_ping(&self, id: usize) -> Option<u32> {
+        let coop = self.coop.as_ref().filter(|_| self.settings.show_pings)?;
+        let mut testers = self.testers.iter();
+        let (_, client) = testers.find(|(place, _)| *place as usize == id / 2)?;
+        coop.peers.get(client)?.latency
+    }
+
     /// The names of the others in the test, by the ids of their tees
     pub fn tee_names(&self) -> Vec<(usize, String)> {
         let testers = self.testers.iter();

@@ -175,6 +175,11 @@ mod tests {
         for tick in 4..20 {
             a.step(&step(tick, vec![], vec![]));
         }
+        // Who has spawned last moves first.
+        assert_eq!(
+            [0, 1, 2].map(|id| a.hook_rank(id)),
+            [Some(1), Some(0), None]
+        );
         let mut b = Game::new(&map, [3, 4]).unwrap();
         assert_ne!(a.check(), b.check());
         assert!(b.load(&a.save()));

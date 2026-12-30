@@ -6,7 +6,7 @@ use crate::canvas::Transform;
 use crate::effects::{Doing, Effects, Order};
 use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
-use crate::name_plate::{self, Plates};
+use crate::name_plate::{self, Plate, Plates};
 use crate::play::{Presence, TeeName, mix};
 use crate::tee::{Look, Pictures};
 use client::Client;
@@ -269,11 +269,14 @@ impl Watched {
         let (plates, bars) = (Plates::new(client), FreezeBars::new(client));
         let tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
         for (tee, (_, look, _)) in &tees {
-            let name = names.iter().find(|n| n.0 == tee.id as usize);
-            let name = name.map(|(_, name, color)| (name.as_str(), *color));
-            let keys = name_plate::keys(tee.keys.0 as i32, tee.keys.1);
+            let plate = Plate {
+                name: names.iter().find(|n| n.id == tee.id as usize),
+                keys: name_plate::keys(tee.keys.0 as i32, tee.keys.1),
+                is_own: false,
+                hook: None,
+            };
             let pictures = &self.pictures;
-            plates.draw(painter, t, pictures, look.position, name, keys, false);
+            plates.draw(painter, t, pictures, look.position, plate);
         }
         let effects = &self.effects.borrow().effects;
         for order in Order::FRONT {

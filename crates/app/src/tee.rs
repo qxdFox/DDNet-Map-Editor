@@ -140,6 +140,8 @@ pub struct Pictures {
     extras: Picture,
     emoticons: Picture,
     arrow: Picture,
+    /// Who has the strong hook
+    hooks: Picture,
     pub hud: Picture,
     pub names: NamePictures,
 }
@@ -309,6 +311,7 @@ impl Pictures {
             extras,
             emoticons,
             arrow: load("arrow"),
+            hooks: load("strong_weak"),
             hud,
             names: NamePictures::default(),
         }
@@ -377,6 +380,12 @@ impl Pictures {
             angle,
             Color32::WHITE,
         );
+    }
+
+    /// Draws one of the signs for a strong hook, a weak one, or neither.
+    pub fn draw_hook_sign(&self, painter: &Painter, sign: u8, at: Pos2, size: f32, tint: Color32) {
+        let (part, size) = ([sign, 0, 1, 1], Vec2::splat(size));
+        sprite(painter, &self.hooks, [3.0, 1.0], part, at, size, 0.0, tint);
     }
 
     /// Draws many particles at once, which is a lot faster than one by one.

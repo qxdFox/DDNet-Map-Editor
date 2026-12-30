@@ -258,6 +258,11 @@ impl NamePicture {
         }
     }
 
+    /// In pixels, like the size of the font
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
     /// Draws it around a place, where one of its pixels has a size of `scale`.
     pub fn draw(&self, painter: &Painter, at: Pos2, scale: f32, tint: Color32) {
         let size = vec2(self.width, self.height) + Vec2::splat(2.0 * self.space);

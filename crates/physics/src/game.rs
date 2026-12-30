@@ -239,6 +239,11 @@ impl Game {
         self.players.get(id).is_some_and(Option::is_some)
     }
 
+    /// Of two tees, the one with the higher number has the strong hook, as `m_StrongWeakId` in DDNet.
+    pub fn hook_rank(&self, id: usize) -> Option<usize> {
+        self.order.iter().position(|i| *i == id)
+    }
+
     pub fn team(&self, id: usize) -> usize {
         let player = self.players.get(id).and_then(Option::as_ref);
         player.map_or(0, |p| p.team)

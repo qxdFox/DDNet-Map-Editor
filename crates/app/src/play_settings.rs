@@ -30,6 +30,7 @@ const NAMES: &[&str] = &[
     "ec_fast_input_others",
     "ec_cursor_opacity_spec",
     "cl_spec_cursor",
+    "cl_nameplates_strong",
     "cl_show_others_alpha",
     "ec_reset_bindwheel_mouse",
     "cl_showhud",
@@ -66,6 +67,8 @@ impl Editor {
             let text =
                 "[{hitboxes}] A tee gets a pickup when the middle of the tee is inside its circle.";
             tip(response, text);
+            let response = checkbox(ui, &mut settings.show_pings, "Show ping of others");
+            tip(response, "In coop, next to their names while you test.");
         }
         let variables = &mut self.ddnet().variables;
         let get = |name: &str| variables.number(name) as i32;
@@ -152,6 +155,28 @@ impl Page<'_> {
         self.switch(ui, "cl_spec_cursor", "Cursor of who you follow", text);
         let text = "How well others can be seen while you or they are in solo, or in another team (cl_show_others_alpha).";
         self.number(ui, "cl_show_others_alpha", "Others in solo", "%", text);
+        let hooks = self.value("cl_nameplates_strong");
+        row(ui, "Strong/weak hook", |ui| {
+            for (value, label, text) in [
+                (0, "Off", "Do not show who has the strong hook."),
+                (
+                    1,
+                    "Icons",
+                    "Show above others whether your hook is strong or weak against theirs.",
+                ),
+                (
+                    2,
+                    "Numbers",
+                    "Also show the order of all hooks. Higher numbers are stronger.",
+                ),
+            ] {
+                let response = ui.choice(*hooks == value, label);
+                if response.clicked() {
+                    *hooks = value;
+                }
+                tip(response, text);
+            }
+        });
 
         heading(ui, "Mouse");
         let text = "How fast the crosshair moves (inp_mousesens).";

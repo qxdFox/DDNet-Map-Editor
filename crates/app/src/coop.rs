@@ -26,7 +26,8 @@ pub struct Peer {
     pub cursor: Option<Cursor>,
     pub held: Option<Held>,
     can_edit: bool,
-    latency: Option<u32>,
+    /// Their ping in milliseconds
+    pub latency: Option<u32>,
     track: Track,
 }
 

@@ -184,13 +184,15 @@ in DDNet, which are only read. The sounds are those of DDNet, or your own from i
 Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
 
 In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
-chat. Others can go on mapping meanwhile: you see their cursors, and what they change gets into the test. Those who go on mapping see the
+chat. Others can go on mapping meanwhile: you see their cursors, with names when you
+stand still, and what they change gets into the test. Those who go on mapping see the
 tees of those who test, with their hooks and shots. Changes of the ground count a moment later, at the same time for
 all testers, so that no tee jumps because of ping. It uses the same connection as mapping, so nobody has to forward
 another port. If the connection is lost, your test goes on alone.
 
 **Settings** in that menu, or **More settings > Testing** and **Prediction**, can show the hitboxes of pickups: a tee gets
-them when its middle is inside the circle. There you also choose what the HUD shows, the sounds, antiping with its
+them when its middle is inside the circle. They can also show who has the strong hook (`cl_nameplates_strong`), and the
+ping of others next to their names. There you also choose what the HUD shows, the sounds, antiping with its
 smoothing, and fast input. They start with the values from your DDNet settings. What you change there is only used in the
 editor, and your DDNet files are never written. Ctrl + F in that window searches the keybinds.
 

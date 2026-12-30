@@ -16,8 +16,6 @@ int	cl_nameplates_ids_size	50	-50	100	Size of the client IDs in name plates
 int	cl_nameplates_ids_seperate_line	0	0	1	Show client IDs on a separate line in name plates
 int	cl_nameplates_own	0	0	1	Show own name plate (useful for demo recording)
 int	cl_nameplates_friendmark	0	0	1	Show friend mark (♥) in name plates
-int	cl_nameplates_strong	0	0	2	Show strong/weak in name plates (0 - off, 1 - icons, 2 - icons + numbers)
-int	cl_nameplates_strong_size	30	-50	100	Size of strong/weak state icons and numbers
 int	cl_afk_emote	1	0	1	Show zzz emote next to afk players
 int	cl_text_entities	1	0	1	Render textual entity data
 int	cl_text_entities_size	100	20	100	Size of textual entity data from 20 to 100%

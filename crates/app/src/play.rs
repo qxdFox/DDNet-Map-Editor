@@ -27,7 +27,7 @@ use crate::held_mouse::move_mouse;
 use crate::items::{self, Colors};
 use crate::keybinds::Bind;
 use crate::keys::Raw;
-use crate::name_plate::{self, Plates};
+use crate::name_plate::{self, Hook, Plate, Plates};
 use crate::render::{Paint, Scene, is_physics};
 use crate::tee::{self, Pictures};
 use crate::widgets::{Button, Corners, Cut, Look};
@@ -52,8 +52,14 @@ const ZOOM_NORMAL: f32 = 10.0;
 const MENU: f32 = 38.0;
 
 type Cores = Vec<Option<Core>>;
-/// The id of a tee, and the name above it with its color
-pub type TeeName = (usize, String, Color32);
+/// The name above a tee
+pub struct TeeName {
+    pub id: usize,
+    pub name: String,
+    pub color: Color32,
+    /// In milliseconds, if it is shown
+    pub ping: Option<u32>,
+}
 
 pub struct Play {
     document: u64,
@@ -465,8 +471,6 @@ impl Play {
             if let Some(look) = self.look(client, *id) {
                 let id = *id;
                 let own = self.own(id);
-                let name = names.iter().find(|n| n.0 == id && own.is_none());
-                let name = name.map(|(_, name, color)| (name.as_str(), *color));
                 let (direction, jumps) = match own {
                     Some(own) => client.keys(own),
                     None => {
@@ -474,10 +478,14 @@ impl Play {
                         (direction as i32, jumps)
                     }
                 };
-                let keys = name_plate::keys(direction, jumps);
-                let is_own = own == Some(client.active());
-                let at = look.position;
-                plates.draw(&painter_of(id), t, &self.pictures, at, name, keys, is_own);
+                let plate = Plate {
+                    name: names.iter().find(|n| n.id == id && own.is_none()),
+                    keys: name_plate::keys(direction, jumps),
+                    is_own: own == Some(client.active()),
+                    hook: self.hook_against(client, id),
+                };
+                let (painter, at) = (painter_of(id), look.position);
+                plates.draw(&painter, t, &self.pictures, at, plate);
             }
         }
         for order in Order::FRONT {
@@ -489,6 +497,17 @@ impl Play {
                 bars.draw(&painter_of(id), t, &self.pictures, at, freeze);
             }
         }
+    }
+
+    /// Whether the player, or who is followed, has the strong hook against somebody
+    fn hook_against(&self, client: &Client, id: usize) -> Option<(Hook, usize)> {
+        if self.resting.is_some() {
+            return None;
+        }
+        let followed = self.follows.filter(|_| self.is_free);
+        let own = followed.unwrap_or(self.ids[client.active()]);
+        let rank = self.game.hook_rank(id)?;
+        Some((Hook::new(self.game.hook_rank(own)?, rank), rank))
     }
 
     fn dummy_changed(&mut self, client: &mut Client, connected: bool) {
@@ -1241,11 +1260,15 @@ impl Editor {
         let Some(play) = &self.play else { return };
         play.draw(&painter, &t, client, &presence, false);
         show(in_front);
-        let white = names
-            .iter()
-            .map(|(id, name)| (*id, name.clone(), Color32::WHITE));
-        let colored: Vec<TeeName> = white.collect();
-        play.draw_front(&painter, &t, client, &colored);
+        let above = names.iter().map(|(id, name)| (*id, name.clone()));
+        let above = above.map(|(id, name)| TeeName {
+            id,
+            name,
+            color: Color32::WHITE,
+            ping: self.tester_ping(id),
+        });
+        let above: Vec<_> = above.collect();
+        play.draw_front(&painter, &t, client, &above);
         self.draw_peers(&painter, &t, Some(play.stillness.strength));
         self.draw_edge_marks(&painter, window, &t);
         // Like in DDNet, the crosshair keeps its size and distance when zooming.

@@ -289,7 +289,12 @@ impl Editor {
         let names = self.tee_names().into_iter().map(|(id, name)| {
             let mut testers = self.testers.iter();
             let client = testers.find(|(place, _)| *place as usize == id / 2);
-            (id, name, peer_color(client.map_or(0, |c| c.1)))
+            TeeName {
+                id,
+                name,
+                color: peer_color(client.map_or(0, |c| c.1)),
+                ping: None,
+            }
         });
         names.collect()
     }
