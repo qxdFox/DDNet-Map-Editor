@@ -46,6 +46,12 @@ impl Script {
     }
 
     pub fn step(&mut self, ctx: &Context, input: &mut RawInput) {
+        // The real mouse must not interfere, and neither must other windows.
+        input
+            .events
+            .retain(|e| matches!(e, Event::Screenshot { .. }));
+        input.focused = true;
+        input.modifiers = self.modifiers;
         if let Some((end, count, longest)) = &mut self.idle {
             let now = Instant::now();
             *longest = longest.max((now - self.last_frame).as_secs_f64() * 1000.0);
@@ -59,11 +65,6 @@ impl Script {
             self.idle = None;
         }
         ctx.request_repaint();
-        // The real mouse must not interfere.
-        input
-            .events
-            .retain(|e| matches!(e, Event::Screenshot { .. }));
-        input.focused = true;
         for event in &input.events {
             if let (Event::Screenshot { image, .. }, Some(path)) = (event, &self.shot) {
                 let [w, h] = image.size.map(|s| s as u32);
@@ -76,7 +77,6 @@ impl Script {
         if self.shot.take_if(|_| !input.events.is_empty()).is_some() {
             input.events.clear();
         }
-        input.modifiers = self.modifiers;
         let frame = self.last_frame.elapsed().as_secs_f64() * 1000.0;
         self.last_frame = Instant::now();
         self.longest = self.longest.max(frame);

@@ -1,16 +1,16 @@
 //! Playing the map inside of the editor. The physics are in the crate `physics`; this gives them
 //! the keyboard, the mouse and the time, and draws the tees.
 
-use crate::app::{Editor, load_texture};
+use crate::app::Editor;
 use crate::camera::Camera;
 use crate::canvas::Transform;
 use crate::keybinds::Bind;
-use crate::render::{Paint, Scene};
+use crate::render::{Paint, Scene, is_physics};
+use crate::tee::{self, Eyes, Pictures};
 use crate::widgets::{Button, Corners, Cut, Look};
-use ddmap::Layer;
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
-use physics::{Core, Game, HookState, Input, Race, TICKS_PER_SECOND};
+use physics::{Core, Game, Input, Race, TICKS_PER_SECOND};
 use session::net::{Cursor, Tool};
 use std::time::{Duration, Instant};
 
@@ -79,8 +79,7 @@ pub struct Play {
     grabbed: bool,
     /// Whether the menu of the Escape key is open. The game goes on behind it.
     menu: bool,
-    /// Has the crosshair and the hook
-    sprites: TextureHandle,
+    pictures: Pictures,
 }
 
 fn seed() -> [u64; 2] {
@@ -128,10 +127,7 @@ impl Play {
             false => now[i],
         };
         let speed = core.velocity.length().max(before.velocity.length());
-        let flies = core.hook_state == HookState::Flying && before.hook_state == HookState::Flying;
-        let holds = before.hook_state == HookState::Grabbed || flies;
-        let hook = if holds { between(1, 200.0) } else { now[1] };
-        Some([between(0, speed * 1.5 + 32.0), hook])
+        Some([between(0, speed * 1.5 + 32.0), between(1, 200.0)])
     }
 }
 
@@ -162,7 +158,7 @@ impl Editor {
             position: self.doc.camera.position.into(),
             grabbed: false,
             menu: false,
-            sprites: load_texture(&self.ctx, "game"),
+            pictures: Pictures::new(&self.ctx),
         });
         self.doc.camera = Camera::ingame(self.doc.camera.position);
     }
@@ -295,7 +291,6 @@ impl Editor {
         let game_group = map.game_group();
         // The physics layers depend on the entities here, not on what the editor shows.
         let visible = |id| {
-            let is_physics = |l: &Layer| l.tiles().is_some_and(|t| t.kind.is_physics());
             let hidden = |id| self.doc.hidden.contains(&id);
             match game_group {
                 Some(group) if group.id == id => true,
@@ -318,16 +313,18 @@ impl Editor {
         };
         show(renderer.draw_checker(window.size().into(), [background; 2]));
         let pixels = window.size() * ctx.pixels_per_point();
-        show(renderer.draw_map(&Scene {
+        let scene = Scene {
             map,
             view: &|group| self.doc.camera.view(group, aspect),
             visible: &visible,
             show_detail: self.doc.show_detail,
             show_ingame: true,
-            opacity: [100 - entities, entities].map(|v| v as f32 / 100.0),
             millis: self.doc.millis,
             window: pixels.into(),
-        }));
+        };
+        let opacity = [100 - entities, entities].map(|v| v as f32 / 100.0);
+        let [behind, in_front] = renderer.draw_game(&scene, opacity);
+        show(behind);
         renderer.end_frame();
         drop(renderer);
 
@@ -338,14 +335,18 @@ impl Editor {
             window,
         };
         if let (Some(core), Some([tee, hook])) = (play.game.core(ID), play.positions()) {
-            play.draw_hook(&painter, &t, core, tee, hook);
-            play.draw_tee(&painter, &t, core, tee);
+            let look = play.look(core, tee);
+            play.pictures.draw_hook(&painter, &t, core, &look, hook);
+            play.pictures.draw_tee(&painter, &t, core, &look);
         }
+        show(in_front);
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
         if !play.menu {
             let points = window.width() / crate::camera::screen_size(aspect)[0];
             let at = window.center() + play.aim * points;
-            play.sprite(&painter, [0, 4, 2, 2], at, vec2(64.0, 64.0) * points, 0.0);
+            let size = Vec2::splat(64.0) * points;
+            play.pictures
+                .game_sprite(&painter, [0, 4, 2, 2], at, size, 0.0);
         }
         play.draw_time(&painter, window);
         if play.grabbed {
@@ -410,93 +411,32 @@ impl Editor {
 }
 
 impl Play {
-    /// Draws a part of game.png, given in its 32 x 16 squares.
-    fn sprite(&self, painter: &Painter, part: [u8; 4], at: Pos2, size: Vec2, angle: f32) {
-        let [x, y, w, h] = part.map(f32::from);
-        let uv = Rect::from_min_max(
-            pos2(x / 32.0, y / 16.0),
-            pos2((x + w) / 32.0, (y + h) / 16.0),
-        );
-        let mut mesh = Mesh::with_texture(self.sprites.id());
-        mesh.add_rect_with_uv(Rect::from_center_size(at, size), uv, Color32::WHITE);
-        mesh.rotate(emath::Rot2::from_angle(angle), at);
-        painter.add(mesh);
-    }
-
-    fn draw_hook(&self, painter: &Painter, t: &Transform, core: &Core, tee: Vec2, hook: Vec2) {
-        if !matches!(core.hook_state, HookState::Flying | HookState::Grabbed) {
-            return;
-        }
-        let way = tee - hook;
-        let size = vec2(24.0, 16.0) / t.scale();
-        let angle = way.angle() + std::f32::consts::PI;
-        let at = |distance: f32| t.screen((hook + way.normalized() * distance).into());
-        self.sprite(painter, [3, 0, 2, 1], at(0.0), size, angle);
-        let links = (way.length() / 24.0).ceil() as i32;
-        for i in 1..links {
-            self.sprite(painter, [2, 0, 1, 1], at(i as f32 * 24.0), size, angle);
-        }
-    }
-
-    fn draw_tee(&self, painter: &Painter, t: &Transform, core: &Core, tee: Vec2) {
+    /// How the own tee looks right now
+    fn look(&self, core: &Core, position: Vec2) -> tee::Look {
         let info = self.game.tee(ID);
-        let frozen = info.is_some_and(|t| t.freeze_ticks > 0 || t.deep_frozen);
-        let (body, mut feet) = match frozen {
-            true => (
-                Color32::from_rgb(120, 160, 215),
-                Color32::from_rgb(90, 125, 180),
-            ),
-            false => (
-                Color32::from_rgb(200, 145, 90),
-                Color32::from_rgb(230, 175, 60),
-            ),
+        let has = |what: fn(&physics::Tee) -> bool| info.is_some_and(what);
+        // DDNet's server decides about the eyes. Without attacks, the last action is the start.
+        let eyes = if has(|t| t.deep_frozen || t.live_frozen) {
+            Eyes::Pain
+        } else if has(|t| t.freeze_ticks > 0) || self.game.tick % 250 > 245 {
+            Eyes::Blink
+        } else {
+            Eyes::Normal
         };
-        // Dark feet mean that there is no jump left.
-        if core.jumped & 2 != 0 {
-            feet = feet.gamma_multiply(0.45).to_opaque();
-        }
-        let scale = 1.0 / t.scale();
-        let at = |x: f32, y: f32| t.screen((tee + vec2(x, y)).into());
-        let outline = Stroke::new(2.5 * scale, Color32::BLACK);
-        // One step every 100 units, as in DDNet
-        let grounded = self
-            .game
-            .collision
-            .is_on_ground(core.position, physics::SIZE);
-        let step = match grounded && core.velocity.x.abs() > 0.5 {
-            true => tee.x / 100.0 * std::f32::consts::TAU,
-            false => 0.0,
-        };
-        let foot = |side: f32| {
-            let phase = step
-                + if side > 0.0 {
-                    std::f32::consts::PI
-                } else {
-                    0.0
-                };
-            let (x, y) = match step == 0.0 {
-                true => (side * 9.0, if grounded { 0.0 } else { -2.0 }),
-                false => (phase.cos() * 10.0, phase.sin().min(0.0) * 6.0),
-            };
-            let shape = epaint::EllipseShape {
-                center: at(x, 11.0 + y),
-                radius: vec2(11.0, 6.0) * scale,
-                fill: feet,
-                stroke: outline,
-            };
-            painter.add(shape);
-        };
-        foot(-1.0);
-        painter.circle(at(0.0, -4.0), 20.0 * scale, body, outline);
-        foot(1.0);
-        let look = self.aim.normalized();
-        for side in [-1.0, 1.0] {
-            let x = look.x * 8.0 + side * (4.5 - look.x.abs());
-            painter.add(epaint::EllipseShape::filled(
-                at(x, look.y * 6.0 - 6.0),
-                vec2(3.0, 5.5) * scale,
-                Color32::from_rgb(25, 25, 30),
-            ));
+        let before = self.before.as_ref().map_or(core.velocity, |b| b.velocity);
+        // Whole numbers are sent to the server.
+        let aim = vec2(self.aim.x.trunc(), self.aim.y.trunc());
+        let below = physics::vec2(core.position.x, core.position.y + 16.0);
+        tee::Look {
+            position,
+            speed: before.mix(core.velocity, self.progress()).x,
+            direction: match aim == Vec2::ZERO {
+                true => vec2(1.0, 0.0),
+                false => aim.normalized(),
+            },
+            frozen: has(|t| t.freeze_ticks > 0 || t.deep_frozen),
+            eyes,
+            in_air: !self.game.collision.is_solid(below),
         }
     }
 

@@ -224,5 +224,6 @@ Every push to `main` and every pull request is built and tested on Windows, macO
 
 The physics in `crates/physics` are a port of DDNet's code, under the same license as the files in
 `assets`. These are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts
-have licenses of their own. The behaviour of the editor and the map format follow DDNet's source
+have licenses of their own. The skin `default` is by Magnus Auvinen (zlib license), and `x_ninja` is
+from DDNet's skins ([CC-BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). The behaviour of the editor and the map format follow DDNet's source
 code.

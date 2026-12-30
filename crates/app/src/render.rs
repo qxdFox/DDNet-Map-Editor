@@ -204,10 +204,35 @@ pub struct Scene<'a> {
     pub show_detail: bool,
     /// Whether to show what was uploaded as `INGAME`
     pub show_ingame: bool,
-    /// How opaque the design is, and the physics layers above it
-    pub opacity: [f32; 2],
     pub millis: f64,
     pub window: [f32; 2],
+}
+
+impl Scene<'_> {
+    /// The part of the world that the window shows for a group, and the pixels it is clipped to
+    fn place(&self, group: &Group) -> ([f32; 4], Option<[f32; 4]>) {
+        let clip = group.props.clipping.then(|| {
+            let game = self.map.game_group();
+            let game_view = game.map_or([0.0, 0.0, 1.0, 1.0], |g| (self.view)(&g.props));
+            let [x, y, w, h] = group.props.clip.map(|v| v as f32);
+            let scale = [0, 1].map(|i| self.window[i] / game_view[i + 2]);
+            [
+                (x - game_view[0]) * scale[0],
+                (y - game_view[1]) * scale[1],
+                w * scale[0],
+                h * scale[1],
+            ]
+        });
+        ((self.view)(&group.props), clip)
+    }
+
+    fn shows_detail(&self, layer: &Layer) -> bool {
+        self.show_detail || layer.props.flags & 1 == 0
+    }
+}
+
+pub fn is_physics(layer: &Layer) -> bool {
+    layer.tiles().is_some_and(|t| t.kind.is_physics())
 }
 
 fn cell_bytes(kind: TilesKind, cell: Cell) -> [u8; 4] {
@@ -812,6 +837,50 @@ impl Renderer {
     /// Queues all layers of a map. The physics layers come last, as in DDNet's editor.
     pub fn draw_map(&mut self, scene: &Scene) -> Range<usize> {
         let start = self.calls.len();
+        self.set_envelopes(scene);
+        for physics in [false, true] {
+            for group in scene.map.groups.iter().filter(|g| (scene.visible)(g.id)) {
+                let (view, clip) = scene.place(group);
+                let clip = clip.filter(|_| !physics);
+                let is_game = scene.map.game_group().is_some_and(|g| g.id == group.id);
+                if scene.show_ingame && is_game && !physics {
+                    self.draw_ingame(view, clip);
+                }
+                for layer in group.layers.iter().filter(|l| (scene.visible)(l.id)) {
+                    if is_physics(layer) == physics && scene.shows_detail(layer) {
+                        self.draw_layer(scene, layer, view, clip, 1.0);
+                    }
+                }
+            }
+        }
+        start..self.calls.len()
+    }
+
+    /// Queues the map in the order of the game: what is behind the players, and what is in front of
+    /// them, which starts with the game layer. The opacity is that of the design and of the physics
+    /// layers.
+    pub fn draw_game(&mut self, scene: &Scene, opacity: [f32; 2]) -> [Range<usize>; 2] {
+        let start = self.calls.len();
+        self.set_envelopes(scene);
+        let mut middle = start;
+        for group in &scene.map.groups {
+            let (view, clip) = scene.place(group);
+            for layer in &group.layers {
+                if layer.tiles().is_some_and(|t| t.kind == TilesKind::Game) {
+                    self.draw_ingame(view, None);
+                    middle = self.calls.len();
+                }
+                let opacity = opacity[is_physics(layer) as usize];
+                let visible = (scene.visible)(group.id) && (scene.visible)(layer.id);
+                if visible && opacity > 0.0 && scene.shows_detail(layer) {
+                    self.draw_layer(scene, layer, view, clip, opacity);
+                }
+            }
+        }
+        [start..middle, middle..self.calls.len()]
+    }
+
+    fn set_envelopes(&mut self, scene: &Scene) {
         self.slots = vec![[0.0; 4]; self.map.slot_keys.len() + self.map.free_slots.len() + 2];
         self.slots[1] = [1.0; 4];
         let envelopes: HashMap<Id, &Envelope> =
@@ -824,48 +893,16 @@ impl Renderer {
             }
             self.slots[*slot as usize] = values;
         }
-        let game_view = scene
-            .map
-            .game_group()
-            .map(|g| (scene.view)(&g.props))
-            .unwrap_or([0.0, 0.0, 1.0, 1.0]);
-        for (physics, opacity) in [false, true].into_iter().zip(scene.opacity) {
-            let hidden = opacity == 0.0;
-            for group in scene.map.groups.iter().filter(|g| (scene.visible)(g.id)) {
-                let view = (scene.view)(&group.props);
-                let clip = (group.props.clipping && !physics).then(|| {
-                    let [x, y, w, h] = group.props.clip.map(|v| v as f32);
-                    let scale = [
-                        scene.window[0] / game_view[2],
-                        scene.window[1] / game_view[3],
-                    ];
-                    [
-                        (x - game_view[0]) * scale[0],
-                        (y - game_view[1]) * scale[1],
-                        w * scale[0],
-                        h * scale[1],
-                    ]
-                });
-                let is_game = scene.map.game_group().is_some_and(|g| g.id == group.id);
-                if scene.show_ingame && is_game && !physics {
-                    let pictures = self.builtin[&Builtin::Ingame].image.clone();
-                    let textures = [self.blank.image.clone(), pictures];
-                    // Lasers first, as they are behind the weapons.
-                    for (id, texture) in INGAME.into_iter().rev().zip(textures) {
-                        self.push_quads(id, texture, view, clip, 1.0);
-                    }
-                }
-                for layer in group.layers.iter().filter(|l| (scene.visible)(l.id)) {
-                    if layer.tiles().is_some_and(|t| t.kind.is_physics()) != physics || hidden {
-                        continue;
-                    }
-                    if scene.show_detail || layer.props.flags & 1 == 0 {
-                        self.draw_layer(scene, layer, view, clip, opacity);
-                    }
-                }
-            }
+    }
+
+    /// Weapons, shields and so on
+    fn draw_ingame(&mut self, view: [f32; 4], clip: Option<[f32; 4]>) {
+        let pictures = self.builtin[&Builtin::Ingame].image.clone();
+        let textures = [self.blank.image.clone(), pictures];
+        // Lasers first, as they are behind the weapons.
+        for (id, texture) in INGAME.into_iter().rev().zip(textures) {
+            self.push_quads(id, texture, view, clip, 1.0);
         }
-        start..self.calls.len()
     }
 
     fn draw_layer(

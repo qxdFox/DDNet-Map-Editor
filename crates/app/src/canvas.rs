@@ -313,7 +313,6 @@ impl Editor {
                 visible: &|id| !self.doc.hidden.contains(&id),
                 show_detail: self.doc.show_detail,
                 show_ingame: self.settings.show_ingame,
-                opacity: [1.0; 2],
                 millis: self.doc.millis,
                 window: pixels.into(),
             }));
