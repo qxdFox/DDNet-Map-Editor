@@ -1295,6 +1295,7 @@ struct Link {
     start: Instant,
     /// `u32::MAX` until it is known
     latency: AtomicU32,
+    #[cfg(feature = "fake-ping")]
     fake_ping: AtomicU32,
 }
 
@@ -1310,6 +1311,7 @@ impl Link {
     /// How long to hold back a message: half of the fake ping, as this happens in both
     /// directions. Like on a bad connection, it varies by up to 40%, and one of a hundred
     /// messages takes a whole ping longer, as if it had been lost and sent again.
+    #[cfg(feature = "fake-ping")]
     fn delay(&self) -> Duration {
         let ping = self.fake_ping.load(Ordering::Relaxed) as f32;
         if ping == 0.0 {
@@ -1319,6 +1321,11 @@ impl Link {
         let uneven = (random >> 32) as f32 / u32::MAX as f32;
         let lost = if random % 100 == 0 { ping } else { 0.0 };
         Duration::from_secs_f32((ping * (0.5 + 0.2 * uneven) + lost) / 1000.0)
+    }
+
+    #[cfg(not(feature = "fake-ping"))]
+    fn delay(&self) -> Duration {
+        Duration::ZERO
     }
 }
 
@@ -1398,6 +1405,7 @@ impl Client {
         let link = Arc::new(Link {
             start: Instant::now(),
             latency: AtomicU32::new(u32::MAX),
+            #[cfg(feature = "fake-ping")]
             fake_ping: AtomicU32::new(0),
         });
         let (arrivals, arrived) = channel::<(Instant, Result<ToClient, Ended>)>();
@@ -1449,7 +1457,8 @@ impl Client {
         self.link.millis()
     }
 
-    /// Delays everything as if the ping was higher by this many milliseconds, for testing.
+    /// Delays everything as if the ping was higher by this many milliseconds, for tests.
+    #[cfg(feature = "fake-ping")]
     pub fn set_fake_ping(&self, millis: u32) {
         self.link.fake_ping.store(millis, Ordering::Relaxed);
     }

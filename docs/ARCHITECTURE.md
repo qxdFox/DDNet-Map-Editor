@@ -77,8 +77,8 @@ differences. These are done like any other edit, so the others and undo need not
 `Map` have to be added to `diff` as well. The files contain operations as they are sent, so they depend on
 their own version number, `HISTORY_FORMAT`.
 
-To see how all this feels on a slow connection, set a fake ping under
-**Debug** in the settings while connected. It delays both directions, unevenly, and only affects the own connection.
+Tests can make a connection slower with the feature `fake-ping` of the `session` crate, which delays both
+directions unevenly. Only the tests of that crate turn it on, so it is not in the editor.
 
 Messages are compressed `postcard` structures over TCP
 ([net.rs](../crates/session/src/net.rs)). Equal tiles in a row are sent

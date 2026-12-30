@@ -16,5 +16,13 @@ chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
 
+[features]
+# Lets tests make the connection slower. It is never part of the editor.
+fake-ping = []
+
+# Turns the feature on for the tests of this crate, and only there.
+[dev-dependencies]
+session = { path = ".", features = ["fake-ping"] }
+
 [lints]
 workspace = true

@@ -3091,6 +3091,7 @@ dependencies = [
  "physics",
  "postcard",
  "serde",
+ "session",
  "sha2",
  "spake2",
 ]

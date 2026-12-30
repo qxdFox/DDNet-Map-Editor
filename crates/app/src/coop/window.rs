@@ -424,14 +424,4 @@ impl Coop {
         }
         jump
     }
-
-    /// For the settings, as it is only for testing
-    pub fn fake_ping_field(&mut self, ui: &mut Ui) -> Response {
-        let value = DragValue::new(&mut self.fake_ping).range(0..=1000);
-        let response = ui.add(value.speed(2.0).suffix(" ms"));
-        if response.changed() {
-            self.client.set_fake_ping(self.fake_ping);
-        }
-        response
-    }
 }

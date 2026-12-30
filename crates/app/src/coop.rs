@@ -119,8 +119,6 @@ pub struct Coop {
     last_held: Option<Held>,
     last_sent: Instant,
     start: Instant,
-    /// Additional ping for testing, in milliseconds
-    fake_ping: u32,
 }
 
 /// Whether following `next` leads back to `own`, so that nobody would decide where to look.
@@ -180,7 +178,6 @@ impl Coop {
             self.resume,
             move || wake.request_repaint(),
         );
-        self.client.set_fake_ping(self.fake_ping);
     }
 }
 
@@ -252,7 +249,6 @@ impl Editor {
             last_held: None,
             last_sent: Instant::now(),
             start: Instant::now(),
-            fake_ping: 0,
         });
     }
 
