@@ -131,6 +131,8 @@ somebody else has painted since.
 - Connections are **not encrypted**. Do not reuse an important password.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
+- When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the
+  others get those changes afterwards. Where both have changed the same tiles, yours replace theirs.
 
 ## Development
 

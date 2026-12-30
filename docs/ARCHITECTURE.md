@@ -42,6 +42,11 @@ The others also get the position of the mouse about 33 times per second, what it
 brush. [smooth.rs](../crates/app/src/smooth.rs) plays the positions back with the timing of the
 sender, a little in the past, depending on how uneven the connection is. Edits are never held back.
 
+When the connection is lost, local edits stay pending and the client connects again. The server knows
+the number of the last edit it got from everybody who left, and sends it together with the map. Only
+the pending edits after it are applied again and sent, so none is lost or done twice. A server that is
+stopped says so, and then nobody tries to come back.
+
 To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
 ping. It delays both directions, unevenly, and only affects the own connection.
 

@@ -1,6 +1,8 @@
 use ddmap::*;
 use session::net::*;
 use session::{Op, Session};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const GAME: Id = Id(4);
@@ -13,7 +15,7 @@ fn login(name: &str, password: &str) -> Login {
     }
 }
 
-fn next(client: &Client) -> Result<ToClient, String> {
+fn next(client: &Client) -> Result<ToClient, Ended> {
     let start = Instant::now();
     loop {
         if let Some(message) = client.poll() {
@@ -31,6 +33,7 @@ fn join(server: &Server, name: &str) -> (Client, u32, Session) {
     let client = Client::connect(
         format!("127.0.0.1:{}", server.port()),
         login(name, "secret"),
+        None,
         || {},
     );
     let Ok(ToClient::Welcome {
@@ -122,7 +125,7 @@ fn the_host_keeps_its_own_map() {
         host_token: Some(server.host_token()),
         ..login("host", "")
     };
-    let client = Client::connect(format!("127.0.0.1:{}", server.port()), host, || {});
+    let client = Client::connect(format!("127.0.0.1:{}", server.port()), host, None, || {});
     assert!(matches!(
         next(&client),
         Ok(ToClient::Welcome { map: None, .. })
@@ -141,9 +144,11 @@ fn wrong_password_is_rejected() {
     let client = Client::connect(
         format!("127.0.0.1:{}", server.port()),
         login("x", "wrong"),
+        None,
         || {},
     );
-    assert_eq!(next(&client).unwrap_err(), "Wrong password.");
+    let refused = Ended::Refused("Wrong password.".into());
+    assert_eq!(next(&client).unwrap_err(), refused);
 }
 
 #[test]
@@ -194,7 +199,8 @@ fn stopping_ends_the_session_and_frees_the_port() {
     let (a, ..) = join(&server, "a");
     let port = server.port();
     drop(server);
-    assert!(next(&a).is_err());
+    // Nobody should try to come back.
+    assert!(matches!(next(&a), Err(Ended::Refused(_))));
     std::thread::sleep(Duration::from_millis(200));
     Server::start(
         Map::default_map(),
@@ -289,6 +295,7 @@ fn others_see_cursor_and_brush() {
     let c = Client::connect(
         format!("127.0.0.1:{}", server.port()),
         login("c", "secret"),
+        None,
         || {},
     );
     let Ok(ToClient::Welcome { peers, .. }) = next(&c) else {
@@ -333,4 +340,183 @@ fn edits_stay_in_order_with_fake_ping() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Passes everything on to the server until it is cut.
+struct Wire {
+    port: u16,
+    streams: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Wire {
+    fn new(server: &Server) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (port, to) = (listener.local_addr().unwrap().port(), server.port());
+        let streams = Arc::new(Mutex::new(vec![]));
+        let all = streams.clone();
+        std::thread::spawn(move || {
+            for near in listener.incoming().flatten() {
+                let far = TcpStream::connect(("127.0.0.1", to)).unwrap();
+                for (from, to) in [(&near, &far), (&far, &near)] {
+                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(Shutdown::Both);
+                    });
+                }
+                all.lock().unwrap().extend([near, far]);
+            }
+        });
+        Self { port, streams }
+    }
+
+    fn cut(&self) {
+        for stream in self.streams.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn connect(&self, resume: Option<Resume>) -> Client {
+        let address = format!("127.0.0.1:{}", self.port);
+        Client::connect(address, login("a", "secret"), resume, || {})
+    }
+}
+
+/// The game layer and the number of quads
+fn state(map: &Map) -> (Vec<u8>, usize) {
+    let tiles = map.layer(GAME).unwrap().tiles().unwrap();
+    let quads = map.layers().map(|l| match &l.content {
+        LayerContent::Quads(quads) => quads.len(),
+        _ => 0,
+    });
+    (tiles.cells.iter().map(|c| c.index).collect(), quads.sum())
+}
+
+#[test]
+fn nothing_is_lost_or_repeated_when_the_connection_breaks() {
+    let mut map = Map::default_map();
+    let sky = |l: &&Layer| matches!(l.content, LayerContent::Quads(_));
+    let sky = map.layers().find(sky).unwrap().id;
+    map.images.clear();
+    let server = Server::start(
+        map.clone(),
+        std::net::Ipv4Addr::LOCALHOST,
+        0,
+        "secret".into(),
+    )
+    .unwrap();
+    let wire = Wire::new(&server);
+    let (b, b_id, mut b_session) = join(&server, "b");
+    let mut a_session = Session::new(map.clone());
+    a_session.go_online();
+    let mut resume = None;
+    let mut a = wire.connect(None);
+    let quads = state(&map).1;
+    const ROUNDS: usize = 8;
+    for round in 0..ROUNDS {
+        let mut id = 0;
+        while id == 0 {
+            if let ToClient::Welcome {
+                client,
+                token,
+                applied,
+                map,
+                ..
+            } = next(&a).unwrap()
+            {
+                a_session.rejoin(*map.unwrap(), client, applied);
+                resume = Some(Resume { client, token });
+                id = client;
+            }
+        }
+        // Some of these arrive before the cut, others do not.
+        for i in 0..50 {
+            paint(&mut a_session, &a, i, round as u8 + 1);
+            let quad = Quad::new(a_session.new_id(), [[0; 2]; 5]);
+            let quads = vec![(0, quad)];
+            let op = Op::InsertQuads { layer: sky, quads };
+            assert!(a_session.edit("", op));
+            paint(&mut b_session, &b, i / 2, 100);
+            if i == 10 + round as u16 * 5 {
+                wire.cut();
+            }
+        }
+        while let Some(message) = a.poll() {
+            match message {
+                Ok(ToClient::Op { client, seq, .. }) if client == id => a_session.acknowledge(seq),
+                Ok(ToClient::Op { op, .. }) => a_session.receive(&op),
+                Ok(_) => {}
+                Err(ended) => assert!(matches!(ended, Ended::Lost(_)), "{ended:?}"),
+            }
+        }
+        a = wire.connect(resume);
+    }
+    let mut id = 0;
+    let start = Instant::now();
+    let done = |a: &Session, b: &Session| {
+        let (a, b) = (state(a.map()), state(b.map()));
+        a == b && a.1 == quads + ROUNDS * 50
+    };
+    while !done(&a_session, &b_session) {
+        assert!(start.elapsed() < Duration::from_secs(10), "still different");
+        while let Some(message) = a.poll() {
+            match message.unwrap() {
+                ToClient::Welcome {
+                    client,
+                    applied,
+                    map,
+                    ..
+                } => {
+                    a_session.rejoin(*map.unwrap(), client, applied);
+                    id = client;
+                }
+                ToClient::Op { client, seq, .. } if client == id => a_session.acknowledge(seq),
+                ToClient::Op { op, .. } => a_session.receive(&op),
+                _ => {}
+            }
+        }
+        if id != 0 {
+            for (seq, op) in a_session.take_outbox() {
+                a.send(ToServer::Op { seq, op });
+            }
+        }
+        while let Some(message) = b.poll() {
+            match message.unwrap() {
+                ToClient::Op { client, seq, .. } if client == b_id => b_session.acknowledge(seq),
+                ToClient::Op { op, .. } => b_session.receive(&op),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(a_session.map() == b_session.map());
+    let (_c, _, c_session) = join(&server, "c");
+    assert!(a_session.map() == c_session.map());
+}
+
+#[test]
+fn coming_back_needs_the_same_session() {
+    let start = || {
+        let map = Map::default_map();
+        let secret = "secret".into();
+        Server::start(map, std::net::Ipv4Addr::LOCALHOST, 0, secret).unwrap()
+    };
+    let server = start();
+    let wire = Wire::new(&server);
+    let a = wire.connect(None);
+    let Ok(ToClient::Welcome { client, token, .. }) = next(&a) else {
+        panic!("not welcome")
+    };
+    let wrong = Resume {
+        client,
+        token: token ^ 1,
+    };
+    let restarted = start();
+    let new = Wire::new(&restarted);
+    for client in [wire.connect(Some(wrong)), new.connect(Some(wrong))] {
+        assert!(matches!(next(&client), Err(Ended::Refused(_))));
+    }
+    // The first connection was not replaced by somebody with the wrong token.
+    let (_b, ..) = join(&server, "b");
+    while !matches!(next(&a).unwrap(), ToClient::Joined { name, .. } if name == "b") {}
 }

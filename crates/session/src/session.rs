@@ -403,6 +403,33 @@ impl Session {
         self.outbox.clear();
     }
 
+    /// Continues with the server's map after the connection was lost. Of the local edits, it has
+    /// those up to `applied`. The others are applied to it and sent again.
+    pub fn rejoin(&mut self, mut map: Map, client: u32, applied: u64) {
+        // What is still the same does not have to be uploaded again.
+        for image in &mut map.images {
+            let old = self.map.images.iter().find(|i| i.id == image.id);
+            if let Some(old) = old.filter(|old| old.pixels == image.pixels) {
+                image.pixels.clone_from(&old.pixels);
+            }
+        }
+        let old = std::mem::replace(&mut self.map, map);
+        self.revision += 1;
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|p| p.seq > applied);
+        self.reapply(pending);
+        self.outbox = self.pending.iter().map(|p| (p.seq, p.op.clone())).collect();
+        self.changes.push(Change::Map);
+        for layer in self.map.layers() {
+            let same = |old: &Layer| old.content == layer.content;
+            if !old.layer(layer.id).is_some_and(same) {
+                self.changes.push(Change::Layer(layer.id));
+            }
+        }
+        self.online = true;
+        self.set_client(client);
+    }
+
     /// Local edits that have to be sent to the server. While something is being dragged, its
     /// newest position is held back for a moment, as the next one will replace it.
     pub fn take_outbox(&mut self) -> Vec<(u64, Op)> {
@@ -441,6 +468,11 @@ impl Session {
             }
         }
         self.apply(op);
+        self.reapply(pending);
+    }
+
+    /// Applies local edits again, on top of a map that has changed.
+    fn reapply(&mut self, mut pending: VecDeque<Pending>) {
         for p in &mut pending {
             p.inverse = self.apply(&p.op);
             // What undoing has to restore may be different now.

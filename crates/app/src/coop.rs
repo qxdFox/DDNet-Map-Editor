@@ -81,8 +81,15 @@ pub struct Coop {
     /// The map that is shared. When joining, it is known once it has arrived.
     document: Option<u64>,
     client: Client,
+    address: String,
+    login: Login,
+    /// For coming back after the connection was lost
+    resume: Option<Resume>,
+    /// When to connect again, and how often that has failed
+    retry: Option<Instant>,
+    failed: u32,
     server: Option<Server>,
-    /// Own client number, once connected
+    /// Own client number, while connected
     id: Option<u32>,
     pub peers: BTreeMap<u32, Peer>,
     pub highlights: Vec<Highlight>,
@@ -92,6 +99,39 @@ pub struct Coop {
     start: Instant,
     /// Additional ping for testing, in milliseconds
     fake_ping: u32,
+}
+
+impl Coop {
+    pub fn is_connected(&self) -> bool {
+        self.id.is_some()
+    }
+
+    /// Forgets the others and tries again a little later.
+    fn connection_lost(&mut self) {
+        self.id = None;
+        self.peers.clear();
+        self.highlights.clear();
+        self.retry = Some(Instant::now() + Duration::from_secs(1 << self.failed.min(3)));
+        self.failed += 1;
+    }
+
+    /// Connects again when it is time to.
+    fn reconnect(&mut self, ctx: &Context) {
+        let Some(at) = self.retry else { return };
+        let wait = at.saturating_duration_since(Instant::now());
+        if wait > Duration::ZERO {
+            return ctx.request_repaint_after(wait);
+        }
+        self.retry = None;
+        let wake = ctx.clone();
+        self.client = Client::connect(
+            self.address.clone(),
+            self.login.clone(),
+            self.resume,
+            move || wake.request_repaint(),
+        );
+        self.client.set_fake_ping(self.fake_ping);
+    }
 }
 
 pub struct Form {
@@ -132,7 +172,14 @@ impl Editor {
         let ctx = self.ctx.clone();
         self.coop = Some(Coop {
             document,
-            client: Client::connect(address, login, move || ctx.request_repaint()),
+            client: Client::connect(address.clone(), login.clone(), None, move || {
+                ctx.request_repaint()
+            }),
+            address,
+            login,
+            resume: None,
+            retry: None,
+            failed: 0,
             server: host,
             id: None,
             peers: BTreeMap::new(),
@@ -199,15 +246,39 @@ impl Editor {
         while let Some(message) = self.coop.as_ref().and_then(|c| c.client.poll()) {
             let coop = self.coop.as_mut().unwrap();
             match message {
-                Err(reason) => {
-                    self.leave_coop();
-                    self.notify(format!("Coop: {reason}"));
+                Err(Ended::Lost(reason)) if coop.resume.is_some() => {
+                    let first = coop.is_connected();
+                    coop.connection_lost();
+                    if first {
+                        self.notify(format!("Coop: {reason} Reconnecting..."));
+                    }
                 }
-                Ok(ToClient::Welcome { client, map, peers }) => {
+                Err(ended) => {
+                    self.leave_coop();
+                    self.notify(format!("Coop: {}", ended.reason()));
+                }
+                Ok(ToClient::Welcome {
+                    client,
+                    token,
+                    applied,
+                    map,
+                    peers,
+                }) => {
                     coop.id = Some(client);
+                    let returned = coop.resume.replace(Resume { client, token }).is_some();
+                    coop.failed = 0;
+                    // The others have to hear about them again.
+                    (coop.last_cursor, coop.last_held) = (None, None);
                     let peer = |p: PeerInfo| (p.client, Peer::new(p.name, p.cursor, p.held));
                     coop.peers = peers.into_iter().map(peer).collect();
                     if let Some(map) = map {
+                        if returned {
+                            if let Some(session) = self.shared_session() {
+                                session.rejoin(*map, client, applied);
+                            }
+                            self.notify("Coop: connected again".into());
+                            continue;
+                        }
                         let mut session = Session::new(*map);
                         session.go_online();
                         let document = Document::new(session, None);
@@ -272,10 +343,13 @@ impl Editor {
                         self.notify(format!("Coop: {} left", peer.name));
                     }
                 }
-                Ok(ToClient::Rejected(_) | ToClient::Ping | ToClient::Pong(_)) => {}
+                Ok(
+                    ToClient::Rejected(_) | ToClient::Closed | ToClient::Ping | ToClient::Pong(_),
+                ) => {}
             }
         }
         if let Some(coop) = &mut self.coop {
+            coop.reconnect(&self.ctx);
             let now = coop.start.elapsed().as_secs_f64();
             for peer in coop.peers.values_mut() {
                 peer.cursor = peer.track.advance(now);
@@ -287,6 +361,10 @@ impl Editor {
 
     /// Sends local edits and, not too often, what the mouse is doing.
     pub fn send_coop(&mut self, cursor: Option<Cursor>) {
+        // Without a connection, edits wait in the session until it is back.
+        if !self.coop.as_ref().is_some_and(Coop::is_connected) {
+            return;
+        }
         let shown = self.shown_coop().is_some();
         let ops = self.shared_session().map(Session::take_outbox);
         let brush = self.selected_brush().filter(|_| shown);
@@ -296,7 +374,7 @@ impl Editor {
             coop.client.send(ToServer::Op { seq, op });
         }
         let wait = Duration::from_secs_f64(INTERVAL);
-        if coop.id.is_none() || coop.last_sent.elapsed() < wait {
+        if coop.last_sent.elapsed() < wait {
             return;
         }
         coop.last_sent = Instant::now();
@@ -391,6 +469,10 @@ impl Editor {
         let mut show = false;
         let Some(coop) = &mut self.coop else { return };
         match (&coop.server, coop.id) {
+            (_, None) if coop.resume.is_some() => {
+                ui.label("Connection lost. Reconnecting...");
+                ui.small("You can go on. The others get your changes once the connection is back.")
+            }
             (_, None) => ui.label("Connecting..."),
             (Some(server), _) => ui.label(format!("Hosting on port {}", server.port())),
             (None, _) => ui.label("Connected"),
@@ -401,7 +483,7 @@ impl Editor {
                 show = !shown && ui.small_button("Show").clicked();
             });
         }
-        if let Some(latency) = coop.client.latency() {
+        if let Some(latency) = coop.client.latency().filter(|_| coop.is_connected()) {
             ui.weak(format!("Your ping: {latency} ms"));
         }
         let mut jump = None;
@@ -420,7 +502,7 @@ impl Editor {
                 }
             });
         }
-        if coop.peers.is_empty() {
+        if coop.peers.is_empty() && coop.is_connected() {
             ui.weak("Nobody else is here yet.");
         }
         ui.collapsing("Testing", |ui| {

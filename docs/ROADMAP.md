@@ -6,7 +6,6 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 
 - Encryption
 - Read-only guests, and removing somebody
-- Reconnecting after the connection was lost
 - Following somebody's view
 
 ## Testing maps inside of the editor

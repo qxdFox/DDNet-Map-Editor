@@ -512,6 +512,8 @@ impl Editor {
 
     fn quit_now(&mut self) {
         self.may_quit = true;
+        // The others are told, so that they do not wait for this one to come back.
+        self.leave_coop();
         self.ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 

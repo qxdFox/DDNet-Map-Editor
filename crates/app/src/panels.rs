@@ -156,6 +156,7 @@ impl Editor {
         };
         let rect = bar.cut_left(60.0);
         let text = match &self.coop {
+            Some(coop) if !coop.is_connected() => "Coop (...)".into(),
             Some(coop) => format!("Coop ({})", coop.peers.len() + 1),
             None => "Coop".into(),
         };

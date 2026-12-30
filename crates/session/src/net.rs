@@ -15,11 +15,12 @@ use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 8;
+const PROTOCOL: u32 = 9;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -47,6 +48,10 @@ const PING_INTERVAL: Duration = Duration::from_secs(1);
 const KEEPALIVE: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// After how much silence a client that has the map gives up a connection, to make a new one
+const SILENCE: Duration = Duration::from_secs(15);
+/// How long stopping waits for the others to hear about it
+const GOODBYE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -54,6 +59,30 @@ pub struct Login {
     pub password: String,
     /// Set by the hosting editor, which already has the map.
     pub host_token: Option<u64>,
+}
+
+/// Who somebody was before the connection was lost
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Resume {
+    pub client: u32,
+    /// Only known to this client, so that nobody can pretend to be it
+    pub token: u64,
+}
+
+/// Why a connection has ended
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ended {
+    /// Connecting again may help.
+    Lost(String),
+    /// The server does not want this client, or was stopped.
+    Refused(String),
+}
+
+impl Ended {
+    pub fn reason(&self) -> &str {
+        let (Self::Lost(reason) | Self::Refused(reason)) = self;
+        reason
+    }
 }
 
 /// What somebody is doing with the mouse. Positions are in the coordinates of the layer's group.
@@ -154,12 +183,23 @@ pub enum ToServer {
         time: u32,
         latency: Option<u32>,
     },
+    /// Instead of `Hello` after the connection was lost
+    Resume {
+        protocol: u32,
+        login: Login,
+        resume: Resume,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ToClient {
     Welcome {
         client: u32,
+        /// For [`Resume`]
+        token: u64,
+        /// The last edit from before the connection was lost that is part of the map
+        applied: u64,
+        /// Missing for the host, who already has it
         map: Option<Box<Map>>,
         peers: Vec<PeerInfo>,
     },
@@ -194,6 +234,8 @@ pub enum ToClient {
     Ping,
     /// The answer to a ping, with the time it was sent
     Pong(u32),
+    /// The session is over.
+    Closed,
 }
 
 impl ToClient {
@@ -273,6 +315,7 @@ enum Event {
     Joined {
         client: u32,
         login: Login,
+        resume: Option<Resume>,
         stream: TcpStream,
     },
     Message {
@@ -285,11 +328,17 @@ enum Event {
     Stop,
 }
 
+/// The standard library seeds this from the operating system's random numbers.
+fn random_token() -> u64 {
+    std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0)
+}
+
 pub struct Server {
     address: SocketAddr,
     host_token: u64,
     events: Sender<Event>,
     stopping: Arc<AtomicBool>,
+    room: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -300,13 +349,13 @@ impl Server {
         let address = listener.local_addr()?;
         let (events, receiver) = channel();
         let stopping = Arc::new(AtomicBool::new(false));
-        // The standard library seeds this from the operating system's random numbers.
-        let host_token = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), address);
+        let host_token = random_token();
         let first_client = (highest_id(&map) >> CLIENT_SHIFT) as u32 + 1;
-        std::thread::spawn(move || {
+        let room = std::thread::spawn(move || {
             Room {
                 map,
                 clients: HashMap::new(),
+                departed: HashMap::new(),
                 host_token,
             }
             .run(receiver)
@@ -323,6 +372,7 @@ impl Server {
             host_token,
             events,
             stopping,
+            room: Some(room),
         })
     }
 
@@ -344,6 +394,10 @@ impl Drop for Server {
             &([127, 0, 0, 1], self.port()).into(),
             Duration::from_secs(1),
         );
+        // The program may end right after this.
+        if let Some(room) = self.room.take() {
+            let _ = room.join();
+        }
     }
 }
 
@@ -383,8 +437,14 @@ impl Accept {
     fn serve(&self, client: u32, mut stream: TcpStream) -> io::Result<()> {
         configure(&stream)?;
         stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
-        let ToServer::Hello { protocol, login } = read_message(&mut stream, HELLO)? else {
-            return Ok(());
+        let (protocol, login, resume) = match read_message(&mut stream, HELLO)? {
+            ToServer::Hello { protocol, login } => (protocol, login, None),
+            ToServer::Resume {
+                protocol,
+                login,
+                resume,
+            } => (protocol, login, Some(resume)),
+            _ => return Ok(()),
         };
         let is_host = login.host_token == Some(self.host_token);
         let problem = if protocol != PROTOCOL {
@@ -403,6 +463,7 @@ impl Accept {
         let _ = self.events.send(Event::Joined {
             client,
             login,
+            resume,
             stream: stream.try_clone()?,
         });
         while let Ok(message) = read_message(&mut stream, FROM_CLIENT) {
@@ -444,30 +505,39 @@ struct Member {
     ready: Arc<AtomicBool>,
     queue: SyncSender<Arc<Vec<u8>>>,
     stream: TcpStream,
+    token: u64,
+    /// Number of the last edit that has arrived
+    applied: u64,
 }
 
 /// The thread that owns the map. Handling one event after the other is what orders the edits.
 struct Room {
     map: Map,
     clients: HashMap<u32, Member>,
+    /// Token and last edit of those who have left, as they may come back
+    departed: HashMap<u32, (u64, u64)>,
     host_token: u64,
 }
 
 impl Room {
     fn run(mut self, events: Receiver<Event>) {
-        for event in events {
+        for event in &events {
             match event {
                 Event::Joined {
                     client,
                     login,
+                    resume,
                     stream,
-                } => self.join(client, login, stream),
+                } => self.join(client, login, resume, stream),
                 Event::Message { client, message } if self.clients.contains_key(&client) => {
                     match message {
                         ToServer::Op { seq, op } => {
                             // Impossible operations are passed on as well. They have no effect
                             // anywhere, but the sender has to learn that they are done.
                             op.apply(&mut self.map);
+                            if let Some(member) = self.clients.get_mut(&client) {
+                                member.applied = seq;
+                            }
                             self.broadcast(None, &ToClient::Op { client, seq, op });
                         }
                         ToServer::Cursor { time, cursor } if cursor.is_valid() => {
@@ -493,7 +563,10 @@ impl Room {
                                 self.broadcast(Some(client), &ToClient::Latency { client, millis });
                             }
                         }
-                        ToServer::Hello { .. } | ToServer::Cursor { .. } | ToServer::Held(_) => {}
+                        ToServer::Hello { .. }
+                        | ToServer::Resume { .. }
+                        | ToServer::Cursor { .. }
+                        | ToServer::Held(_) => {}
                     }
                 }
                 Event::Message { .. } => {}
@@ -501,19 +574,56 @@ impl Room {
                 Event::Stop => break,
             }
         }
-        for member in self.clients.values() {
-            let _ = member.stream.shutdown(Shutdown::Both);
+        self.say_goodbye(&events);
+    }
+
+    /// Tells everybody that the session is over, so that they do not try to come back. They
+    /// close the connection then, which shows that it has arrived.
+    fn say_goodbye(mut self, events: &Receiver<Event>) {
+        self.broadcast(None, &ToClient::Closed);
+        let end = Instant::now() + GOODBYE;
+        let mut streams = HashMap::new();
+        // Without the queues, the writers stop when everything is sent.
+        for (client, member) in self.clients {
+            streams.insert(client, member.stream);
+        }
+        while !streams.is_empty() {
+            match events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Event::Left { client }) => drop(streams.remove(&client)),
+                Ok(_) if Instant::now() < end => {}
+                _ => break,
+            }
+        }
+        for stream in streams.values() {
+            let _ = stream.shutdown(Shutdown::Both);
         }
     }
 
-    fn join(&mut self, client: u32, login: Login, mut stream: TcpStream) {
-        if self.clients.len() >= MAX_CLIENTS {
-            if let Ok(frame) = encode(&ToClient::Rejected("The session is full.".into())) {
-                let _ = stream.write_all(&frame);
+    fn join(&mut self, client: u32, login: Login, resume: Option<Resume>, stream: TcpStream) {
+        let mut applied = Some(0);
+        if let Some(old) = resume {
+            // The end of the old connection may not have been noticed yet. Nothing that still
+            // arrives through it counts from now on.
+            let is_same = |m: &Member| m.token == old.token;
+            if self.clients.get(&old.client).is_some_and(is_same) {
+                self.leave(old.client);
             }
-            let _ = stream.shutdown(Shutdown::Both);
+            let known = self.departed.get(&old.client);
+            applied = known.filter(|d| d.0 == old.token).map(|d| d.1);
+        }
+        let problem = if self.clients.len() >= MAX_CLIENTS {
+            Some("The session is full.")
+        } else if applied.is_none() {
+            Some("The host has started a new session.")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            std::thread::spawn(move || reject(stream, problem));
             return;
         }
+        let applied = applied.unwrap_or_default();
+        let token = random_token();
         let name: String = login
             .name
             .chars()
@@ -528,7 +638,9 @@ impl Room {
         let is_host = login.host_token == Some(self.host_token);
         let welcome = ToClient::Welcome {
             client,
-            map: (!is_host).then(|| Box::new(self.map.clone())),
+            token,
+            applied,
+            map: (!is_host || resume.is_some()).then(|| Box::new(self.map.clone())),
             peers: self
                 .clients
                 .iter()
@@ -551,11 +663,16 @@ impl Room {
             let frame = encode(&welcome);
             // Otherwise it would share the layers, and the first edit of each had to copy it.
             drop(welcome);
-            if frame.is_ok_and(|f| writer.write_all(&f).is_ok()) {
+            let result = frame.and_then(|f| {
+                writer.write_all(&f)?;
                 is_ready.store(true, Ordering::Relaxed);
-                write_frames(&mut writer, &frames);
-            }
-            let _ = writer.shutdown(Shutdown::Both);
+                write_frames(&mut writer, &frames)
+            });
+            // Closing it for both directions could discard what is still on its way.
+            let _ = writer.shutdown(match result {
+                Ok(()) => Shutdown::Write,
+                Err(_) => Shutdown::Both,
+            });
         });
         self.broadcast(
             None,
@@ -573,6 +690,8 @@ impl Room {
                 ready,
                 queue,
                 stream,
+                token,
+                applied,
             },
         );
     }
@@ -580,6 +699,7 @@ impl Room {
     fn leave(&mut self, client: u32) {
         if let Some(member) = self.clients.remove(&client) {
             let _ = member.stream.shutdown(Shutdown::Both);
+            self.departed.insert(client, (member.token, member.applied));
             self.broadcast(None, &ToClient::Left { client });
         }
     }
@@ -614,17 +734,12 @@ impl Room {
 }
 
 /// Sends everything from the channel until it closes, and a sign of life when there is nothing.
-fn write_frames(stream: &mut TcpStream, frames: &Receiver<Arc<Vec<u8>>>) {
+fn write_frames(stream: &mut TcpStream, frames: &Receiver<Arc<Vec<u8>>>) -> io::Result<()> {
     loop {
-        let result = match frames.recv_timeout(KEEPALIVE) {
-            Ok(frame) => stream.write_all(&frame),
-            Err(RecvTimeoutError::Timeout) => {
-                encode(&ToClient::Ping).and_then(|f| stream.write_all(&f))
-            }
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        if result.is_err() {
-            return;
+        match frames.recv_timeout(KEEPALIVE) {
+            Ok(frame) => stream.write_all(&frame)?,
+            Err(RecvTimeoutError::Timeout) => stream.write_all(&encode(&ToClient::Ping)?)?,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
 }
@@ -703,14 +818,29 @@ fn write_messages(stream: &mut TcpStream, messages: &Receiver<ToServer>, link: &
 /// A connection to a server. Dropping it disconnects.
 pub struct Client {
     sender: Option<Sender<ToServer>>,
-    receiver: Receiver<Result<ToClient, String>>,
+    receiver: Receiver<Result<ToClient, Ended>>,
     stream: Arc<Mutex<Option<TcpStream>>>,
     link: Arc<Link>,
 }
 
 impl Client {
     /// Connects in the background. `wake` is called whenever [`Self::poll`] has something new.
-    pub fn connect(address: String, login: Login, wake: impl Fn() + Send + 'static) -> Self {
+    /// `resume` continues where a lost connection has stopped.
+    pub fn connect(
+        address: String,
+        login: Login,
+        resume: Option<Resume>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let protocol = PROTOCOL;
+        let hello = match resume {
+            None => ToServer::Hello { protocol, login },
+            Some(resume) => ToServer::Resume {
+                protocol,
+                login,
+                resume,
+            },
+        };
         let (sender, outgoing) = channel::<ToServer>();
         let (events, receiver) = channel();
         let shared = Arc::new(Mutex::new(None));
@@ -720,10 +850,10 @@ impl Client {
             latency: AtomicU32::new(u32::MAX),
             fake_ping: AtomicU32::new(0),
         });
-        let (arrivals, arrived) = channel::<(Instant, Result<ToClient, String>)>();
+        let (arrivals, arrived) = channel::<(Instant, Result<ToClient, Ended>)>();
         let reader_link = link.clone();
         std::thread::spawn(move || {
-            let result = run_client(&address, login, outgoing, &shared, reader_link, |message| {
+            let result = run_client(&address, hello, outgoing, &shared, reader_link, |message| {
                 arrivals.send((Instant::now(), Ok(message))).is_ok()
             });
             if let Err(e) = result {
@@ -776,7 +906,7 @@ impl Client {
     }
 
     /// The next message, or the reason why the connection has ended.
-    pub fn poll(&self) -> Option<Result<ToClient, String>> {
+    pub fn poll(&self) -> Option<Result<ToClient, Ended>> {
         self.receiver.try_recv().ok()
     }
 }
@@ -806,31 +936,35 @@ fn resolve(address: &str) -> io::Result<Vec<SocketAddr>> {
 
 fn run_client(
     address: &str,
-    login: Login,
+    hello: ToServer,
     outgoing: Receiver<ToServer>,
     shared: &Mutex<Option<TcpStream>>,
     link: Arc<Link>,
     deliver: impl Fn(ToClient) -> bool,
-) -> Result<(), String> {
+) -> Result<(), Ended> {
     let mut last_error = "unknown address".to_string();
-    let addresses = resolve(address).map_err(|e| format!("Could not find '{address}': {e}"))?;
+    let addresses =
+        resolve(address).map_err(|e| Ended::Lost(format!("Could not find '{address}': {e}")))?;
     let stream = addresses.iter().find_map(|a| {
         TcpStream::connect_timeout(a, LOGIN_TIMEOUT)
             .map_err(|e| last_error = e.to_string())
             .ok()
     });
-    let mut stream =
-        stream.ok_or_else(|| format!("Could not connect to '{address}': {last_error}"))?;
+    let mut stream = stream
+        .ok_or_else(|| Ended::Lost(format!("Could not connect to '{address}': {last_error}")))?;
 
-    let lost = |e: io::Error| format!("Connection lost: {e}");
+    let lost = |e: io::Error| {
+        let reason = format!("Connection lost: {e}");
+        match e.kind() {
+            // The same would happen again.
+            io::ErrorKind::InvalidData => Ended::Refused(reason),
+            _ => Ended::Lost(reason),
+        }
+    };
     configure(&stream)
         .and_then(|_| stream.set_read_timeout(Some(TIMEOUT)))
         .map_err(lost)?;
-    let hello = encode(&ToServer::Hello {
-        protocol: PROTOCOL,
-        login,
-    })
-    .map_err(lost)?;
+    let hello = encode(&hello).map_err(lost)?;
     stream.write_all(&hello).map_err(lost)?;
     *shared.lock().unwrap() = Some(stream.try_clone().map_err(lost)?);
 
@@ -839,20 +973,29 @@ fn run_client(
         write_messages(&mut writer, &outgoing, &link);
         let _ = writer.shutdown(Shutdown::Both);
     });
-    loop {
+    let result = loop {
         match read_message(&mut stream, FROM_SERVER) {
-            Ok(ToClient::Rejected(reason)) => return Err(reason),
+            Ok(ToClient::Rejected(reason)) => break Err(Ended::Refused(reason)),
+            Ok(ToClient::Closed) => {
+                break Err(Ended::Refused("The host has ended the session.".into()));
+            }
             Ok(ToClient::Ping) => {}
             Ok(message) if !message.is_valid() => {}
             Ok(message) => {
+                if matches!(message, ToClient::Welcome { .. }) {
+                    // Preparing the map can take longer than anything after it.
+                    let _ = stream.set_read_timeout(Some(SILENCE));
+                }
                 if !deliver(message) {
-                    return Ok(());
+                    break Ok(());
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                return Err("The session was closed.".into());
+                break Err(Ended::Lost("The connection was closed.".into()));
             }
-            Err(e) => return Err(lost(e)),
+            Err(e) => break Err(lost(e)),
         }
-    }
+    };
+    let _ = stream.shutdown(Shutdown::Both);
+    result
 }
