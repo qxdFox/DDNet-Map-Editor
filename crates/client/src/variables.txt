@@ -111,3 +111,6 @@ text	cl_asset_hud	50	default	The asset for HUD
 text	cl_asset_extras	50	default	The asset for the game graphics that do not come from Teeworlds
 int	ed_smooth_own_tee	0	0	1	Let the own tee glide to the right place when the prediction was wrong, instead of jumping there
 int	ed_show_controlled	1	0	1	Mark the tees that somebody plays right now
+int	ec_statistics_show_fps	0	0	1	Whether to show FPS in the statistics
+int	ec_statistics_show_ping	0	0	1	Whether to show Ping in the statistics
+int	ec_statistics_show_snap_rate	0	0	1	Whether to show Snap Rate in the statistics

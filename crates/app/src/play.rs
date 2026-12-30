@@ -13,6 +13,7 @@ pub mod rest;
 mod smoothing;
 mod sounds;
 mod spectator;
+mod statistics;
 mod stillness;
 mod together;
 pub use presence::Presence;
@@ -90,6 +91,7 @@ pub struct Play {
     sounds: sounds::Sounds,
     /// When the effects were moved for the last time
     drawn: Instant,
+    statistics: statistics::Statistics,
     /// When the next tick is due
     next: Instant,
     /// Where the tee is, or the free camera
@@ -658,6 +660,7 @@ impl Editor {
             effects: Effects::new(),
             sounds: Default::default(),
             drawn: Instant::now(),
+            statistics: Default::default(),
             next: Instant::now(),
             position: self.doc.camera.position.into(),
             start: None,
@@ -1297,6 +1300,7 @@ impl Editor {
         };
         let seconds = play.drawn.elapsed().as_secs_f32();
         play.drawn = Instant::now();
+        play.statistics.frame(play.drawn);
         play.stillness.update(play.position, seconds.min(0.1));
         let group = game_group.map(|g| g.props.clone()).unwrap_or_default();
         let t = Transform {
@@ -1363,6 +1367,12 @@ impl Editor {
         }
         play.draw_hud(&painter, inside, client, &names);
         play.draw_time(&painter, inside, client);
+        // The debug information has the same numbers.
+        if !self.settings.show_fps {
+            let ping = play.together.as_ref().and(self.coop.as_ref());
+            let ping = ping.map(|c| c.client.latency().unwrap_or_default());
+            play.statistics.draw(&painter, inside, client, ping);
+        }
         if play.wheel.is_open {
             let has_eyes = client.variables.is_on("cl_eye_wheel");
             let cursor = &self.mouse_cursor;

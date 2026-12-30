@@ -641,6 +641,7 @@ impl Editor {
             return;
         }
         together.arrived(step.tick, now);
+        play.statistics.arrived();
         play.hold_tees();
         let Some(together) = &mut play.together else {
             return;

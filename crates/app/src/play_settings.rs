@@ -49,6 +49,9 @@ const NAMES: &[&str] = &[
     "cl_showhud_player_angle",
     "ec_showhud_player_checkpoint",
     "ec_showhud_player_compact",
+    "ec_statistics_show_fps",
+    "ec_statistics_show_ping",
+    "ec_statistics_show_snap_rate",
     "snd_enable",
     "snd_volume",
     "snd_game",
@@ -230,6 +233,18 @@ impl Page<'_> {
                 let text = "Show position, speed, angle and checkpoint in less space.";
                 self.switch(right, "ec_showhud_player_compact", "Compact", text);
             });
+        });
+
+        heading(ui, "Stats");
+        ui.columns(2, |sides| {
+            let [left, right] = sides else { return };
+            let text = "Frames per second, at the top while you test.";
+            self.switch(left, "ec_statistics_show_fps", "FPS", text);
+            let text = "How often the host sends the game in a second. Only in coop.";
+            self.switch(left, "ec_statistics_show_snap_rate", "Snap rate", text);
+            let text =
+                "How long messages need to the host and back, in milliseconds. Only in coop.";
+            self.switch(right, "ec_statistics_show_ping", "Ping", text);
         });
 
         heading(ui, "Sounds");
