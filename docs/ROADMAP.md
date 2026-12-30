@@ -4,12 +4,15 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 
 ## Testing maps inside of the editor
 
-For later, after the editor itself is complete. Playing the map that is being edited, without
-starting DDNet: editor, local server and client in one, with DDNet's physics but without its
-network protocol.
+Playing the map that is being edited, without starting DDNet: editor, local server and client in one,
+with DDNet's physics but without its network protocol.
 
-- DDNet's physics for all tiles, with fixed ticks and the same results as the game. Open question:
-  whether the fast physics by Teero can be used (license, language, how complete it is).
+Done: movement, the hook, walls, stoppers, doors and tees touching each other, in `crates/physics`.
+It is a port of DDNet's own code with exactly the same results. Teero's fast physics cannot be used
+as they have no license.
+
+- The rest of the physics: all other tiles, weapons, and entities like lasers and draggers
+- Running it on the map in the editor, with a tee, a camera and a way in and out
 - Input like in the client, with the binds from the player's own DDNet settings, which are only read
 - Client commands: `bind`, `exec`, `toggle`, `+toggle` and whatever else common binds need
 - All dummy features: switching, copying moves, hammerfly, deepfly and so on
@@ -24,8 +27,7 @@ network protocol.
 
 Not needed: skins, scoreboard, kill messages and other things that only make the game look nicer.
 
-What this means for the code until then: the physics become a crate of their own next to `session`,
-which only needs `ddmap` and knows nothing about windows or the network. Map data and coop must
+The physics only need `ddmap` and know nothing about windows or the network. Map data and coop must
 stay independent of the interface.
 
 ## New tools

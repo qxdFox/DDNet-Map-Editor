@@ -200,6 +200,7 @@ Every push to `main` and every pull request is built and tested on Windows, macO
 
 ## Credits
 
-The files in `assets` are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts
+The physics in `crates/physics` are a port of DDNet's code, under the same license as the files in
+`assets`. These are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts
 have licenses of their own. The behaviour of the editor and the map format follow DDNet's source
 code.

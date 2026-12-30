@@ -1,0 +1,12 @@
+[package]
+name = "physics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The physics of DDNet, to test maps without the game"
+
+[dependencies]
+ddmap.workspace = true
+
+[lints]
+workspace = true

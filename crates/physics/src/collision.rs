@@ -1,0 +1,495 @@
+use crate::math::{round, truncate};
+use crate::tile::{self, ROTATION_0, ROTATION_90, ROTATION_180, ROTATION_270};
+use crate::{Vec2, vec2};
+use ddmap::{Cell, LayerContent, Map, TILEFLAG_ROTATE, TILEFLAG_YFLIP, TilesKind};
+use std::collections::BTreeMap;
+
+/// Directions in which a tee cannot move
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Restrictions(u8);
+
+impl Restrictions {
+    pub const NONE: Self = Self(0);
+    pub const LEFT: Self = Self(1);
+    pub const RIGHT: Self = Self(2);
+    pub const UP: Self = Self(4);
+    pub const DOWN: Self = Self(8);
+
+    pub const fn and(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub const fn or(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub fn has(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Stops what goes into one of the directions.
+    pub fn clamp(self, mut velocity: Vec2) -> Vec2 {
+        if velocity.x > 0.0 && self.has(Self::RIGHT) || velocity.x < 0.0 && self.has(Self::LEFT) {
+            velocity.x = 0.0;
+        }
+        if velocity.y > 0.0 && self.has(Self::DOWN) || velocity.y < 0.0 && self.has(Self::UP) {
+            velocity.y = 0.0;
+        }
+        velocity
+    }
+
+    /// What a stopper does, without looking at where the tee is
+    fn of_tile(index: u8, flags: u8) -> Self {
+        let vertical = Self::UP.or(Self::DOWN);
+        let horizontal = Self::LEFT.or(Self::RIGHT);
+        match index {
+            tile::STOP => match (flags & TILEFLAG_ROTATE != 0, flags & TILEFLAG_YFLIP != 0) {
+                (false, false) => Self::DOWN,
+                (false, true) => Self::UP,
+                (true, false) => Self::LEFT,
+                (true, true) => Self::RIGHT,
+            },
+            tile::STOPS if flags & TILEFLAG_ROTATE != 0 => horizontal,
+            tile::STOPS => vertical,
+            tile::STOPA => horizontal.or(vertical),
+            _ => Self::NONE,
+        }
+    }
+}
+
+/// Settings of old maps
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// Hooks go through all teleporters (`sv_old_teleport_hook`).
+    pub old_teleport_hook: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tile {
+    pub index: u8,
+    pub flags: u8,
+}
+
+/// A tile of the tele or tune layer
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TypedTile {
+    pub kind: u8,
+    pub number: u8,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpeedupTile {
+    pub kind: u8,
+    pub force: u8,
+    pub max_speed: u8,
+    pub angle: i16,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SwitchTile {
+    pub kind: u8,
+    pub number: u8,
+    pub delay: u8,
+}
+
+/// A part of a closed door
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DoorTile {
+    pub tile: Tile,
+    pub number: u8,
+}
+
+/// What a line hits first
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hit {
+    /// The tile, or 0 if there is nothing in the way
+    pub index: u8,
+    pub position: Vec2,
+    /// The number of the teleporter for [`tile::TELE_IN_HOOK`]
+    pub tele: u8,
+}
+
+/// The physics layers of a map, stored for fast access
+#[derive(Debug, Clone, Default)]
+pub struct Collision {
+    pub rules: Rules,
+    width: i32,
+    height: i32,
+    game: Vec<Tile>,
+    front: Option<Vec<Tile>>,
+    tele: Option<Vec<TypedTile>>,
+    speedup: Option<Vec<SpeedupTile>>,
+    switch: Option<Vec<SwitchTile>>,
+    tune: Option<Vec<TypedTile>>,
+    doors: Option<Vec<DoorTile>>,
+    highest_switch: u8,
+    /// The middle of all exits by the number of the teleporter
+    tele_outs: BTreeMap<u8, Vec<Vec2>>,
+    tele_check_outs: BTreeMap<u8, Vec<Vec2>>,
+}
+
+impl Collision {
+    /// `None` if there is no game layer
+    pub fn new(map: &Map) -> Option<Self> {
+        let layers = || map.groups.iter().flat_map(|g| &g.layers);
+        let find = |kind| {
+            layers().find_map(|l| match &l.content {
+                LayerContent::Tiles(tiles) if tiles.kind == kind => Some(tiles),
+                _ => None,
+            })
+        };
+        let game = find(TilesKind::Game)?;
+        let (width, height) = (game.width, game.height);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let read = |kind| {
+            let tiles = find(kind)?;
+            let mut cells = vec![Cell::default(); width as usize * height as usize];
+            for (x, y, cell) in tiles.used() {
+                if x < width && y < height {
+                    cells[(y * width + x) as usize] = cell;
+                }
+            }
+            Some(cells)
+        };
+        fn convert<T>(cells: Vec<Cell>, to: impl Fn(Cell) -> T) -> Vec<T> {
+            cells.into_iter().map(to).collect()
+        }
+        let plain = |c: Cell| Tile {
+            index: c.index,
+            flags: c.flags,
+        };
+        let typed = |c: Cell| TypedTile {
+            kind: c.index,
+            number: c.number,
+        };
+        let mut new = Self {
+            rules: Rules::default(),
+            width: width as i32,
+            height: height as i32,
+            game: convert(read(TilesKind::Game)?, plain),
+            front: read(TilesKind::Front).map(|c| convert(c, plain)),
+            tele: read(TilesKind::Tele).map(|c| convert(c, typed)),
+            speedup: read(TilesKind::Speedup).map(|c| {
+                convert(c, |c| SpeedupTile {
+                    kind: c.index,
+                    force: c.number,
+                    max_speed: c.extra,
+                    angle: c.angle,
+                })
+            }),
+            switch: read(TilesKind::Switch).map(|c| {
+                convert(c, |c| SwitchTile {
+                    kind: c.index,
+                    number: c.number,
+                    delay: c.extra,
+                })
+            }),
+            tune: read(TilesKind::Tune).map(|c| convert(c, typed)),
+            ..Self::default()
+        };
+        new.find_switches();
+        new.find_exits();
+        Some(new)
+    }
+
+    fn find_switches(&mut self) {
+        let Some(switch) = &mut self.switch else {
+            return;
+        };
+        self.doors = Some(vec![DoorTile::default(); switch.len()]);
+        for tile in switch {
+            self.highest_switch = self.highest_switch.max(tile.number);
+            // Most tiles of the game layer do nothing in here.
+            let known = (tile::JUMP..=tile::SUBTRACT_TIME).contains(&tile.kind)
+                || [tile::ALLOW_TELE_GUN, tile::ALLOW_BLUE_TELE_GUN].contains(&tile.kind);
+            if tile.kind <= tile::NPH_ENABLE && !known {
+                tile.kind = 0;
+            }
+        }
+    }
+
+    fn find_exits(&mut self) {
+        for (i, tele) in self.tele.iter().flatten().enumerate() {
+            let exits = match tele.kind {
+                tile::TELE_OUT => &mut self.tele_outs,
+                tile::TELE_CHECK_OUT => &mut self.tele_check_outs,
+                _ => continue,
+            };
+            if tele.number != 0 {
+                let [x, y] = [i as i32 % self.width, i as i32 / self.width];
+                let middle = vec2(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
+                exits.entry(tele.number).or_default().push(middle);
+            }
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// The highest number that is used in the switch layer
+    pub fn highest_switch(&self) -> u8 {
+        self.highest_switch
+    }
+
+    /// Where a teleporter leads to
+    pub fn tele_outs(&self, number: u8) -> &[Vec2] {
+        self.tele_outs.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn tele_check_outs(&self, number: u8) -> &[Vec2] {
+        self.tele_check_outs.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    /// Closes a part of a door, or opens it with an empty tile.
+    pub fn set_door(&mut self, at: Vec2, tile: Tile, number: u8) {
+        let i = self.tile_at(at);
+        if let Some(doors) = &mut self.doors {
+            doors[i] = DoorTile { tile, number };
+        }
+    }
+
+    /// The index of the closest tile
+    pub fn tile_at(&self, at: Vec2) -> usize {
+        self.tile_at_pixel(round(at.x), round(at.y))
+    }
+
+    fn tile_at_pixel(&self, x: i32, y: i32) -> usize {
+        let x = (x / 32).clamp(0, self.width - 1);
+        let y = (y / 32).clamp(0, self.height - 1);
+        y as usize * self.width as usize + x as usize
+    }
+
+    pub fn game_tile(&self, i: usize) -> Tile {
+        self.game[i]
+    }
+
+    pub fn front_tile(&self, i: usize) -> Tile {
+        self.front.as_ref().map_or(Tile::default(), |f| f[i])
+    }
+
+    pub fn tele_tile(&self, i: usize) -> TypedTile {
+        self.tele.as_ref().map_or(TypedTile::default(), |t| t[i])
+    }
+
+    pub fn speedup_tile(&self, i: usize) -> SpeedupTile {
+        self.speedup
+            .as_ref()
+            .map_or(SpeedupTile::default(), |s| s[i])
+    }
+
+    pub fn switch_tile(&self, i: usize) -> SwitchTile {
+        self.switch.as_ref().map_or(SwitchTile::default(), |s| s[i])
+    }
+
+    pub fn tune_tile(&self, i: usize) -> TypedTile {
+        self.tune.as_ref().map_or(TypedTile::default(), |t| t[i])
+    }
+
+    fn is_solid_pixel(&self, x: i32, y: i32) -> bool {
+        let index = self.game[self.tile_at_pixel(x, y)].index;
+        index == tile::SOLID || index == tile::NOHOOK
+    }
+
+    pub fn is_solid(&self, at: Vec2) -> bool {
+        self.is_solid_pixel(round(at.x), round(at.y))
+    }
+
+    /// Whether one of the corners of a box is in something solid
+    pub fn is_box_stuck(&self, at: Vec2, size: Vec2) -> bool {
+        let size = size * 0.5;
+        self.is_solid(vec2(at.x - size.x, at.y - size.y))
+            || self.is_solid(vec2(at.x + size.x, at.y - size.y))
+            || self.is_solid(vec2(at.x - size.x, at.y + size.y))
+            || self.is_solid(vec2(at.x + size.x, at.y + size.y))
+    }
+
+    pub fn is_on_ground(&self, at: Vec2, size: f32) -> bool {
+        let y = at.y + size / 2.0 + 5.0;
+        self.is_solid(vec2(at.x + size / 2.0, y)) || self.is_solid(vec2(at.x - size / 2.0, y))
+    }
+
+    /// Moves a box until it hits something. Says whether it bounced off the ground.
+    pub fn move_box(
+        &self,
+        at: &mut Vec2,
+        velocity: &mut Vec2,
+        size: Vec2,
+        elasticity: Vec2,
+    ) -> bool {
+        let mut bounced = false;
+        let distance = velocity.length();
+        if distance <= 0.00001 || distance.is_nan() {
+            return false;
+        }
+        let steps = truncate(distance);
+        let fraction = 1.0 / (steps + 1) as f32;
+        let elasticity = vec2(elasticity.x.clamp(-1.0, 1.0), elasticity.y.clamp(-1.0, 1.0));
+        for _ in 0..=steps {
+            if *velocity == Vec2::ZERO {
+                break;
+            }
+            let mut new = *at + *velocity * fraction;
+            // The step can be too small to change anything.
+            if new == *at {
+                break;
+            }
+            if self.is_box_stuck(new, size) {
+                let old = *at;
+                let mut hits = [
+                    self.is_box_stuck(vec2(old.x, new.y), size),
+                    self.is_box_stuck(vec2(new.x, old.y), size),
+                ];
+                if hits == [false; 2] {
+                    // Exactly a corner
+                    hits = [true; 2];
+                }
+                if hits[0] {
+                    bounced |= elasticity.y > 0.0 && velocity.y > 0.0;
+                    new.y = old.y;
+                    velocity.y *= -elasticity.y;
+                }
+                if hits[1] {
+                    new.x = old.x;
+                    velocity.x *= -elasticity.x;
+                }
+            }
+            *at = new;
+        }
+        bounced
+    }
+
+    /// Follows the hook from one position to another.
+    pub fn intersect_hook(&self, from: Vec2, to: Vec2) -> Hit {
+        let steps = (from.distance(to) + 1.0) as i32;
+        let behind = behind(from, to);
+        for i in 0..=steps {
+            let position = from.mix(to, i as f32 / steps as f32);
+            let (x, y) = (round(position.x), round(position.y));
+            let tele = self.tele_tile(self.tile_at_pixel(x, y));
+            let wanted = match self.rules.old_teleport_hook {
+                true => tile::TELE_IN,
+                false => tile::TELE_IN_HOOK,
+            };
+            let mut hit = Hit {
+                index: 0,
+                position,
+                tele: 0,
+            };
+            if tele.kind == wanted && tele.number != 0 {
+                hit.index = tile::TELE_IN_HOOK;
+                hit.tele = tele.number;
+            } else if self.is_solid_pixel(x, y) {
+                if !self.is_hook_through([x, y], behind, from, to) {
+                    hit.index = self.game[self.tile_at_pixel(x, y)].index;
+                }
+            } else if self.blocks_hook([x, y], from, to) {
+                hit.index = tile::NOHOOK;
+            }
+            if hit.index != 0 {
+                return hit;
+            }
+        }
+        Hit {
+            index: 0,
+            position: to,
+            tele: 0,
+        }
+    }
+
+    /// Whether the hook can enter something solid here
+    fn is_hook_through(&self, [x, y]: [i32; 2], behind: [i32; 2], from: Vec2, to: Vec2) -> bool {
+        let front = self.front_tile(self.tile_at_pixel(x, y));
+        if front.index == tile::THROUGH_ALL || front.index == tile::THROUGH_CUT {
+            return true;
+        }
+        if front.index == tile::THROUGH_DIR && points_along(front.flags, from, to) {
+            return true;
+        }
+        let i = self.tile_at_pixel(x + behind[0], y + behind[1]);
+        self.game[i].index == tile::THROUGH || self.front_tile(i).index == tile::THROUGH
+    }
+
+    /// Whether the hook cannot pass here although it is not solid
+    fn blocks_hook(&self, [x, y]: [i32; 2], from: Vec2, to: Vec2) -> bool {
+        let i = self.tile_at_pixel(x, y);
+        [self.game[i], self.front_tile(i)].iter().any(|t| {
+            t.index == tile::THROUGH_ALL
+                || t.index == tile::THROUGH_DIR && points_along(t.flags, to, from)
+        })
+    }
+
+    /// Where stoppers and closed doors keep a tee from going. `center` replaces the tile at the
+    /// position.
+    pub fn restrictions(
+        &self,
+        is_switch_active: Option<&dyn Fn(u8) -> bool>,
+        at: Vec2,
+        distance: f32,
+        center: Option<usize>,
+    ) -> Restrictions {
+        let directions = [
+            (vec2(0.0, 0.0), Restrictions::NONE),
+            (vec2(1.0, 0.0), Restrictions::RIGHT),
+            (vec2(0.0, 1.0), Restrictions::DOWN),
+            (vec2(-1.0, 0.0), Restrictions::LEFT),
+            (vec2(0.0, -1.0), Restrictions::UP),
+        ];
+        let mut all = Restrictions::NONE;
+        for (direction, mask) in directions {
+            let here = mask == Restrictions::NONE;
+            let i = match center.filter(|_| here) {
+                Some(center) => center,
+                None => self.tile_at(at + direction * distance),
+            };
+            let mut add = |tile: Tile| {
+                let found = Restrictions::of_tile(tile.index, tile.flags);
+                // Stoppers only keep tees from moving onto them, except for one-way ones, which
+                // also work while a tee is on them.
+                all = all.or(match here && tile.index == tile::STOP {
+                    true => found,
+                    false => found.and(mask),
+                });
+            };
+            add(self.game[i]);
+            add(self.front_tile(i));
+            if let (Some(is_active), Some(doors)) = (is_switch_active, &self.doors) {
+                let door = doors[i];
+                if door.tile.index != 0
+                    && door.number <= self.highest_switch
+                    && is_active(door.number)
+                {
+                    add(door.tile);
+                }
+            }
+        }
+        all
+    }
+}
+
+/// Whether the way to the target is where the arrow of a directional tile points to
+fn points_along(flags: u8, from: Vec2, to: Vec2) -> bool {
+    match flags {
+        ROTATION_0 => from.y > to.y,
+        ROTATION_90 => from.x < to.x,
+        ROTATION_180 => from.y < to.y,
+        ROTATION_270 => from.x > to.x,
+        _ => false,
+    }
+}
+
+/// The way to the tile that the hook comes from
+fn behind(from: Vec2, to: Vec2) -> [i32; 2] {
+    let way = from - to;
+    if way.x.abs() > way.y.abs() {
+        [if way.x < 0.0 { -32 } else { 32 }, 0]
+    } else {
+        [0, if way.y < 0.0 { -32 } else { 32 }]
+    }
+}

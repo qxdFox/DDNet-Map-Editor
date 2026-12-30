@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ddmap", "crates/session", "crates/app", "crates/relay"]
+members = ["crates/ddmap", "crates/session", "crates/physics", "crates/app", "crates/relay"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ rust-version = "1.87"
 [workspace.dependencies]
 ddmap = { path = "crates/ddmap" }
 session = { path = "crates/session" }
+physics = { path = "crates/physics" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 rayon = "1"
 serde = { version = "1", features = ["derive", "rc"] }
