@@ -1,9 +1,10 @@
 use std::f32::consts::PI;
 
+use crate::entities::{Entities, Event};
 use crate::math::{atan, cos, ln, round, sin};
 use crate::{
     Collision, Core, HookState, Input, Restrictions, SIZE, Settings, SwitchTile, TEAMS,
-    TICKS_PER_SECOND, Vec2, World, tile, vec2,
+    TICKS_PER_SECOND, Vec2, Weapons, World, tile, vec2,
 };
 use ddmap::Map;
 
@@ -37,20 +38,27 @@ pub struct Tee {
     /// The last one it went through, or 0
     pub tele_checkpoint: u8,
     pub tune_zone: u8,
-    restrictions: Restrictions,
+    pub weapons: Weapons,
+    /// Until when it looks hurt
+    pub pain_until: i32,
+    pub(crate) restrictions: Restrictions,
     refilled_jumps: bool,
     got_penalty: bool,
     got_bonus: bool,
+    /// Finished without any time in between, after which a solo team cannot finish anymore
+    cannot_finish: bool,
 }
 
 #[derive(Debug, Clone)]
-struct Player {
-    input: Input,
+pub(crate) struct Player {
+    pub(crate) input: Input,
     team: usize,
-    tee: Option<Tee>,
+    pub(crate) tee: Option<Tee>,
+    /// Where the player looks at, which stays after dying
+    tune_zone: u8,
     /// Of the last two times
     died: [i32; 2],
-    spawning: bool,
+    pub(crate) spawning: bool,
 }
 
 /// What a switch with a timer changes to when the time is over
@@ -69,9 +77,14 @@ pub struct Game {
     pub settings: Settings,
     pub world: World,
     pub tick: i32,
-    players: Vec<Option<Player>>,
+    pub entities: Entities,
+    /// How the entities are at the start
+    placed: Entities,
+    /// What happened in the last tick
+    pub events: Vec<Event>,
+    pub(crate) players: Vec<Option<Player>>,
     /// Who is alive, in the order in which they move: the last to spawn is the first.
-    order: Vec<usize>,
+    pub(crate) order: Vec<usize>,
     /// For the default, red and blue team
     spawns: [Vec<Vec2>; 3],
     timers: Vec<Timer>,
@@ -94,11 +107,15 @@ impl Game {
             }
         }
         let world = World::new(&collision, seed);
+        let entities = Entities::new(&collision);
         let mut new = Self {
             collision,
             settings,
             world,
             tick: 0,
+            placed: entities.clone(),
+            entities,
+            events: Vec::new(),
             players: Vec::new(),
             order: Vec::new(),
             spawns,
@@ -123,6 +140,7 @@ impl Game {
             *new = old;
         }
         let count = self.world.switchers.len();
+        self.entities.continue_from(old.entities, &old.placed);
         self.timers = old.timers;
         self.timers.retain(|t| (t.number as usize) < count);
         (self.tick, self.players, self.order) = (old.tick, old.players, old.order);
@@ -151,6 +169,7 @@ impl Game {
             input: Input::default(),
             team: 0,
             tee: None,
+            tune_zone: 0,
             died: [self.tick; 2],
             spawning: true,
         });
@@ -187,7 +206,7 @@ impl Game {
         self.players.get(id)?.as_ref()?.tee.as_ref()
     }
 
-    fn tee_mut(&mut self, id: usize) -> Option<&mut Tee> {
+    pub(crate) fn tee_mut(&mut self, id: usize) -> Option<&mut Tee> {
         self.players.get_mut(id)?.as_mut()?.tee.as_mut()
     }
 
@@ -195,13 +214,72 @@ impl Game {
         self.world.cores.get(id)?.as_ref()
     }
 
-    fn both(&mut self, id: usize) -> Option<(&mut Tee, &mut Core)> {
+    pub(crate) fn both(&mut self, id: usize) -> Option<(&mut Tee, &mut Core)> {
         let tee = self.players.get_mut(id)?.as_mut()?.tee.as_mut()?;
         Some((tee, self.world.cores.get_mut(id)?.as_mut()?))
     }
 
+    pub(crate) fn has_player(&self, id: usize) -> bool {
+        self.players.get(id).is_some_and(Option::is_some)
+    }
+
+    pub fn team(&self, id: usize) -> usize {
+        let player = self.players.get(id).and_then(Option::as_ref);
+        player.map_or(0, |p| p.team)
+    }
+
+    pub(crate) fn view_tune_zone(&self, id: usize) -> u8 {
+        let player = self.players.get(id).and_then(Option::as_ref);
+        player.map_or(0, |p| p.tune_zone)
+    }
+
+    pub(crate) fn is_solo(&self, id: usize) -> bool {
+        self.core(id).is_some_and(|c| c.solo)
+    }
+
+    /// Whether two players can affect each other
+    pub fn can_collide(&self, a: usize, b: usize) -> bool {
+        a == b || !self.is_solo(a) && !self.is_solo(b) && self.team(a) == self.team(b)
+    }
+
+    pub fn is_switch_active(&self, number: u8, team: usize) -> bool {
+        let switcher = self.world.switchers.get(number as usize);
+        switcher.is_some_and(|s| s.active[team])
+    }
+
+    /// Changes the speed of a tee, as far as stoppers let it.
+    pub(crate) fn push_tee(&mut self, id: usize, force: Vec2, hurts: bool) {
+        let tick = self.tick;
+        if let Some((tee, core)) = self.both(id) {
+            core.velocity = tee.restrictions.clamp(core.velocity + force);
+            if hurts {
+                tee.pain_until = tick + TICKS_PER_SECOND / 2;
+            }
+        }
+    }
+
+    pub(crate) fn freeze(&mut self, id: usize) {
+        let (tick, seconds) = (self.tick, self.settings.freeze_seconds);
+        if let Some(tee) = self.tee_mut(id) {
+            tee.freeze(tick, seconds);
+        }
+    }
+
+    pub(crate) fn unfreeze(&mut self, id: usize) {
+        if let Some(tee) = self.tee_mut(id) {
+            tee.unfreeze();
+        }
+    }
+
     pub fn tick(&mut self) {
+        self.events.clear();
+        for id in 0..self.players.len() {
+            self.take_input(id);
+        }
         self.tick += 1;
+        self.tick_projectiles();
+        self.tick_lasers();
+        self.tick_pickups();
         let order = self.order.clone();
         if self.settings.no_weak_hook {
             for id in &order {
@@ -223,8 +301,13 @@ impl Game {
                 tee.position = core.position;
             }
         }
+        self.remove_gone();
         for id in 0..self.players.len() {
             self.respawn(id);
+            let zone = self.tee(id).map(|t| self.collision.tune_zone(t.position));
+            if let (Some(zone), Some(player)) = (zone, &mut self.players[id]) {
+                player.tune_zone = zone;
+            }
         }
         self.finish_timers();
     }
@@ -238,6 +321,7 @@ impl Game {
         let Some(tee) = &mut player.tee else {
             return;
         };
+        tee.weapons.wanted = input.wanted_weapon;
         if tee.live_frozen {
             input.direction = 0;
             input.jump = false;
@@ -252,7 +336,7 @@ impl Game {
                 tee.unfreeze();
             }
         }
-        tee.tune_zone = tune_zone(&self.collision, tee.position);
+        tee.tune_zone = self.collision.tune_zone(tee.position);
         if let Some(core) = &mut self.world.cores[id] {
             core.tuning = self.settings.tunings[tee.tune_zone as usize].clone();
             core.input = input;
@@ -260,6 +344,7 @@ impl Game {
     }
 
     fn after_core(&mut self, id: usize) {
+        self.handle_weapons(id);
         let (tick, seconds) = (self.tick, self.settings.freeze_seconds);
         let Some((tee, core)) = self.both(id) else {
             return;
@@ -267,6 +352,7 @@ impl Game {
         if tee.endless_hook {
             core.hook_tick = 0;
         }
+        tee.weapons.was_frozen = false;
         if tee.deep_frozen {
             tee.freeze(tick, seconds);
         }
@@ -296,20 +382,34 @@ impl Game {
         for i in tiles {
             self.touch(id, Some(i));
         }
+        let mut from = None;
         if let Some((tee, core)) = self.both(id) {
+            if let Some((to, keeps_speed)) = tee.weapons.teleport.take() {
+                from = Some(tee.position);
+                core.position = to;
+                if !keeps_speed {
+                    core.velocity = Vec2::ZERO;
+                }
+            }
             tee.previous = core.position;
+        }
+        if let Some(from) = from {
+            self.events.push(Event::Gone(id, from));
         }
     }
 
-    fn is_deadly(&self, at: Vec2) -> bool {
+    /// Far away from the map
+    pub(crate) fn is_outside(&self, at: Vec2) -> bool {
         let is_outside = |at: f32, size: i32| !(-200..=size + 200).contains(&(round(at) / 32));
+        is_outside(at.x, self.collision.width()) || is_outside(at.y, self.collision.height())
+    }
+
+    fn is_deadly(&self, at: Vec2) -> bool {
         let deadly = |i| {
             self.collision.game_tile(i).index == tile::DEATH
                 || self.collision.front_tile(i).index == tile::DEATH
         };
-        self.corners(at).into_iter().any(deadly)
-            || is_outside(at.x, self.collision.width())
-            || is_outside(at.y, self.collision.height())
+        self.corners(at).into_iter().any(deadly) || self.is_outside(at)
     }
 
     fn corners(&self, at: Vec2) -> [usize; 4] {
@@ -433,6 +533,7 @@ impl Game {
             core.jumped_total = (core.jumps - 2).max(0);
             core.jumped = 1;
         }
+        tee.weapons.touch(on);
         if !on(tile::REFILL_JUMPS) {
             tee.refilled_jumps = false;
         } else if !tee.refilled_jumps {
@@ -470,15 +571,22 @@ impl Game {
         };
         let [start, finish] = [touches(tile::START), touches(tile::FINISH)];
         let (tick, once) = (self.tick, self.settings.forced_solo);
+        let resets = self.settings.reset_pickups;
         let Some(tee) = self.tee_mut(id) else {
             return;
         };
+        if start && resets {
+            tee.weapons.reset();
+        }
         match tee.race {
             // Who starts at this moment cannot finish at the same time.
             _ if start && (!once || tee.race == Race::Waiting) => {
                 tee.race = Race::Started { tick };
             }
-            Race::Started { tick: start } if finish && tick > start => {
+            Race::Started { tick: start } if finish && once && tick <= start => {
+                tee.cannot_finish = true;
+            }
+            Race::Started { tick: start } if finish && tick > start && !tee.cannot_finish => {
                 tee.race = Race::Finished {
                     ticks: tick - start,
                 };
@@ -492,14 +600,10 @@ impl Game {
             kind,
             number,
             delay,
+            ..
         } = switch;
         let tick = self.tick;
-        let is_active = number == 0
-            || self
-                .world
-                .switchers
-                .get(number as usize)
-                .is_some_and(|s| s.active[team]);
+        let is_active = number == 0 || self.is_switch_active(number, team);
 
         let opens = [tile::SWITCH_OPEN, tile::SWITCH_TIMED_OPEN].contains(&kind);
         let closes = [tile::SWITCH_CLOSE, tile::SWITCH_TIMED_CLOSE].contains(&kind);
@@ -528,6 +632,7 @@ impl Game {
             tile::DEEP_UNFREEZE if is_active => tee.deep_frozen = false,
             tile::LIVE_FREEZE if is_active => tee.live_frozen = true,
             tile::LIVE_UNFREEZE if is_active => tee.live_frozen = false,
+            tile::HIT_ENABLE | tile::HIT_DISABLE => tee.weapons.touch_hit_tile(kind, delay),
             tile::JUMP => core.jumps = if delay == 255 { -1 } else { delay as i32 },
             tile::ADD_TIME if !tee.got_penalty => tee.shift_start(-time, tick),
             tile::SUBTRACT_TIME if !tee.got_bonus => tee.shift_start(time, tick),
@@ -560,6 +665,11 @@ impl Game {
             return;
         };
         core.position = to;
+        let loses_weapons = self.settings.lose_weapons_when_teleported
+            && (kind == tile::TELE_IN || kind == tile::TELE_IN_EVIL && !old);
+        if let (true, Some(Some(player))) = (loses_weapons, self.players.get_mut(id)) {
+            player.tee.iter_mut().for_each(|t| t.weapons.reset());
+        }
         if stops {
             core.velocity = Vec2::ZERO;
         }
@@ -576,7 +686,7 @@ impl Game {
         }
     }
 
-    fn exit(&mut self, number: u8) -> Option<Vec2> {
+    pub(crate) fn exit(&mut self, number: u8) -> Option<Vec2> {
         let outs = self.collision.tele_outs(number);
         let chosen = self.world.prng.below(outs.len());
         outs.get(chosen).copied()
@@ -585,6 +695,9 @@ impl Game {
     fn die(&mut self, id: usize) {
         self.order.retain(|i| *i != id);
         self.world.cores[id] = None;
+        if let Some(position) = self.tee(id).map(|t| t.position) {
+            self.events.push(Event::Gone(id, position));
+        }
         let Some(player) = &mut self.players[id] else {
             return;
         };
@@ -619,8 +732,9 @@ impl Game {
         let Some(at) = self.find_spawn(id) else {
             return;
         };
-        let forced_solo = self.settings.forced_solo;
-        let tune_zone = tune_zone(&self.collision, at);
+        self.events.push(Event::Spawn(at));
+        let (forced_solo, hits) = (self.settings.forced_solo, self.settings.hit);
+        let tune_zone = self.collision.tune_zone(at);
         let mut core = Core::new(at);
         core.tuning = self.settings.tunings[tune_zone as usize].clone();
         core.solo = forced_solo;
@@ -642,10 +756,13 @@ impl Game {
                 endless_jump: false,
                 tele_checkpoint: 0,
                 tune_zone,
+                weapons: Weapons::new(player.input, hits),
+                pain_until: -1,
                 restrictions: Restrictions::NONE,
                 refilled_jumps: false,
                 got_penalty: false,
                 got_bonus: false,
+                cannot_finish: false,
             });
         }
         self.world.cores[id] = Some(core);
@@ -746,6 +863,7 @@ impl Tee {
         if self.freeze_ticks > 0 {
             self.freeze_ticks = 0;
             self.freeze_start = 0;
+            self.weapons.unfreeze();
         }
     }
 
@@ -760,11 +878,6 @@ fn drop_hook(core: &mut Core) {
     core.hooked_player = None;
     core.hook_state = HookState::Retracted;
     core.triggered.hook_retract = true;
-}
-
-fn tune_zone(collision: &Collision, at: Vec2) -> u8 {
-    let zone = collision.active_tile_at(at).map(|i| collision.tune_tile(i));
-    zone.filter(|t| t.kind != 0).map_or(0, |t| t.number)
 }
 
 /// The angle of a direction, the way old speedup tiles calculate it

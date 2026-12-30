@@ -1,0 +1,293 @@
+//! Draws the bullets, lasers, doors and pickups of the running game like DDNet.
+
+use crate::canvas::Transform;
+use crate::effects::SPLATS;
+use crate::play::color;
+use crate::tee::{Pictures, Sheet, WEAPONS, fit};
+use eframe::egui::*;
+use physics::{Game, Kind, PickupKind, Projectile, TEAM_SUPER, TICKS_PER_SECOND, Weapon};
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+const PULLEY: (Sheet, [u8; 4]) = (Sheet::Extras, [4, 0, 1, 1]);
+const HEXAGON: (Sheet, [u8; 4]) = (Sheet::Extras, [6, 0, 2, 2]);
+const SNOWFLAKE: (Sheet, [u8; 4]) = (Sheet::Extras, [0, 0, 2, 2]);
+/// Milliseconds after which a laser is as thin as nothing, if tunings do not change it
+const LASER_TIME: f32 = 150.0;
+/// The size of what is drawn at the end of a laser
+const HEAD: f32 = 20.0 * std::f32::consts::FRAC_1_SQRT_2;
+
+/// The outline and the inside of each kind of laser
+pub struct Colors {
+    rifle: [Color32; 2],
+    shotgun: [Color32; 2],
+    door: [Color32; 2],
+    freeze: [Color32; 2],
+    dragger: [Color32; 2],
+}
+
+impl Colors {
+    /// `setting` gives a setting of DDNet, or the default if it was not changed.
+    pub fn new(setting: impl Fn(&str, u32) -> u32) -> Self {
+        let pair = |name: &str, default: [u32; 2]| {
+            let get = |part, default| {
+                let name = format!("cl_laser_{name}_{part}_color");
+                color(setting(&name, default))
+            };
+            [get("outline", default[0]), get("inner", default[1])]
+        };
+        Self {
+            rifle: pair("rifle", [11176233, 11206591]),
+            shotgun: pair("sg", [1866773, 1467241]),
+            door: pair("door", [7667473, 7701379]),
+            freeze: pair("freeze", [11613223, 12001153]),
+            dragger: pair("dragger", [57618, 42398]),
+        }
+    }
+}
+
+/// Seconds since a bullet or grenade started
+pub fn flight_time(game: &Game, projectile: &Projectile, progress: f32) -> f32 {
+    let ticks = (game.tick - 1 - projectile.start_tick) as f32 + progress;
+    ticks.max(0.0) / TICKS_PER_SECOND as f32
+}
+
+/// Everything that is needed to draw something of the game
+pub struct Canvas<'a> {
+    pub painter: &'a Painter,
+    pub t: &'a Transform,
+    pub pictures: &'a Pictures,
+    pub game: &'a Game,
+    /// Between the last two ticks
+    pub progress: f32,
+    /// Of the player that watches
+    pub team: usize,
+    pub colors: &'a Colors,
+}
+
+fn egui(v: physics::Vec2) -> Vec2 {
+    vec2(v.x, v.y)
+}
+
+impl Canvas<'_> {
+    /// Whether something that blinks for some ticks of a cycle is hidden now, as its switch is off
+    fn is_hidden(&self, switch: Option<u8>, [cycle, ticks]: [i32; 2]) -> bool {
+        self.is_off(switch) && self.game.tick % TICKS_PER_SECOND % cycle < ticks
+    }
+
+    fn is_off(&self, switch: Option<u8>) -> bool {
+        let off = |n: &u8| *n > 0 && !self.game.is_switch_active(*n, self.team);
+        self.team != TEAM_SUPER && switch.as_ref().is_some_and(off)
+    }
+
+    /// Whether any of a line can be in the window
+    fn is_visible(&self, a: Vec2, b: Vec2) -> bool {
+        let [a, b] = [a, b].map(|v| self.t.screen(v.into()));
+        let line = Rect::from_two_pos(a, b).expand(64.0 / self.t.scale());
+        self.painter.clip_rect().intersects(line)
+    }
+
+    fn sprite(&self, what: (Sheet, [u8; 4]), at: Vec2, size: Vec2, angle: f32, tint: Color32) {
+        let (painter, t) = (self.painter, self.t);
+        self.pictures.draw(painter, t, what, at, size, angle, tint);
+    }
+
+    pub fn draw_items(&self) {
+        for pickup in &self.game.entities.pickups {
+            self.draw_pickup(pickup);
+        }
+        for door in &self.game.entities.doors {
+            let (from, to) = (egui(door.from), egui(door.to));
+            if self.is_visible(from, to) {
+                self.draw_door(from, to, self.is_off(Some(door.number)));
+            }
+        }
+        for laser in &self.game.entities.lasers {
+            self.draw_laser(laser);
+        }
+        for projectile in &self.game.entities.projectiles {
+            self.draw_projectile(projectile);
+        }
+    }
+
+    fn draw_projectile(&self, p: &Projectile) {
+        let blinks = if p.explodes { [6, 2] } else { [20, 2] };
+        if self.is_hidden(p.switch, blinks) {
+            return;
+        }
+        let time = flight_time(self.game, p, self.progress);
+        let at = egui(p.position(&self.game.settings, time));
+        if !self.is_visible(at, at) {
+            return;
+        }
+        let way = at - egui(p.position(&self.game.settings, time - 0.001));
+        let (y, angle) = match p.weapon {
+            // Two turns each second
+            Weapon::Grenade => (8, time * 2.0 * TAU),
+            Weapon::Shotgun => (6, way.angle()),
+            _ => (4, way.angle()),
+        };
+        let x = if p.weapon == Weapon::Gun { 6 } else { 10 };
+        let part = (Sheet::Game, [x, y, 2, 2]);
+        self.sprite(part, at, Vec2::splat(32.0), angle, Color32::WHITE);
+    }
+
+    fn draw_pickup(&self, p: &physics::Pickup) {
+        let mut at = egui(p.position);
+        if self.is_hidden(p.switch, [22, 4]) || !self.is_visible(at, at) {
+            return;
+        }
+        let (part, size) = match p.kind {
+            PickupKind::Freeze => ([6, 2, 2, 2], 64.0),
+            PickupKind::TakeAll => ([10, 2, 2, 2], 64.0),
+            PickupKind::Take(Weapon::Shotgun) => ([15, 2, 2, 2], 64.0),
+            PickupKind::Take(Weapon::Grenade) => ([17, 2, 2, 2], 64.0),
+            PickupKind::Take(Weapon::Laser) => ([19, 2, 2, 2], 64.0),
+            PickupKind::Take(_) => ([10, 10, 2, 2], 64.0),
+            PickupKind::Give(Weapon::Ninja) => ([2, 10, 8, 2], 128.0),
+            PickupKind::Give(weapon) => {
+                let look = &WEAPONS[weapon as usize];
+                (look.part, look.size)
+            }
+        };
+        let flag = |flag| p.flags & flag != 0;
+        let (flipped, turned) = (flag(ddmap::TILEFLAG_XFLIP), flag(ddmap::TILEFLAG_ROTATE));
+        if p.kind == PickupKind::Give(Weapon::Ninja) {
+            let moved = if flipped { 10.0 } else { -10.0 };
+            at[turned as usize] += moved;
+        }
+        // They all move in small circles.
+        let time = self.game.tick as f32 + self.progress;
+        let turn = time / TICKS_PER_SECOND as f32 * 2.0 + (at.x + at.y) / 32.0;
+        at += Vec2::angled(turn) * 2.5;
+        let mut size = fit(part, size);
+        // DDNet swaps the two when an item is turned.
+        let mut mirrored = [flipped, flag(ddmap::TILEFLAG_YFLIP)];
+        if turned {
+            mirrored.reverse();
+        }
+        for (i, mirrored) in mirrored.into_iter().enumerate() {
+            if mirrored {
+                size[i] = -size[i];
+            }
+        }
+        let angle = if turned { FRAC_PI_2 } else { 0.0 };
+        self.sprite((Sheet::Game, part), at, size, angle, Color32::WHITE);
+    }
+
+    /// The two bars of a laser. `ticks` is how long it is there already, which makes it thinner.
+    fn draw_beam(&self, from: Vec2, to: Vec2, colors: [Color32; 2], ticks: f32, time: f32) {
+        let way = (to - from).normalized();
+        let left = 1.0 - (ticks * 1000.0 / TICKS_PER_SECOND as f32 / time).clamp(0.0, 1.0);
+        let side = way.rot90() * left;
+        if way == Vec2::ZERO || left == 0.0 {
+            return;
+        }
+        for (tint, half, inset) in [(colors[0], 7.0, 0.0), (colors[1], 5.0, 1.0)] {
+            let (from, to) = (from + way * inset, to - way * inset);
+            let corners = [from - side * half, from + side * half, to + side * half];
+            let corners = corners.into_iter().chain([to - side * half]);
+            let points = corners.map(|v| self.t.screen(v.into())).collect();
+            self.painter
+                .add(Shape::convex_polygon(points, tint, Stroke::NONE));
+        }
+    }
+
+    fn draw_door(&self, from: Vec2, to: Vec2, is_open: bool) {
+        let colors = self.colors.door;
+        if !is_open {
+            self.draw_beam(to, from, colors, 1.0, LASER_TIME);
+        }
+        for (tint, half) in [(colors[0], 8.0), (colors[1], 6.0)] {
+            let corner = from - Vec2::splat(half);
+            let rect = self.t.rect([corner.x, corner.y, half * 2.0, half * 2.0]);
+            self.painter.rect_filled(rect, 0.0, tint);
+        }
+    }
+
+    fn draw_laser(&self, laser: &physics::Entity) {
+        let at = egui(laser.position);
+        let other = match &laser.kind {
+            Kind::Shot(shot) => egui(shot.from),
+            Kind::Light(light) => egui(light.to),
+            Kind::Beam(beam) => match self.game.core(beam.target) {
+                Some(core) => egui(core.position),
+                None => return,
+            },
+            _ => at,
+        };
+        let blinks = match laser.kind {
+            Kind::Light(_) => [6, 2],
+            _ => [22, 4],
+        };
+        let is_shot = matches!(laser.kind, Kind::Shot(_));
+        if !is_shot && self.is_hidden(laser.switch, blinks) || !self.is_visible(at, other) {
+            return;
+        }
+        let tick = self.game.tick;
+        let now = tick as f32 + self.progress;
+        // Entities do something every 7 ticks.
+        let step = tick / 7 * 7;
+        let guns = |freezes| match freezes {
+            true => self.colors.freeze,
+            false => self.colors.rifle,
+        };
+        match &laser.kind {
+            Kind::Shot(shot) => {
+                let colors = match shot.weapon {
+                    Weapon::Shotgun => self.colors.shotgun,
+                    _ => self.colors.rifle,
+                };
+                let zone = self.game.collision.tune_zone(shot.from);
+                let time = self.game.settings.tunings[zone as usize].laser_bounce_delay;
+                self.draw_beam(other, at, colors, now - shot.tick as f32, time);
+                self.draw_splat(at, colors);
+            }
+            Kind::Light(_) => {
+                let start = step.max(tick - 4);
+                let colors = self.colors.freeze;
+                self.draw_beam(other, at, colors, now - start as f32, LASER_TIME);
+                let pulse = HEAD * (1.2 + 0.1 * (now / 2.0).sin());
+                let angle = (at - other).angle();
+                let size = Vec2::splat(pulse);
+                self.sprite(HEXAGON, at, size * 1.2, angle, colors[0]);
+                self.sprite(SNOWFLAKE, at, size, angle, Color32::WHITE);
+            }
+            Kind::Dragger(dragger) => {
+                self.draw_pulley(at, dragger.strength, dragger.ignores_walls, false);
+            }
+            Kind::Beam(beam) => {
+                // Like rubber, it gets thinner when it is long.
+                let thickness = (at - other).length().sqrt() / 5.0;
+                let ticks = thickness.clamp(1.0, 5.0);
+                self.draw_beam(at, other, self.colors.dragger, ticks, LASER_TIME);
+                self.draw_pulley(at, beam.strength, beam.ignores_walls, true);
+            }
+            Kind::Turret(turret) => self.draw_splat(at, guns(turret.freezes)),
+            Kind::Plasma(plasma) => self.draw_splat(at, guns(plasma.freezes)),
+        }
+    }
+
+    fn draw_splat(&self, at: Vec2, colors: [Color32; 2]) {
+        let tick = self.game.tick;
+        let part = SPLATS[tick as usize % 3];
+        for (tint, size) in colors.into_iter().zip([24.0, 20.0]) {
+            self.sprite(part, at, Vec2::splat(size), tick as f32, tint);
+        }
+    }
+
+    /// Three circles that turn, faster for a stronger dragger, and the other way through walls
+    fn draw_pulley(&self, at: Vec2, strength: f32, ignores_walls: bool, drags: bool) {
+        let speed = (strength - 1.0).round().clamp(0.0, 2.0) * 4.0 + 1.0;
+        let speed = if ignores_walls { -speed } else { speed };
+        let turn = ((self.game.tick as f32 + self.progress) * speed).to_radians();
+        for (tint, small) in self.colors.dragger.into_iter().zip([0.0, 0.2]) {
+            if drags {
+                self.sprite(PULLEY, at, Vec2::splat(HEAD * (1.0 - small)), 0.0, tint);
+            }
+            for i in 0..3 {
+                let at = at + Vec2::angled(turn + i as f32 * TAU / 3.0) * 10.0;
+                self.sprite(PULLEY, at, Vec2::splat(HEAD * (0.75 - small)), 0.0, tint);
+            }
+        }
+    }
+}

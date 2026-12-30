@@ -19,6 +19,13 @@ pub struct Input {
     pub target: [i32; 2],
     pub jump: bool,
     pub hook: bool,
+    /// Goes up when the button is pressed and when it is released, so it is odd while it is held.
+    pub fire: u8,
+    /// Counted in the same way
+    pub next_weapon: u8,
+    pub previous_weapon: u8,
+    /// The number of the weapon to take, or 0
+    pub wanted_weapon: u8,
 }
 
 impl Default for Input {
@@ -28,6 +35,10 @@ impl Default for Input {
             target: [0, -1],
             jump: false,
             hook: false,
+            fire: 0,
+            next_weapon: 0,
+            previous_weapon: 0,
+            wanted_weapon: 0,
         }
     }
 }

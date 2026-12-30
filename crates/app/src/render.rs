@@ -867,7 +867,6 @@ impl Renderer {
             let (view, clip) = scene.place(group);
             for layer in &group.layers {
                 if layer.tiles().is_some_and(|t| t.kind == TilesKind::Game) {
-                    self.draw_ingame(view, None);
                     middle = self.calls.len();
                 }
                 let opacity = opacity[is_physics(layer) as usize];

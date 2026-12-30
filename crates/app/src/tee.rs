@@ -3,7 +3,7 @@
 use crate::app::load_texture;
 use crate::canvas::Transform;
 use eframe::egui::*;
-use physics::{Core, HookState};
+use physics::{Core, HookState, Weapon};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Time, x, y and angle in turns
@@ -119,10 +119,17 @@ pub struct Look {
     pub position: Vec2,
     /// Between the last two ticks, like the position
     pub speed: f32,
+    /// The way of the last tick
+    pub moved: Vec2,
     /// Where it looks, with a length of 1
     pub direction: Vec2,
-    /// DDNet shows frozen tees as ninjas.
+    /// DDNet shows frozen tees as ninjas, without a weapon.
     pub frozen: bool,
+    pub weapon: Weapon,
+    /// Ticks since the last shot
+    pub since_shot: f32,
+    /// Changes all the time, to choose between pictures
+    pub random: usize,
     pub eyes: Eyes,
     pub in_air: bool,
 }
@@ -131,6 +138,82 @@ pub struct Pictures {
     game: TextureHandle,
     skin: TextureHandle,
     frozen: TextureHandle,
+    particles: TextureHandle,
+    extras: TextureHandle,
+}
+
+/// The angle of the hammer and the ninja sword while swinging
+const HAMMER_SWING: &[Frame] = &[
+    [0.0, 0.0, 0.0, -0.10],
+    [0.3, 0.0, 0.0, 0.25],
+    [0.4, 0.0, 0.0, 0.30],
+    [0.5, 0.0, 0.0, 0.25],
+    [1.0, 0.0, 0.0, -0.10],
+];
+const NINJA_SWING: &[Frame] = &[
+    [0.00, 0.0, 0.0, -0.25],
+    [0.10, 0.0, 0.0, -0.05],
+    [0.15, 0.0, 0.0, 0.35],
+    [0.42, 0.0, 0.0, 0.40],
+    [0.50, 0.0, 0.0, 0.35],
+    [1.00, 0.0, 0.0, -0.25],
+];
+
+/// How a weapon looks
+pub struct WeaponLook {
+    /// In game.png
+    pub part: [u8; 4],
+    pub size: f32,
+    /// From the middle of the tee
+    offset: Vec2,
+    /// The first of three pictures of the flash next to each other or below, and where it is
+    muzzle: Option<([u8; 4], Vec2)>,
+    /// The turn of the hand and its place, seen from the weapon
+    hand: Option<(f32, Vec2)>,
+}
+
+const fn weapon(part: [u8; 4], size: f32, x: f32, y: f32) -> WeaponLook {
+    WeaponLook {
+        part,
+        size,
+        offset: vec2(x, y),
+        muzzle: None,
+        hand: None,
+    }
+}
+
+/// By the order of [`Weapon::ALL`]
+pub const WEAPONS: [WeaponLook; 6] = [
+    weapon([2, 1, 4, 3], 96.0, 4.0, -20.0),
+    WeaponLook {
+        muzzle: Some(([8, 4, 4, 2], vec2(58.8752, 6.0))),
+        hand: Some((-3.0 * PI / 4.0, vec2(-15.0, 4.0))),
+        ..weapon([2, 4, 4, 2], 64.0, 32.0, 4.0)
+    },
+    WeaponLook {
+        muzzle: Some(([12, 6, 4, 2], vec2(83.3128, 6.0))),
+        hand: Some((-FRAC_PI_2, vec2(-5.0, 4.0))),
+        ..weapon([2, 6, 8, 2], 96.0, 24.0, -2.0)
+    },
+    WeaponLook {
+        hand: Some((-FRAC_PI_2, vec2(-4.0, 7.0))),
+        ..weapon([2, 8, 7, 2], 96.0, 24.0, -2.0)
+    },
+    weapon([2, 12, 7, 3], 92.0, 24.0, -2.0),
+    weapon([2, 10, 8, 2], 96.0, 0.0, 0.0),
+];
+
+/// The size of a part of game.png whose diagonal has a length
+pub fn fit(part: [u8; 4], diagonal: f32) -> Vec2 {
+    vec2(part[2] as f32, part[3] as f32).normalized() * diagonal
+}
+
+/// Pictures that are divided into squares
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sheet {
+    Game,
+    Particles,
+    Extras,
 }
 
 /// Where a part is at a time, as x, y and angle
@@ -198,6 +281,8 @@ impl Pictures {
             game: load("game"),
             skin: load("skins/default"),
             frozen: load("skins/x_ninja"),
+            particles: load("particles"),
+            extras: load("extras"),
         }
     }
 
@@ -206,6 +291,112 @@ impl Pictures {
         let squares = [32.0, 16.0];
         let white = Color32::WHITE;
         sprite(painter, &self.game, squares, part, at, size, angle, white);
+    }
+
+    /// Draws a part of a picture in the world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        (sheet, part): (Sheet, [u8; 4]),
+        at: Vec2,
+        size: Vec2,
+        angle: f32,
+        tint: Color32,
+    ) {
+        let (picture, squares) = match sheet {
+            Sheet::Game => (&self.game, [32.0, 16.0]),
+            Sheet::Particles => (&self.particles, [8.0; 2]),
+            Sheet::Extras => (&self.extras, [16.0; 2]),
+        };
+        let at = t.screen(at.into());
+        let size = size / t.scale();
+        sprite(painter, picture, squares, part, at, size, angle, tint);
+    }
+
+    /// Belongs behind the tee that holds it.
+    fn draw_weapon(&self, painter: &Painter, t: &Transform, look: &Look) {
+        let weapon = &WEAPONS[look.weapon as usize];
+        let direction = look.direction;
+        let mirrored = direction.x < 0.0;
+        let mut size = fit(weapon.part, weapon.size);
+        if mirrored {
+            size.y = -size.y;
+        }
+        let draw = |part, at, size, angle| {
+            let part = (Sheet::Game, part);
+            self.draw(painter, t, part, at, size, angle, Color32::WHITE);
+        };
+        let seconds = look.since_shot / physics::TICKS_PER_SECOND as f32;
+        let swing = match look.weapon {
+            Weapon::Hammer => Some(evaluate(HAMMER_SWING, (seconds * 5.0).clamp(0.0, 1.0))),
+            Weapon::Ninja => Some(evaluate(NINJA_SWING, (seconds * 2.0).clamp(0.0, 1.0))),
+            _ => None,
+        };
+        if let Some([_, _, turn]) = swing {
+            let turn = if mirrored { -turn } else { turn } * TAU;
+            let x = if mirrored { -weapon.offset.x } else { 0.0 };
+            let at = look.position + vec2(x, weapon.offset.y);
+            draw(weapon.part, at, size, turn - FRAC_PI_2);
+            if look.weapon == Weapon::Ninja && seconds <= 1.0 / 6.0 {
+                let part = [25, look.random as u8 % 3 * 4, 7, 4];
+                let way = match look.moved == Vec2::ZERO {
+                    true => vec2(1.0, 0.0),
+                    false => look.moved.normalized(),
+                };
+                let at = look.position - way * 40.0;
+                draw(part, at, fit(part, 160.0), way.angle());
+            }
+            return;
+        }
+        let recoil = match look.since_shot / 5.0 {
+            time @ ..1.0 => (time * PI).sin() * 10.0,
+            _ => 0.0,
+        };
+        let mut at = look.position + direction * (weapon.offset.x - recoil);
+        at.y += weapon.offset.y;
+        draw(weapon.part, at, size, direction.angle());
+        if let Some((mut part, offset)) = weapon.muzzle.filter(|_| look.since_shot < 5.0) {
+            part[0] += look.random as u8 % 3 * 4;
+            let y = if mirrored { offset.y } else { -offset.y };
+            let at = at + direction * offset.x + vec2(-direction.y, direction.x) * y;
+            // The flash is wider than its picture used to be.
+            let mut size = vec2(96.0, 64.0).normalized() * weapon.size;
+            size.x *= 4.0 / 3.0;
+            if mirrored {
+                size.y = -size.y;
+            }
+            draw(part, at, size, direction.angle());
+        }
+        if let Some((turn, offset)) = weapon.hand {
+            self.draw_hand(painter, t, look, at, direction, turn, offset);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_hand(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        look: &Look,
+        at: Vec2,
+        direction: Vec2,
+        turn: f32,
+        offset: Vec2,
+    ) {
+        let mirrored = direction.x < 0.0;
+        let turn = if mirrored { -turn } else { turn };
+        let y = if mirrored { -offset.y } else { offset.y };
+        let across = vec2(-direction.y, direction.x);
+        // The hand is one unit in front of that, as in DDNet.
+        let at = at + direction * (1.0 + offset.x) + across * y;
+        let size = Vec2::splat(20.0) / t.scale();
+        let angle = direction.angle() + turn;
+        for part in HAND {
+            let at = t.screen(at.into());
+            self.skin_sprite(painter, look, part, at, size, angle, Color32::WHITE);
+        }
     }
 
     /// Belongs behind all tees.
@@ -232,17 +423,9 @@ impl Pictures {
             self.game_sprite(painter, [2, 0, 1, 1], at(i as f32 * 24.0), size, angle);
         }
 
-        // The hand is 20 units in front of the middle, and one more as in DDNet.
-        let at = t.screen((look.position - direction * 21.0).into());
-        let turn = if direction.x > 0.0 {
-            FRAC_PI_2
-        } else {
-            -FRAC_PI_2
-        };
-        let size = Vec2::splat(20.0) / t.scale();
-        for part in HAND {
-            self.skin_sprite(painter, look, part, at, size, angle + turn, Color32::WHITE);
-        }
+        let turn = -FRAC_PI_2;
+        let at = look.position;
+        self.draw_hand(painter, t, look, at, -direction, turn, vec2(20.0, 0.0));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -256,7 +439,7 @@ impl Pictures {
         angle: f32,
         tint: Color32,
     ) {
-        let skin = if look.frozen {
+        let skin = if look.frozen || look.weapon == Weapon::Ninja {
             &self.frozen
         } else {
             &self.skin
@@ -265,6 +448,9 @@ impl Pictures {
     }
 
     pub fn draw_tee(&self, painter: &Painter, t: &Transform, core: &Core, look: &Look) {
+        if !look.frozen {
+            self.draw_weapon(painter, t, look);
+        }
         let (animation, time) = animation(core, look);
         let [body, back, front] = [0, 1, 2].map(|i| {
             let added = evaluate(animation[i], time);
@@ -339,6 +525,10 @@ mod tests {
                 speed,
                 direction: vec2(1.0, 0.0),
                 frozen: false,
+                weapon: Weapon::Gun,
+                since_shot: 100.0,
+                random: 0,
+                moved: Vec2::ZERO,
                 eyes: Eyes::Normal,
                 in_air,
             };

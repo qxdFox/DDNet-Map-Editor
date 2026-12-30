@@ -7,11 +7,11 @@ Everything a map contains is loaded, shown and saved again. These parts are stil
 Playing the map that is being edited, without starting DDNet: editor, local server and client in one,
 with DDNet's physics but without its network protocol.
 
-Done: a tee to play with, in `crates/app/src/play.rs`. And in `crates/physics`: movement, the hook, tees touching each other, and all tiles that work without weapons.
+Done: a tee to play with, in `crates/app/src/play.rs`. And in `crates/physics`: everything a map can do
+to tees, with all weapons and entities.
 It is a port of DDNet's own code with exactly the same results. Teero's fast physics cannot be used
 as they have no license.
 
-- The rest of the physics: weapons, and entities like lasers and draggers
 - The binds from the player's own DDNet settings, which are only read. So far the keys are fixed, and
   only the speed of the mouse comes from there.
 - Client commands: `bind`, `exec`, `toggle`, `+toggle` and whatever else common binds need

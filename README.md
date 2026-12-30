@@ -153,15 +153,17 @@ blends between them. Layers of the design that are hidden in the editor stay hid
 |---|---|
 | A, D | Walk |
 | Space | Jump |
+| Left mouse button | Shoot |
 | Right mouse button | Hook |
+| 1 to 5, mouse wheel | Choose a weapon |
 | K | Give up and start again |
-| Mouse wheel | Zoom |
+| + and - | Zoom |
 | Page Up | Map design or entities |
 | Escape | Menu with Continue, Respawn and Back to editor |
 | F5 or Ctrl + Shift + E | Back to editing |
 
-It moves exactly like in DDNet, and the mouse is as fast as in your DDNet settings. Weapons and
-entities like lasers and draggers do nothing yet. In coop, the others only see where you are, and what
+Movement, weapons, and entities like lasers and draggers work exactly like in DDNet. The speed of the
+mouse and the colors of lasers are from your DDNet settings. In coop, the others only see where you are, and what
 they change gets into your test as well.
 
 ## Mapping together

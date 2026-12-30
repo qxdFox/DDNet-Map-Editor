@@ -4,13 +4,15 @@
 use crate::app::Editor;
 use crate::camera::Camera;
 use crate::canvas::Transform;
+use crate::effects::{Effects, Order};
+use crate::items::{self, Colors};
 use crate::keybinds::Bind;
 use crate::render::{Paint, Scene, is_physics};
 use crate::tee::{self, Eyes, Pictures};
 use crate::widgets::{Button, Corners, Cut, Look};
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
-use physics::{Core, Game, Input, Race, TICKS_PER_SECOND};
+use physics::{Core, Game, Input, Race, TICKS_PER_SECOND, Weapon};
 use session::net::{Cursor, Tool};
 use std::time::{Duration, Instant};
 
@@ -29,10 +31,11 @@ struct Client {
     max_distance: f32,
     /// Behind the design and behind the entities
     backgrounds: [Color32; 2],
+    lasers: Colors,
 }
 
 /// DDNet stores colors as hue, saturation and lightness, with a byte for each.
-fn color(packed: u32) -> Color32 {
+pub fn color(packed: u32) -> Color32 {
     let [_, h, s, l] = packed.to_be_bytes().map(|b| b as f32 / 255.0);
     let strength = s * l.min(1.0 - l);
     let [r, g, b] = [0.0, 8.0, 4.0].map(|n| {
@@ -57,6 +60,7 @@ impl Client {
             sensitivity: number(config, "inp_mousesens", 200.0),
             max_distance: number(config, "cl_mouse_max_distance", 400.0),
             backgrounds: ["cl_background_color", "cl_background_entities_color"].map(background),
+            lasers: Colors::new(|name, default| number(config, name, default)),
         }
     }
 }
@@ -67,7 +71,11 @@ pub struct Play {
     /// The revision of the map that is played, and when it may be loaded again
     revision: (u64, Instant),
     /// How it was in the tick before, to draw what is between two of them
-    before: Option<Core>,
+    before: Vec<Option<Core>>,
+    input: Input,
+    effects: Effects,
+    /// When the effects were moved for the last time
+    drawn: Instant,
     /// When the next tick is due
     next: Instant,
     /// Where the player looks, seen from the tee
@@ -93,16 +101,19 @@ fn to_egui(v: physics::Vec2) -> Vec2 {
 
 impl Play {
     /// Runs all ticks that are due.
-    fn advance(&mut self, input: Input) {
+    fn advance(&mut self) {
         let now = Instant::now();
         if now > self.next + TICK * MAX_TICKS {
             self.next = now;
         }
         while self.next <= now {
             self.next += TICK;
-            self.before = self.game.core(ID).cloned();
-            self.game.set_input(ID, input);
+            self.before.clone_from(&self.game.world.cores);
+            self.game.set_input(ID, self.input);
             self.game.tick();
+            for event in &self.game.events {
+                self.effects.happen(*event, &self.game.collision);
+            }
         }
     }
 
@@ -112,22 +123,84 @@ impl Play {
         1.0 - (left.as_secs_f32() / TICK.as_secs_f32()).min(1.0)
     }
 
-    /// Where the tee and its hook are drawn
-    fn positions(&self) -> Option<[Vec2; 2]> {
-        let core = self.game.core(ID)?;
-        let now = [core.position, core.hook_position].map(to_egui);
-        let Some(before) = &self.before else {
+    fn before(&self, id: usize) -> Option<&Core> {
+        self.before.get(id)?.as_ref()
+    }
+
+    /// What is between the last two ticks, if it did not go further than a limit
+    fn between(&self, old: Vec2, new: Vec2, limit: f32) -> Vec2 {
+        match (new - old).length() <= limit {
+            true => old + (new - old) * self.progress(),
+            // Teleported
+            false => new,
+        }
+    }
+
+    /// Where a tee is drawn
+    fn position(&self, id: usize) -> Option<Vec2> {
+        let core = self.game.core(id)?;
+        let now = to_egui(core.position);
+        let Some(before) = self.before(id) else {
             return Some(now);
         };
-        let old = [before.position, before.hook_position].map(to_egui);
-        let amount = self.progress();
-        let between = |i: usize, limit: f32| match (now[i] - old[i]).length() <= limit {
-            true => old[i] + (now[i] - old[i]) * amount,
-            // Teleported
-            false => now[i],
-        };
         let speed = core.velocity.length().max(before.velocity.length());
-        Some([between(0, speed * 1.5 + 32.0), between(1, 200.0)])
+        let limit = speed * 1.5 + 32.0;
+        Some(self.between(to_egui(before.position), now, limit))
+    }
+
+    /// Where its hook is drawn
+    fn hook(&self, id: usize) -> Option<Vec2> {
+        let core = self.game.core(id)?;
+        if let Some(hooked) = core.hooked_player {
+            return self.position(hooked);
+        }
+        let now = to_egui(core.hook_position);
+        Some(match self.before(id) {
+            Some(before) => self.between(to_egui(before.hook_position), now, 200.0),
+            None => now,
+        })
+    }
+
+    /// All tees, with the own one last, as it is in front of the others
+    fn tees(&self) -> Vec<usize> {
+        let count = self.game.world.cores.len();
+        let mut ids: Vec<_> = (0..count)
+            .filter(|id| self.game.core(*id).is_some())
+            .collect();
+        ids.sort_by_key(|id| *id == ID);
+        ids
+    }
+
+    /// Everything of the game that is between the background and the foreground of the map
+    fn draw(&self, painter: &Painter, t: &Transform) {
+        self.effects.draw(painter, t, &self.pictures, Order::Trails);
+        let canvas = items::Canvas {
+            painter,
+            t,
+            pictures: &self.pictures,
+            game: &self.game,
+            progress: self.progress(),
+            team: self.game.team(ID),
+            colors: &self.client.lasers,
+        };
+        canvas.draw_items();
+        let tees = self.tees();
+        let look = |id| Some((self.game.core(id)?, self.look(id)?));
+        for id in &tees {
+            if let (Some((core, look)), Some(hook)) = (look(*id), self.hook(*id)) {
+                self.pictures.draw_hook(painter, t, core, &look, hook);
+            }
+        }
+        for (core, look) in tees.iter().filter_map(|id| look(*id)) {
+            self.pictures.draw_tee(painter, t, core, &look);
+        }
+    }
+
+    /// Counts presses and releases of a button, so that none is lost between two ticks.
+    fn press(counter: &mut u8, down: bool) {
+        if (*counter & 1 != 0) != down {
+            *counter = (*counter + 1) & 63;
+        }
     }
 }
 
@@ -150,7 +223,10 @@ impl Editor {
             document: self.doc.id,
             game,
             revision: (self.doc.session.revision(), Instant::now()),
-            before: None,
+            before: vec![],
+            input: Input::default(),
+            effects: Effects::new(),
+            drawn: Instant::now(),
             next: Instant::now(),
             aim: vec2(100.0, 0.0),
             client: Client::new(&config.unwrap_or_default()),
@@ -192,12 +268,10 @@ impl Editor {
         if self.pressed(Bind::Entities) {
             self.toggle_entities();
         }
-        let wheel = crate::widgets::wheel(&ctx);
         let zoom = self.pressed(Bind::ZoomIn) as i32 - self.pressed(Bind::ZoomOut) as i32;
         // The same steps as in DDNet
-        let steps = zoom as f32 + wheel;
-        if steps != 0.0 && !menu {
-            self.doc.camera.zoom_by(0.866025f32.powf(steps), [0.5; 2]);
+        if zoom != 0 && !menu {
+            self.doc.camera.zoom_by(0.866025f32.powi(zoom), [0.5; 2]);
         }
 
         let revision = self.doc.session.revision();
@@ -247,18 +321,35 @@ impl Editor {
         if !menu && ctx.input(|i| i.key_pressed(Key::K)) {
             play.game.kill(ID);
         }
-        let (left, right, jump, hook) = ctx.input(|i| {
+        let wheel = crate::widgets::wheel(&ctx);
+        ctx.input(|i| {
             let down = |key| focused && i.key_down(key);
-            let hook = focused && i.pointer.secondary_down();
-            (down(Key::A), down(Key::D), down(Key::Space), hook)
+            let input = &mut play.input;
+            input.direction = down(Key::D) as i32 - down(Key::A) as i32;
+            input.jump = down(Key::Space);
+            input.hook = focused && i.pointer.secondary_down();
+            input.target = [play.aim.x as i32, play.aim.y as i32];
+            Play::press(&mut input.fire, focused && i.pointer.primary_down());
+            let weapons = [
+                (Key::Num1, Weapon::Hammer),
+                (Key::Num2, Weapon::Gun),
+                (Key::Num3, Weapon::Shotgun),
+                (Key::Num4, Weapon::Grenade),
+                (Key::Num5, Weapon::Laser),
+            ];
+            let wanted = weapons.into_iter().find(|(key, _)| down(*key));
+            input.wanted_weapon = wanted.map_or(0, |(_, weapon)| weapon as u8 + 1);
+            let steps = if focused { wheel.round() as i32 } else { 0 };
+            for _ in 0..steps.unsigned_abs() {
+                let counter = match steps > 0 {
+                    true => &mut input.previous_weapon,
+                    false => &mut input.next_weapon,
+                };
+                *counter = (*counter + 2) & 63;
+            }
         });
-        play.advance(Input {
-            direction: right as i32 - left as i32,
-            target: [play.aim.x as i32, play.aim.y as i32],
-            jump,
-            hook,
-        });
-        if let Some([tee, _]) = play.positions() {
+        play.advance();
+        if let Some(tee) = play.position(ID) {
             play.position = tee;
         }
         self.doc.camera.position = play.position.into();
@@ -281,7 +372,6 @@ impl Editor {
         let renderer = self.renderer.clone();
         let mut renderer = renderer.lock().unwrap();
         renderer.update(self.doc.session.map(), &changes);
-        self.update_ingame(&mut renderer, &changes);
         renderer.begin_frame();
         let painter = ui.painter_at(window);
         let entities = self.settings.entities;
@@ -318,7 +408,8 @@ impl Editor {
             view: &|group| self.doc.camera.view(group, aspect),
             visible: &visible,
             show_detail: self.doc.show_detail,
-            show_ingame: true,
+            // The game draws them itself.
+            show_ingame: false,
             millis: self.doc.millis,
             window: pixels.into(),
         };
@@ -328,25 +419,38 @@ impl Editor {
         renderer.end_frame();
         drop(renderer);
 
-        let Some(play) = &self.play else { return };
+        let Some(play) = &mut self.play else { return };
+        let seconds = play.drawn.elapsed().as_secs_f32();
+        play.drawn = Instant::now();
+        play.effects.update(seconds, &play.game.collision);
+        let progress = play.progress();
+        play.effects.trails(&play.game, progress, seconds);
+        let play = &*play;
         let group = game_group.map(|g| g.props.clone()).unwrap_or_default();
         let t = Transform {
             view: self.doc.camera.view(&group, aspect),
             window,
         };
-        if let (Some(core), Some([tee, hook])) = (play.game.core(ID), play.positions()) {
-            let look = play.look(core, tee);
-            play.pictures.draw_hook(&painter, &t, core, &look, hook);
-            play.pictures.draw_tee(&painter, &t, core, &look);
-        }
+        play.draw(&painter, &t);
         show(in_front);
+        for order in [Order::Explosions, Order::General] {
+            play.effects.draw(&painter, &t, &play.pictures, order);
+        }
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
         if !play.menu {
             let points = window.width() / crate::camera::screen_size(aspect)[0];
             let at = window.center() + play.aim * points;
             let size = Vec2::splat(64.0) * points;
-            play.pictures
-                .game_sprite(&painter, [0, 4, 2, 2], at, size, 0.0);
+            let weapon = play.game.tee(ID).map(|t| t.weapons.active);
+            let part = match weapon {
+                Some(Weapon::Hammer) | None => [0, 0, 2, 2],
+                Some(Weapon::Gun) => [0, 4, 2, 2],
+                Some(Weapon::Shotgun) => [0, 6, 2, 2],
+                Some(Weapon::Grenade) => [0, 8, 2, 2],
+                Some(Weapon::Laser) => [0, 12, 2, 2],
+                Some(Weapon::Ninja) => [0, 10, 2, 2],
+            };
+            play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
         play.draw_time(&painter, window);
         if play.grabbed {
@@ -394,7 +498,20 @@ impl Editor {
         let value = DragValue::new(&mut self.settings.entities)
             .range(0..=100)
             .suffix("%");
-        ui.put(bar.cut_left(45.0), value);
+        let place = bar.cut_left(45.0);
+        ui.scope(|ui| {
+            // It touches the button.
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+            ] {
+                state.corner_radius = Corners::Right.into();
+            }
+            ui.put(place, value);
+        });
         bar.cut_left(5.0);
         let slider = Slider::new(&mut self.settings.entities, 0..=100).show_value(false);
         ui.spacing_mut().slider_width = 140.0;
@@ -411,33 +528,43 @@ impl Editor {
 }
 
 impl Play {
-    /// How the own tee looks right now
-    fn look(&self, core: &Core, position: Vec2) -> tee::Look {
-        let info = self.game.tee(ID);
-        let has = |what: fn(&physics::Tee) -> bool| info.is_some_and(what);
-        // DDNet's server decides about the eyes. Without attacks, the last action is the start.
-        let eyes = if has(|t| t.deep_frozen || t.live_frozen) {
+    /// How a tee looks right now
+    fn look(&self, id: usize) -> Option<tee::Look> {
+        let (core, info) = (self.game.core(id)?, self.game.tee(id)?);
+        let tick = self.game.tick;
+        let since_shot = info.weapons.shot_tick.map_or(i32::MAX / 2, |t| tick - t);
+        // DDNet's server decides about the eyes.
+        let eyes = if tick < info.pain_until || info.deep_frozen || info.live_frozen {
             Eyes::Pain
-        } else if has(|t| t.freeze_ticks > 0) || self.game.tick % 250 > 245 {
+        } else if info.freeze_ticks > 0 || since_shot.min(tick) % 250 > 245 {
             Eyes::Blink
         } else {
             Eyes::Normal
         };
-        let before = self.before.as_ref().map_or(core.velocity, |b| b.velocity);
+        let before = self.before(id);
+        let speed = before.map_or(core.velocity, |b| b.velocity);
+        let moved = before.map_or(core.velocity, |b| core.position - b.position);
         // Whole numbers are sent to the server.
-        let aim = vec2(self.aim.x.trunc(), self.aim.y.trunc());
+        let aim = match id == ID {
+            true => vec2(self.aim.x.trunc(), self.aim.y.trunc()),
+            false => core.input.target.map(|v| v as f32).into(),
+        };
         let below = physics::vec2(core.position.x, core.position.y + 16.0);
-        tee::Look {
-            position,
-            speed: before.mix(core.velocity, self.progress()).x,
+        Some(tee::Look {
+            position: self.position(id)?,
+            speed: speed.mix(core.velocity, self.progress()).x,
+            moved: to_egui(moved),
             direction: match aim == Vec2::ZERO {
                 true => vec2(1.0, 0.0),
                 false => aim.normalized(),
             },
-            frozen: has(|t| t.freeze_ticks > 0 || t.deep_frozen),
+            frozen: info.freeze_ticks > 0 || info.deep_frozen,
+            weapon: info.weapons.active,
+            since_shot: since_shot as f32 - 1.0 + self.progress(),
+            random: tick as usize,
             eyes,
             in_air: !self.game.collision.is_solid(below),
-        }
+        })
     }
 
     /// The time of the race, and how long the tee stays frozen

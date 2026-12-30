@@ -1,3 +1,4 @@
+use crate::entities::SIDES;
 use crate::math::{cos, round, sin, truncate};
 use crate::tile::{self, ROTATION_0, ROTATION_90, ROTATION_180, ROTATION_270};
 use crate::{Vec2, vec2};
@@ -90,6 +91,7 @@ pub struct SwitchTile {
     pub kind: u8,
     pub number: u8,
     pub delay: u8,
+    pub flags: u8,
 }
 
 /// A part of a closed door
@@ -184,6 +186,7 @@ impl Collision {
                     kind: c.index,
                     number: c.number,
                     delay: c.extra,
+                    flags: c.flags,
                 })
             }),
             tune: read(TilesKind::Tune).map(|c| convert(c, typed)),
@@ -244,6 +247,21 @@ impl Collision {
         })
     }
 
+    pub(crate) fn coordinates(&self, i: usize) -> [i32; 2] {
+        [i as i32 % self.width, i as i32 / self.width]
+    }
+
+    /// The index of a tile, if it is inside of the map
+    pub(crate) fn checked_tile(&self, [x, y]: [i32; 2]) -> Option<usize> {
+        let is_inside = (0..self.width).contains(&x) && (0..self.height).contains(&y);
+        is_inside.then_some((y * self.width + x) as usize)
+    }
+
+    pub fn tune_zone(&self, at: Vec2) -> u8 {
+        let zone = self.active_tile_at(at).map(|i| self.tune_tile(i));
+        zone.filter(|t| t.kind != 0).map_or(0, |t| t.number)
+    }
+
     pub fn middle(&self, i: usize) -> Vec2 {
         let (x, y) = (i % self.width as usize, i / self.width as usize);
         vec2(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0)
@@ -267,24 +285,12 @@ impl Collision {
                 if index != door || blocked {
                     continue;
                 }
-                let [x, y] = [i as i32 % self.width, i as i32 / self.width];
-                let sides = [
-                    [0, 1],
-                    [1, 1],
-                    [1, 0],
-                    [1, -1],
-                    [0, -1],
-                    [-1, -1],
-                    [-1, 0],
-                    [-1, 1],
-                ];
-                for (side, [dx, dy]) in sides.into_iter().enumerate() {
-                    let [x, y] = [x + dx, y + dy];
-                    if !(0..self.width).contains(&x) || !(0..self.height).contains(&y) {
+                let [x, y] = self.coordinates(i);
+                for (side, [dx, dy]) in SIDES.into_iter().enumerate() {
+                    let Some(at) = self.checked_tile([x + dx, y + dy]) else {
                         continue;
-                    }
+                    };
                     let short = tile::ENTITY_OFFSET + tile::LASER_SHORT;
-                    let at = (y * self.width + x) as usize;
                     let index = match layer {
                         0 => self.game[at].index,
                         1 => self.front_tile(at).index,
@@ -356,7 +362,7 @@ impl Collision {
     }
 
     /// Like [`Self::tile_at`], but without rounding first. The original uses both.
-    fn tile_below(&self, at: Vec2) -> usize {
+    pub(crate) fn tile_below(&self, at: Vec2) -> usize {
         self.tile_at_pixel(at.x as i32, at.y as i32)
     }
 

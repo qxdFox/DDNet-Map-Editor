@@ -20,7 +20,7 @@ If a map is different, `movement.exe 12` prints every tick of map 12, and so doe
 ## Whole games
 
 `tiles.cpp` does the same for everything that `tests/tiles.rs` checks: freeze, teleporters, switches,
-spawning and so on. It runs DDNet's complete server without a network. The test itself makes up the
+weapons, lasers, draggers and so on. It runs DDNet's complete server without a network. The test itself makes up the
 maps and the input, so nothing has to be written twice:
 
     mkdir -p cases/maps

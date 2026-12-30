@@ -15,6 +15,20 @@ pub struct Settings {
     pub hold_hook_when_teleported: bool,
     /// All tees are the first to pull others, no matter who spawned first.
     pub no_weak_hook: bool,
+    /// Weapons affect others.
+    pub hit: bool,
+    /// Lasers never hit who shot them, and shotguns pull towards the shooter.
+    pub old_laser: bool,
+    /// Hammering works while deep frozen.
+    pub deep_fly: bool,
+    pub destroy_bullets: bool,
+    pub destroy_lasers: bool,
+    /// The start takes the weapons.
+    pub reset_pickups: bool,
+    pub lose_weapons_when_teleported: bool,
+    pub dragger_range: i32,
+    pub plasma_range: i32,
+    pub plasma_per_second: i32,
     /// Everybody is in a team of their own.
     pub forced_solo: bool,
     /// Nobody can affect others at all.
@@ -40,6 +54,16 @@ impl Default for Settings {
             old_teleport_weapons: false,
             hold_hook_when_teleported: false,
             no_weak_hook: false,
+            hit: true,
+            old_laser: false,
+            deep_fly: true,
+            destroy_bullets: true,
+            destroy_lasers: false,
+            reset_pickups: false,
+            lose_weapons_when_teleported: false,
+            dragger_range: 700,
+            plasma_range: 700,
+            plasma_per_second: 3,
             forced_solo: false,
             solo_server: false,
         }
@@ -90,6 +114,16 @@ impl Settings {
             "sv_old_teleport_weapons" => self.old_teleport_weapons = flag()?,
             "sv_teleport_hold_hook" => self.hold_hook_when_teleported = flag()?,
             "sv_no_weak_hook" => self.no_weak_hook = flag()?,
+            "sv_hit" => self.hit = flag()?,
+            "sv_old_laser" => self.old_laser = flag()?,
+            "sv_deepfly" => self.deep_fly = flag()?,
+            "sv_destroy_bullets_on_death" => self.destroy_bullets = flag()?,
+            "sv_destroy_lasers_on_death" => self.destroy_lasers = flag()?,
+            "sv_reset_pickups" => self.reset_pickups = flag()?,
+            "sv_teleport_lose_weapons" => self.lose_weapons_when_teleported = flag()?,
+            "sv_dragger_range" => self.dragger_range = int(0)?.clamp(1, 99999),
+            "sv_plasma_range" => self.plasma_range = int(0)?.clamp(1, 99999),
+            "sv_plasma_per_sec" => self.plasma_per_second = int(0)?.clamp(0, 50),
             "sv_solo_server" => self.solo_server = flag()?,
             "sv_team" => self.forced_solo = int(0)? >= 3,
             _ => {}
@@ -102,6 +136,8 @@ impl Settings {
         match index {
             tile::NO_COLLISION => self.tunings[0].player_collision = 0.0,
             tile::NO_HOOKING => self.tunings[0].player_hooking = 0.0,
+            tile::OLD_LASER => self.old_laser = true,
+            tile::NO_HIT => self.hit = false,
             tile::ENDLESS_HOOK => self.endless_hook = true,
             _ => {}
         }

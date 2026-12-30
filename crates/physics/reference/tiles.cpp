@@ -12,11 +12,27 @@
 
 #include <generated/protocol.h>
 
+#include <algorithm>
+#include <bitset>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+// Some of what is compared is not public.
+#define private public
+#define protected public
 #include <game/server/entities/character.h>
+#include <game/server/entities/door.h>
+#include <game/server/entities/projectile.h>
 #include <game/server/gamecontext.h>
 #include <game/server/gamecontroller.h>
 #include <game/server/player.h>
 #include <game/server/teams.h>
+#undef private
+#undef protected
 #include <game/version.h>
 
 #include <cstdio>
@@ -141,6 +157,14 @@ int main(int argc, const char **argv)
 			aInputs[Id].m_TargetY = (int)aValues[4];
 			continue;
 		}
+		else if(!strcmp(aWhat, "weapon"))
+		{
+			aInputs[Id].m_Fire = (int)aValues[0];
+			aInputs[Id].m_NextWeapon = (int)aValues[1];
+			aInputs[Id].m_PrevWeapon = (int)aValues[2];
+			aInputs[Id].m_WantedWeapon = (int)aValues[3];
+			continue;
+		}
 		else if(!strcmp(aWhat, "kill"))
 		{
 			if(pCharacter)
@@ -205,10 +229,50 @@ int main(int argc, const char **argv)
 			const int State = pChr->m_DDRaceState == ERaceState::STARTED ? 1 : pChr->m_DDRaceState == ERaceState::FINISHED ? 3 : 0;
 			Add(State);
 			Add(State == 1 ? pChr->m_StartTime : 0);
+			Add(Core.m_ActiveWeapon);
+			int Got = 0;
+			for(int w = 0; w < NUM_WEAPONS; w++)
+				Got |= Core.m_aWeapons[w].m_Got << w;
+			Add(Got);
+			Add(pChr->m_ReloadTimer);
+			Add(Core.m_Jetpack);
+			Add(Core.m_HasTelegunGun << WEAPON_GUN | Core.m_HasTelegunGrenade << WEAPON_GRENADE | Core.m_HasTelegunLaser << WEAPON_LASER);
+			Add(Core.m_HammerHitDisabled << WEAPON_HAMMER | Core.m_ShotgunHitDisabled << WEAPON_SHOTGUN |
+				Core.m_GrenadeHitDisabled << WEAPON_GRENADE | Core.m_LaserHitDisabled << WEAPON_LASER);
+			Add(Core.m_Ninja.m_CurrentMoveTime);
+			Add(Core.m_Ninja.m_ActivationTick);
 			if(Watch)
-				printf("%d.%d pos %.0f %.0f vel %.4f %.4f freeze %d deep %d live %d jumped %d %d of %d checkpoint %d\n",
+				printf("%d.%d pos %.0f %.0f vel %.4f %.4f freeze %d deep %d live %d jumped %d %d of %d checkpoint %d weapon %d reload %d ninja %d hash %016llx\n",
 					pServer->Tick(), i, Core.m_Pos.x, Core.m_Pos.y, Core.m_Vel.x, Core.m_Vel.y, pChr->m_FreezeTime,
-					Core.m_DeepFrozen, Core.m_LiveFrozen, Core.m_Jumped, Core.m_JumpedTotal, Core.m_Jumps, pChr->m_TeleCheckpoint);
+					Core.m_DeepFrozen, Core.m_LiveFrozen, Core.m_Jumped, Core.m_JumpedTotal, Core.m_Jumps, pChr->m_TeleCheckpoint,
+					Core.m_ActiveWeapon, pChr->m_ReloadTimer, Core.m_Ninja.m_CurrentMoveTime, (unsigned long long)s_Hash);
+		}
+		// Doors are only a line to look at.
+		std::vector<CEntity *> avpEntities[3];
+		const int aTypes[3] = {CGameWorld::ENTTYPE_PROJECTILE, CGameWorld::ENTTYPE_LASER, CGameWorld::ENTTYPE_PICKUP};
+		for(int t = 0; t < 3; t++)
+		{
+			CGameWorld::CEntityIterator Iterator(&pGame->m_World, aTypes[t]);
+			while(CEntity *pEntity = Iterator.Next())
+				if(!dynamic_cast<CDoor *>(pEntity))
+					avpEntities[t].push_back(pEntity);
+		}
+		if(Watch)
+			printf("%d.0 pos entities %d %d %d\n", pServer->Tick(), (int)avpEntities[0].size(), (int)avpEntities[1].size(), (int)avpEntities[2].size());
+		for(int t = 0; t < 3; t++)
+		{
+			for(CEntity *pEntity : avpEntities[t])
+			{
+				Add(pEntity->m_Pos);
+				if(t == 0)
+				{
+					auto *pProjectile = (CProjectile *)pEntity;
+					Add(pProjectile->m_Direction);
+					Add(pProjectile->m_StartTick);
+				}
+				if(Watch && t < 2)
+					printf("%d.0 pos %s %.2f %.2f\n", pServer->Tick(), t ? "laser" : "bullet", pEntity->m_Pos.x, pEntity->m_Pos.y);
+			}
 		}
 		for(auto &Switcher : pGame->Switchers())
 			Add(Switcher.m_aStatus[0]);
