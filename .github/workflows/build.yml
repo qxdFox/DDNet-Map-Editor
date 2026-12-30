@@ -37,7 +37,8 @@ jobs:
         include:
           - { name: Windows, os: windows-latest }
           - { name: macOS, os: macos-latest }
-          - { name: Linux, os: ubuntu-latest }
+          # The oldest one there is, as the editor does not start on systems with an older glibc.
+          - { name: Linux, os: ubuntu-22.04 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,6 +49,9 @@ jobs:
 
       # Keeps the compiled dependencies for the next run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # What was compiled on a newer system must not be used on an older one.
+          key: ${{ matrix.os }}
 
       # For playing sounds
       - name: Install the audio library
@@ -69,6 +73,13 @@ jobs:
         id: build
         if: ${{ !cancelled() }}
         run: cargo build --release --locked -p ddnet-map-editor
+
+      - name: Check that the editor starts on older systems
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          needed=$(objdump -T target/release/ddnet-map-editor | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "Needs $needed"
+          [ "$(printf '%s\n' "$needed" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
 
       # Without any libraries of the system, so that it runs on every server.
       - name: Build the relay
