@@ -166,6 +166,11 @@ impl Editor {
         ui.separator();
 
         ui.strong("View");
+        let response = checkbox(ui, &mut settings.zoom_to_cursor, "Zoom to the cursor");
+        tip(
+            response,
+            "Zoom to where the mouse is. Without this, the view zooms into the middle of the screen, as in DDNet.",
+        );
         grid("view").show(ui, |ui| {
             for (label, value, text) in [
                 (
@@ -210,6 +215,7 @@ impl Editor {
                 reopen_maps: new.reopen_maps,
                 dark_mode: new.dark_mode,
                 scale: new.scale,
+                zoom_to_cursor: new.zoom_to_cursor,
                 zoom_speed: new.zoom_speed,
                 move_speed: new.move_speed,
                 coop_port: new.coop_port,

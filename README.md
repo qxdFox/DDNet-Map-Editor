@@ -125,6 +125,7 @@ Unsaved changes are written to `auto` in the editor's data folder every five min
 (`%APPDATA%\DDNet Map Editor` on Windows), with the last ten kept for each map.
 
 **Settings > More settings** has dark mode, the size of the interface, how fast the view zooms and moves,
+whether it zooms to the cursor or into the middle of the screen (as in DDNet),
 autosaves, opening the last maps at the start, the name and port for coop, and all keybinds. Each action can
 have two keys, and those that are used twice are red. Everything is remembered in `settings.cfg` in the data
 folder. At the first start, the name is taken from DDNet's own settings, which are only read.

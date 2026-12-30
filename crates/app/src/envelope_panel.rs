@@ -766,6 +766,10 @@ impl Editor {
             (mouse.x - area.left()) / area.width(),
             (area.bottom() - mouse.y) / area.height(),
         ];
+        let anchor = match self.settings.zoom_to_cursor {
+            true => anchor,
+            false => [0.5; 2],
+        };
         if let (Some(view), true) = (&mut self.doc.envelopes.view, steps != 0.0) {
             let axis = shift as usize;
             view.zoom_by(axis, 1.1f64.powf(-steps as f64), anchor[axis] as f64);

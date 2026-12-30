@@ -358,7 +358,10 @@ impl Editor {
         let Some(mouse) = response.hover_pos() else {
             return;
         };
-        let anchor = ((mouse - window.min) / window.size()).into();
+        let anchor = match self.settings.zoom_to_cursor {
+            true => ((mouse - window.min) / window.size()).into(),
+            false => [0.5; 2],
+        };
         let wheel = wheel(&ctx);
         let zoom_speed = self.settings.zoom_speed as f32 / 100.0;
         if wheel != 0.0 {

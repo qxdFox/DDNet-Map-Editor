@@ -32,6 +32,8 @@ pub struct Settings {
     pub autosave_count: u32,
     /// Size of the interface in percent
     pub scale: u32,
+    /// Whether the point under the mouse stays in place, and not the middle of the window
+    pub zoom_to_cursor: bool,
     /// How fast the wheel and the keys zoom, in percent
     pub zoom_speed: u32,
     /// How far the keys move the view, in percent
@@ -55,6 +57,7 @@ impl Default for Settings {
             autosave_minutes: 5,
             autosave_count: 10,
             scale: 100,
+            zoom_to_cursor: true,
             zoom_speed: 100,
             move_speed: 100,
             // Not the name of the user account, as that is often a real name.
@@ -73,7 +76,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 15] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 16] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -93,6 +96,7 @@ impl Settings {
                 "scale",
                 Number(&mut self.scale, SCALES[0]..=SCALES[SCALES.len() - 1]),
             ),
+            ("zoom_to_cursor", Switch(&mut self.zoom_to_cursor)),
             ("zoom_speed", Number(&mut self.zoom_speed, 25..=400)),
             ("move_speed", Number(&mut self.move_speed, 25..=400)),
             (NAME, Text(&mut self.coop_name)),
