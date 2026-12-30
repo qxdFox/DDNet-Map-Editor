@@ -38,8 +38,8 @@ pub struct SeenTee {
     /// Where its hook is, if it is shown
     pub hook: Option<Vec2>,
     pub has_jumps: bool,
-    /// Whether it presses the key to jump
-    pub holds_jump: bool,
+    /// The keys of the player, also while it is frozen: where to go, and whether to jump
+    pub keys: (i8, bool),
     pub in_air: bool,
     pub is_frozen: bool,
     /// Unless it is only in deep freeze, which does not end
@@ -105,6 +105,15 @@ impl Game {
         }
     }
 
+    /// Where the keys of a player tell the tee to go, and whether to jump. A frozen tee does not
+    /// follow them.
+    pub fn keys(&self, id: usize) -> (i8, bool) {
+        let player = self.players.get(id).and_then(Option::as_ref);
+        player.map_or((0, false), |p| {
+            (p.input.direction.signum() as i8, p.input.jump)
+        })
+    }
+
     /// How long a tee stays frozen, unless it is not or it does not end
     pub fn frozen_for(&self, id: usize) -> Option<Freeze> {
         let tee = self.tee(id)?;
@@ -152,7 +161,7 @@ impl Game {
             target: core.input.target,
             hook: (!hides).then(|| hooked.map_or(core.hook_position, |c| c.position)),
             has_jumps: core.jumped & 2 == 0,
-            holds_jump: core.jumped & 1 != 0,
+            keys: self.keys(id),
             in_air: self.is_in_air(core),
             is_frozen: tee.freeze_ticks > 0 || tee.deep_frozen,
             freeze: self.frozen_for(id),

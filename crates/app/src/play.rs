@@ -353,13 +353,16 @@ impl Play {
             }
         }
         for id in tees {
-            if let Some((core, look)) = look(id) {
+            if let Some((_, look)) = look(id) {
                 let own = self.own(id);
                 let name = names.iter().find(|n| n.0 == id && own.is_none());
                 let name = name.map(|(_, name)| (name.as_str(), Color32::WHITE));
                 let (direction, jumps) = match own {
                     Some(own) => client.keys(own),
-                    None => (core.direction, core.jumped & 1 != 0),
+                    None => {
+                        let (direction, jumps) = self.game.keys(id);
+                        (direction as i32, jumps)
+                    }
                 };
                 let keys = name_plate::keys(direction, jumps);
                 let is_own = own == Some(client.active());

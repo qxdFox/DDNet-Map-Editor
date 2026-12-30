@@ -1,4 +1,5 @@
 //! What is above a tee: its name and the keys that are pressed. This follows `nameplates.cpp`.
+//! Unlike in DDNet, the keys of others are also shown while they are frozen.
 
 use crate::camera::screen_size;
 use crate::canvas::Transform;

@@ -68,7 +68,7 @@ impl Moment<'_> {
         let mut core = Core::new(new.position);
         core.velocity = new.velocity;
         core.direction = new.direction as i32;
-        core.jumped = new.holds_jump as u8 | (!new.has_jumps as u8) << 1;
+        core.jumped = if new.has_jumps { 0 } else { 2 };
         if new.hook.is_some() {
             core.hook_state = HookState::Flying;
         }
@@ -206,10 +206,10 @@ impl Watched {
         for (tee, (_, look, _)) in &tees {
             bars.draw(painter, t, &self.pictures, look.position, tee.freeze);
         }
-        for (tee, (core, look, _)) in &tees {
+        for (tee, (_, look, _)) in &tees {
             let name = names.iter().find(|n| n.0 == tee.id as usize);
             let name = name.map(|(_, name, color)| (name.as_str(), *color));
-            let keys = name_plate::keys(core.direction, core.jumped & 1 != 0);
+            let keys = name_plate::keys(tee.keys.0 as i32, tee.keys.1);
             let pictures = &self.pictures;
             plates.draw(painter, t, pictures, look.position, name, keys, false);
         }

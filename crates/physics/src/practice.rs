@@ -443,12 +443,20 @@ mod tests {
     fn it_is_known_how_long_a_tee_stays_frozen() {
         let mut game = game();
         assert_eq!(game.frozen_for(0), None);
+        let right = Input {
+            direction: 1,
+            ..Input::default()
+        };
+        game.set_input(0, right);
         game.freeze(0);
         let all = game.tee(0).unwrap().freeze_ticks;
         let left = |game: &Game| game.frozen_for(0).map(|f| (f.left, f.is_inside));
         assert_eq!(left(&game), Some((255, false)));
         (0..all / 2).for_each(|_| game.tick());
         assert!((120..135).contains(&left(&game).unwrap().0));
+        // It stands still, but the keys are still known.
+        assert_eq!(game.core(0).unwrap().direction, 0);
+        assert_eq!(game.keys(0), (1, false));
         (0..all / 2).for_each(|_| game.tick());
         assert_eq!(left(&game), None);
         // Deep freeze does not end.
