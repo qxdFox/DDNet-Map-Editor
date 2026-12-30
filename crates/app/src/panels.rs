@@ -1382,16 +1382,21 @@ impl Editor {
         } else if !self.brush.is_empty() {
             "Left mouse button paints, with Shift it fills an area. Right click clears the brush."
         } else {
-            "Drag to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer. Hold right click to move your tee."
+            "Drag to create a brush, Space picks tiles. Right click moves your tee, with Ctrl it selects a layer."
         };
         let painter = ui.painter().with_clip_rect(bar);
         let lay_out = |size| {
             let font = FontId::proportional(size);
-            painter.layout(text.to_owned(), font, Color32::WHITE, bar.width() - 3.0)
+            let width = bar.width() - 3.0;
+            let mut job =
+                eframe::egui::text::LayoutJob::simple(text.to_owned(), font, Color32::WHITE, width);
+            // More would not fit into the bar. The rest ends with dots.
+            job.wrap.max_rows = 2;
+            painter.layout_job(job)
         };
         let mut line = lay_out(10.0);
         if line.rows.len() > 1 {
-            line = lay_out(7.0);
+            line = lay_out(6.0);
         }
         let at = bar.left_center() + vec2(1.5, -line.size().y / 2.0);
         painter.galley(at, line, Color32::WHITE);
