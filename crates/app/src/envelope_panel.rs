@@ -1078,10 +1078,7 @@ impl Editor {
                     ui.set_width(70.0);
                     let current = envelope.points[point].curve;
                     for (curve, name) in CURVES.iter().enumerate() {
-                        if ui
-                            .selectable_label(current == curve as i32, *name)
-                            .clicked()
-                        {
+                        if ui.choice(current == curve as i32, *name).clicked() {
                             self.set_curve(envelope, point, curve as i32);
                             ui.close();
                         }

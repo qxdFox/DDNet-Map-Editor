@@ -1,6 +1,7 @@
 //! The look of DDNet's editor: sizes, colors and buttons.
 
 use eframe::egui::*;
+use std::sync::Arc;
 
 /// All sizes are for a window height of 600, like in DDNet, and scale with the window.
 pub const DESIGN_HEIGHT: f32 = 600.0;
@@ -197,6 +198,47 @@ pub fn is_free(response: &Response) -> bool {
     response.contains_pointer() && response.hovered()
 }
 
+/// Behind what is chosen in menus and popups
+pub fn chosen_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 0, 0, 128)
+}
+
+/// Entries that are red when they are chosen. Those of egui have the color of selected text.
+pub trait Choice {
+    fn choice(&mut self, chosen: bool, text: impl Into<WidgetText>) -> Response;
+
+    fn choice_value<V: PartialEq>(
+        &mut self,
+        current: &mut V,
+        value: V,
+        text: impl Into<WidgetText>,
+    ) -> Response;
+}
+
+impl Choice for Ui {
+    fn choice(&mut self, chosen: bool, text: impl Into<WidgetText>) -> Response {
+        let mut button = eframe::egui::Button::selectable(chosen, text.into());
+        if chosen {
+            button = button.fill(chosen_color());
+        }
+        self.add(button)
+    }
+
+    fn choice_value<V: PartialEq>(
+        &mut self,
+        current: &mut V,
+        value: V,
+        text: impl Into<WidgetText>,
+    ) -> Response {
+        let mut response = self.choice(*current == value, text);
+        if response.clicked() && *current != value {
+            *current = value;
+            response.mark_changed();
+        }
+        response
+    }
+}
+
 /// Whether a row of a list has to be shown. Long lists are mostly scrolled out of view, but a row has
 /// to stay as long as its popup is open. A few more rows on both sides are there before they come into
 /// view.
@@ -305,6 +347,14 @@ pub fn outline_text(ctx: &Context, background: LayerId, skip: usize) {
     });
 }
 
+/// Whether something is drawn behind the letters, like the color of selected text
+fn has_background(row: &epaint::text::PlacedRow) -> bool {
+    let (mesh, letters) = (&row.visuals.mesh, &row.visuals.glyph_vertex_range);
+    // egui adds it before the letters, but with vertices after theirs.
+    let first = mesh.indices.first();
+    first.is_some_and(|i| !letters.contains(&(*i as usize)))
+}
+
 fn add_outline(shape: &mut Shape, pixel: f32) {
     let text = match shape {
         Shape::Text(text) => text,
@@ -319,9 +369,21 @@ fn add_outline(shape: &mut Shape, pixel: f32) {
         .map_or(0.0, |s| s.format.font_id.size);
     // DDNet's outline gets thicker at 18 pixels.
     let width = if size / pixel >= 17.9 { 2.0 } else { 1.0 } * pixel;
+    let mut plain = text.clone();
+    // Only the letters get an outline. What is behind selected ones would add up to a solid color.
+    if plain.galley.rows.iter().any(has_background) {
+        let galley = Arc::make_mut(&mut plain.galley);
+        for row in galley.rows.iter_mut().filter(|r| has_background(r)) {
+            let visuals = &mut Arc::make_mut(&mut row.row).visuals;
+            let letters = visuals.glyph_vertex_range.clone();
+            let indices = &mut visuals.mesh.indices;
+            indices.retain(|i| letters.contains(&(*i as usize)));
+            visuals.glyph_index_start = 0;
+        }
+    }
     let mut shapes = Vec::with_capacity(9);
     for i in 0..8 {
-        let mut copy = text.clone();
+        let mut copy = plain.clone();
         copy.pos += Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * width;
         // About three of the copies overlap next to an edge, which gives DDNet's 30%.
         copy.override_text_color = Some(Color32::from_black_alpha(32));
@@ -440,7 +502,8 @@ pub fn setup(ctx: &Context) {
         // DDNet does not make light text bolder.
         visuals.text_alpha_from_coverage = epaint::AlphaFromCoverage::Linear;
         visuals.override_text_color = Some(Color32::WHITE);
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+        // Behind selected text, as in DDNet
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 128);
         let w = &mut visuals.widgets;
         for (state, alpha) in [
             (&mut w.inactive, 70),

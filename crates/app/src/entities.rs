@@ -3,7 +3,7 @@
 use crate::app::Editor;
 use crate::assets;
 use crate::automap::choice;
-use crate::widgets::{checkbox, set_tooltip};
+use crate::widgets::{Choice, checkbox, set_tooltip};
 use ddmap::{Id, Layer};
 use eframe::egui::Ui;
 use session::brush::{Brush, Rules};
@@ -81,7 +81,7 @@ impl Editor {
         let name = format!("Entities: {}", self.entities.name);
         let response = choice(ui, &name, |ui| {
             for name in assets::entities() {
-                let button = ui.selectable_label(name == self.entities.name, &name);
+                let button = ui.choice(name == self.entities.name, &name);
                 if button.clicked() {
                     chosen = Some(name);
                 }

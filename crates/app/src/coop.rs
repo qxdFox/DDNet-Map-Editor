@@ -590,9 +590,10 @@ impl Editor {
                         .then_some(cursor.position)
                         .or(jump);
                     let own = coop.id.is_some() && cursor.view.following == coop.id;
-                    let look = Button::new("Follow")
-                        .small()
-                        .selected(followed == Some(*id));
+                    let mut look = Button::new("Follow").small();
+                    if followed == Some(*id) {
+                        look = look.fill(crate::widgets::chosen_color());
+                    }
                     // Nobody would decide where to look if both followed each other.
                     if ui.add_enabled(!coop.leads_back(*id), look).clicked() {
                         follow = Some(*id);

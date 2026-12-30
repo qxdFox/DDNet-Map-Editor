@@ -5,7 +5,7 @@ use crate::assets;
 use crate::keybinds::{BINDS, Bind, Chord, Info, Keybinds};
 use crate::list_search::matches;
 use crate::settings::{NAME_LENGTH, SCALES, Settings};
-use crate::widgets::{Button, Corners, Cut, Look, checkbox, set_tooltip};
+use crate::widgets::{Button, Choice, Corners, Cut, Look, checkbox, set_tooltip};
 use eframe::egui::{
     Align2, Color32, Context, DragValue, Event, EventFilter, FontId, Grid, Key, PointerButton,
     Response, ScrollArea, Sense, TextEdit, Ui, Window, vec2,
@@ -90,8 +90,8 @@ impl Editor {
                 ui.set_width(WIDTH);
                 ui.horizontal(|ui| {
                     let tab = &mut self.more_settings.tab;
-                    ui.selectable_value(tab, Tab::General, "General");
-                    ui.selectable_value(tab, Tab::Keybinds, "Keybinds");
+                    ui.choice_value(tab, Tab::General, "General");
+                    ui.choice_value(tab, Tab::Keybinds, "Keybinds");
                 });
                 ui.separator();
                 match self.more_settings.tab {
@@ -160,7 +160,7 @@ impl Editor {
             ui.label("Interface size");
             for scale in SCALES {
                 let text = format!("{scale}%");
-                ui.selectable_value(&mut settings.scale, scale, text);
+                ui.choice_value(&mut settings.scale, scale, text);
             }
         });
         ui.separator();

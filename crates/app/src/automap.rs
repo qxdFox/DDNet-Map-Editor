@@ -2,7 +2,7 @@
 
 use crate::app::Editor;
 use crate::assets;
-use crate::widgets::set_tooltip;
+use crate::widgets::{Choice, set_tooltip};
 use ddmap::{Automapper, Id, Image, Layer, LayerContent, Tiles, TilesKind};
 use eframe::egui::containers::menu::{MenuState, SubMenuButton};
 use eframe::egui::{Button, DragValue, Grid, Response, ScrollArea, Ui};
@@ -126,7 +126,7 @@ fn show_options(
             ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                 let names = configs.iter().map(|c| c.name.as_str());
                 for (i, name) in (-1..).zip(std::iter::once("None").chain(names)) {
-                    chosen |= ui.selectable_value(&mut new.config, i, name).clicked();
+                    chosen |= ui.choice_value(&mut new.config, i, name).clicked();
                 }
             });
             chosen
@@ -138,7 +138,7 @@ fn show_options(
             let mut chosen = false;
             let names = REFERENCES.iter().enumerate().map(|(i, r)| (Some(i), r.0));
             for (value, name) in std::iter::once((None, "None")).chain(names) {
-                chosen |= ui.selectable_value(reference, value, name).clicked();
+                chosen |= ui.choice_value(reference, value, name).clicked();
             }
             chosen
         });
@@ -163,7 +163,7 @@ fn show_options(
                 action = Action::Run;
             }
             if new.seed != 0 {
-                let automatic = ui.selectable_label(new.flags & AUTOMATIC != 0, "A");
+                let automatic = ui.choice(new.flags & AUTOMATIC != 0, "A");
                 if automatic.hovered() {
                     let text = "Automatically run the automapper after modifications.";
                     set_tooltip(ui.ctx(), text);

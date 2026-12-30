@@ -144,7 +144,7 @@ impl Editor {
                         "[{tile_info_hex}] Show tile information in hexadecimal.",
                     ),
                 ] {
-                    let choice = ui.selectable_value(&mut self.tile_info, info, text);
+                    let choice = ui.choice_value(&mut self.tile_info, info, text);
                     if choice.hovered() {
                         set_tooltip(ui.ctx(), tooltip);
                     }
@@ -470,7 +470,7 @@ impl Editor {
                     "These borders represent what will be shown in the menu.",
                 ),
             ] {
-                let item = ui.selectable_label(self.doc.proof.mode == mode, name);
+                let item = ui.choice(self.doc.proof.mode == mode, name);
                 if item.hovered() {
                     set_tooltip(ui.ctx(), tooltip);
                 }
@@ -912,7 +912,7 @@ impl Editor {
                 list.show(ui, |ui| {
                     let none = std::iter::once((None, "None"));
                     for (id, name) in none.chain(files.iter().map(|f| (Some(f.0), f.1))) {
-                        if ui.selectable_label(same == Some(id), name).clicked() {
+                        if ui.choice(same == Some(id), name).clicked() {
                             chosen = Some(id);
                         }
                     }
@@ -1032,7 +1032,7 @@ impl Editor {
         let response = crate::automap::choice(ui, &name, |ui| {
             for (name, index) in CHOICES {
                 if ui
-                    .selectable_label(made.is_some_and(|m| m.1 == index), name)
+                    .choice(made.is_some_and(|m| m.1 == index), name)
                     .clicked()
                 {
                     chosen = Some(index);
@@ -1137,9 +1137,9 @@ impl Editor {
                 .id_salt("images")
                 .max_height(70.0)
                 .show(ui, |ui| {
-                    ui.selectable_value(&mut p.image, None, "None");
+                    ui.choice_value(&mut p.image, None, "None");
                     for (id, name) in images {
-                        ui.selectable_value(&mut p.image, Some(id), name);
+                        ui.choice_value(&mut p.image, Some(id), name);
                     }
                 });
         }
@@ -1151,9 +1151,9 @@ impl Editor {
                 .id_salt("sounds")
                 .max_height(70.0)
                 .show(ui, |ui| {
-                    ui.selectable_value(&mut sound, None, "None");
+                    ui.choice_value(&mut sound, None, "None");
                     for s in sounds {
-                        ui.selectable_value(&mut sound, Some(s.id), &s.name);
+                        ui.choice_value(&mut sound, Some(s.id), &s.name);
                     }
                 });
             if sound != old {
