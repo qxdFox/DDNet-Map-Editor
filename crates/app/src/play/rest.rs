@@ -1,26 +1,33 @@
 //! Goes back and forth between testing and editing. The game goes on in the editor, without keys,
 //! where its tee can be carried around with the mouse.
 
-use super::{MAX_TICKS, Play, TICK, early};
+use super::{MAX_TICKS, Play, TICK, TeeName};
 use crate::app::Editor;
 use crate::canvas::Transform;
-use crate::effects::Order;
-use crate::freeze_bar::FreezeBars;
+use crate::coop::peer_color;
 use crate::keybinds::Bind;
 use client::{Client, Controls};
 use eframe::egui::{Painter, PointerButton, Pos2, Rect, Response, pos2, vec2};
-use std::time::Instant;
+use physics::{Act, NextMap, TICKS_PER_SECOND, playable};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How much of the last movement decides how fast a tee is thrown
+const SWING: Duration = Duration::from_millis(80);
 
 /// The test of a map while it is edited
 #[derive(Default)]
 pub struct Rest {
     game: Option<Box<Play>>,
+    /// The map for a new game, while it is read
+    reading: Option<NextMap>,
     /// Where the tee has to go, as soon as there is a game
     at: Option<physics::Vec2>,
-    /// Where it looks, if it needs a new game
-    aim: Option<[f32; 2]>,
-    /// Whether the mouse holds the tee
+    /// Whether the mouse holds the tee, and where it was in the last moments
     is_held: bool,
+    swing: VecDeque<(Instant, physics::Vec2)>,
+    /// When the others heard about it for the last time
+    sent: Option<Instant>,
 }
 
 impl Rest {
@@ -31,26 +38,49 @@ impl Rest {
     }
 
     pub(super) fn aim(&self) -> Option<[f32; 2]> {
-        let resting = |play: &Play| Some(play.resting.as_ref()?.aim[0]);
-        self.aim.or_else(|| resting(self.game.as_ref()?))
+        Some(self.game.as_ref()?.resting.as_ref()?.aim[0])
+    }
+
+    /// The game, if it is the one of the others
+    pub(super) fn together(&mut self) -> Option<&mut Play> {
+        let game = self.game.as_deref_mut();
+        game.filter(|p| p.together.is_some())
+    }
+
+    pub fn is_together(&self) -> bool {
+        self.game.as_ref().is_some_and(|p| p.together.is_some())
+    }
+
+    pub(super) fn take_game(&mut self) -> Option<Play> {
+        self.game.take().map(|p| *p)
+    }
+
+    /// Goes on with the game of the others. A new one has no controls yet, and the numbers of
+    /// shots start again.
+    pub(super) fn go_on_with(&mut self, mut play: Play, is_new: bool) {
+        let aim = play.resting.as_ref().map(|c| c.aim).filter(|_| !is_new);
+        play.resting = Some(Controls::looking(aim.unwrap_or([[100.0, 0.0]; 2])));
+        self.game = Some(Box::new(play));
+    }
+
+    /// Where the tee is held, and how fast it moves there, in units per tick
+    fn carried(&self) -> Option<(physics::Vec2, physics::Vec2)> {
+        let ((first, from), (_, at)) = (self.swing.front()?, self.swing.back()?);
+        // The last frame can be long ago if the mouse did not move.
+        let ticks = first.elapsed().as_secs_f32() * TICKS_PER_SECOND as f32;
+        Some((*at, (*at - *from) * (1.0 / ticks.max(1.0))))
     }
 }
 
 impl Play {
-    /// In coop, the others go on without this tee, so that it needs another game.
+    /// In coop, it stays part of the test of the others.
     pub(super) fn rest(mut self, controls: Controls) -> Rest {
-        if self.together.is_some() {
-            let at = self.state(self.ids[0]).map(|s| s.tee.position);
-            return Rest {
-                at,
-                aim: Some(controls.aim[0]),
-                ..Rest::default()
-            };
-        }
         self.resting = Some(controls);
         self.sounds.stop();
         self.ahead.clear();
         self.states.clear();
+        self.fast_input = [0.0; 2];
+        self.is_outdated = true;
         self.next = Instant::now() + TICK;
         self.set_free(false);
         Rest {
@@ -69,19 +99,19 @@ impl Play {
     }
 
     /// Runs all ticks that are due, while nobody plays.
-    fn go_on(&mut self, client: &mut Client, held_at: Option<physics::Vec2>) {
+    fn go_on(&mut self, client: &mut Client, carried: Option<Act>) {
         let now = Instant::now();
         if now > self.next + TICK * MAX_TICKS {
             self.next = now;
         }
         while self.next <= now {
             self.next += TICK;
+            if let Some(act) = &carried {
+                self.game.act(self.ids[0], act);
+            }
             let inputs = self.resting.as_ref().map(Controls::still);
             self.tick(client, inputs.unwrap_or_default());
             self.go_to_start();
-            if let Some(at) = held_at {
-                self.game.teleport_tee(self.ids[0], at);
-            }
         }
     }
 
@@ -105,23 +135,14 @@ impl Play {
         let collision = Some(&self.game.collision);
         self.effects.shows_freezing = client.variables.is_on("cl_freeze_stars");
         self.effects.update(seconds, collision.map(|c| &**c), view);
-        for id in self.ids {
+        let progress = self.progress();
+        self.effects.trails(&self.game, progress);
+        for id in self.tees(client) {
             if let Some(doing) = self.doing(client, id) {
                 self.effects.tee(&doing);
             }
         }
-        let draw = |order| self.effects.draw(painter, t, &self.pictures, order);
-        Order::BEHIND.into_iter().for_each(draw);
-        let bars = FreezeBars::new(client);
-        for id in self.tees(client) {
-            let core = self.shown_core(id).cloned();
-            if let Some((core, look)) = core.zip(self.look(client, id)) {
-                self.pictures.draw_tee(painter, t, &core, &look);
-                let freeze = self.state(id).and_then(|s: early::State| s.freeze);
-                bars.draw(painter, t, &self.pictures, look.position, freeze);
-            }
-        }
-        Order::FRONT.into_iter().for_each(draw);
+        self.draw(painter, t, client, true);
     }
 }
 
@@ -130,7 +151,9 @@ impl Editor {
     pub(super) fn wake_game(&mut self) -> Option<Play> {
         let mut play = *self.doc.rest.game.take()?;
         play.wake();
-        play.update_map(&self.doc.session, true);
+        if play.together.is_none() {
+            play.update_map(&self.doc.session, false);
+        }
         Some(play)
     }
 
@@ -153,50 +176,118 @@ impl Editor {
         let starts = clicked && response.hovered() && was_free && self.right_click_is_free();
         let pressed = !typing && response.hovered() && self.pressed(Bind::TeleportToCursor);
         let rest = &mut self.doc.rest;
-        rest.is_held = starts || rest.is_held && is_down;
-        if rest.is_held || pressed {
-            if let Some(mouse) = response.ctx.pointer_latest_pos() {
-                rest.at = Some(place_at(t, mouse));
+        let mouse = response.ctx.pointer_latest_pos().map(|m| place_at(t, m));
+        if starts || pressed {
+            rest.at = mouse;
+        }
+        let was_held = rest.is_held;
+        rest.is_held = starts || was_held && is_down;
+        if starts {
+            rest.swing.clear();
+        }
+        if let Some(mouse) = mouse.filter(|_| rest.is_held || was_held) {
+            let now = Instant::now();
+            rest.swing.push_back((now, mouse));
+            while rest.swing.len() > 2 && now - rest.swing[1].0 > SWING {
+                rest.swing.pop_front();
             }
         }
-        self.run_rest();
+        // Letting go throws it.
+        self.run_rest(was_held && !is_down);
+    }
+
+    /// Whether the map is shared at the moment, so that there is only one game for all
+    pub(super) fn is_in_coop(&self) -> bool {
+        self.shown_coop().is_some_and(|c| c.is_connected())
     }
 
     /// Lets the game go on in the background.
-    fn run_rest(&mut self) {
-        if self.doc.rest.game.is_none() {
-            if self.doc.rest.at.is_none() {
+    fn run_rest(&mut self, is_thrown: bool) {
+        let rest = &self.doc.rest;
+        if rest.game.is_none() && rest.at.is_none() {
+            return;
+        }
+        self.ctx.request_repaint();
+        if self.is_in_coop() && !rest.is_together() {
+            self.join_test(false);
+            if self.doc.rest.game.is_none() {
                 return;
             }
-            let game = self.new_play();
-            if game.is_none() {
-                self.doc.rest = Rest::default();
+        }
+        if self.doc.rest.game.is_none() {
+            // Reading a huge map takes much longer than a frame.
+            let map = self.doc.session.map();
+            let reading = &mut self.doc.rest.reading;
+            let reading = reading.get_or_insert_with(|| NextMap::read(playable(map)));
+            if reading.duration().is_none() {
+                return;
             }
-            let aim = self.doc.rest.aim;
-            self.doc.rest.game = game.map(|mut game| {
-                let controls = game.resting.insert(Controls::default());
-                controls.aim[0] = aim.unwrap_or(controls.aim[0]);
-                Box::new(game)
-            });
+            let game = reading.game(super::seed());
+            self.doc.rest.reading = None;
+            let Some(game) = game else {
+                self.notify("The map has no game layer.".into());
+                self.doc.rest = Rest::default();
+                return;
+            };
+            let play = self.play_alone(game);
+            self.doc.rest.go_on_with(play, true);
         }
         self.ddnet();
+        let latency = self.coop.as_ref().and_then(|c| c.client.latency());
         let rest = &mut self.doc.rest;
+        let carried = rest.carried();
         let (Some(play), Some(client)) = (&mut rest.game, &mut self.ddnet) else {
             return;
         };
-        play.update_map(&self.doc.session, false);
-        if let Some(at) = rest.at.take() {
-            match play.game.tee(play.ids[0]) {
-                Some(_) => {
-                    play.game.teleport_tee(play.ids[0], at);
+        let id = play.ids[0];
+        let is_alive = play.game.tee(id).is_some();
+        let mut act = None;
+        if let Some(at) = rest.at.filter(|_| is_alive) {
+            act = Some(Act::Command(format!("tc {} {}", at.x, at.y)));
+            rest.at = None;
+        } else if is_alive && (rest.is_held || is_thrown) {
+            let carry = |(at, velocity)| Act::Carry { at, velocity };
+            act = carried.map(carry);
+        }
+        if play.together.is_none() {
+            play.update_map(&self.doc.session, false);
+            play.start = rest.at.take().or(play.start);
+            // Carrying takes part in every tick, and the rest happens once.
+            let carries = matches!(act, Some(Act::Carry { .. })) && !is_thrown;
+            if let Some(act) = act.take_if(|_| !carries) {
+                play.game.act(id, &act);
+                if matches!(act, Act::Command(_)) {
                     play.before.clone_from(&play.game.world.cores);
                 }
-                None => play.start = Some(at),
             }
+            return play.go_on(client, act);
         }
-        let place = play.game.core(play.ids[0]).map(|c| c.position);
-        play.go_on(client, place.filter(|_| rest.is_held));
-        self.ctx.request_repaint();
+        // More often than once in a tick, it would not matter.
+        let is_due = rest.sent.is_none_or(|s| s.elapsed() >= TICK);
+        let act = act.filter(|a| is_thrown || is_due || matches!(a, Act::Command(_)));
+        if act.is_some() {
+            rest.sent = Some(Instant::now());
+        }
+        for message in play.go_on_together(client, latency, act) {
+            self.send_play(message);
+        }
+    }
+
+    /// The names of the others in the test in the colors of their cursors
+    pub fn colored_names(&self) -> Vec<TeeName> {
+        let names = self.tee_names().into_iter().map(|(id, name)| {
+            let mut testers = self.testers.iter();
+            let client = testers.find(|(place, _)| *place as usize == id / 2);
+            (id, name, peer_color(client.map_or(0, |c| c.1)))
+        });
+        names.collect()
+    }
+
+    /// Like [`Self::draw_rest`], but in front of the whole map
+    pub fn draw_rest_front(&self, painter: &Painter, t: &Transform) {
+        if let (Some(play), Some(client)) = (&self.doc.rest.game, &self.ddnet) {
+            play.draw_front(painter, t, client, &self.colored_names());
+        }
     }
 
     pub fn draw_rest(&mut self, painter: &Painter, t: &Transform) {

@@ -922,6 +922,32 @@ fn a_tee_can_start_where_it_was_put() {
 }
 
 #[test]
+fn a_tee_can_be_carried_and_thrown() {
+    use physics::{Act, vec2};
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, session) = join(&server, "a");
+    let mut game = physics::Game::new(session.map(), [0; 2]).unwrap();
+    a.send(ToServer::PlayJoin {
+        at: [300.0; 2],
+        start: None,
+    });
+    follow(&a, &mut game, 10);
+    let carry = |at, velocity| {
+        let act = Act::Carry { at, velocity };
+        let is_dummy = false;
+        a.send(ToServer::PlayAct { is_dummy, act });
+    };
+    // Impossible places are not passed on.
+    carry(vec2(f32::NAN, 0.0), vec2(0.0, 0.0));
+    carry(vec2(700.0, 200.0), vec2(9.0, 0.0));
+    let tick = game.tick;
+    follow(&a, &mut game, tick + 15);
+    let position = game.core(0).unwrap().position;
+    assert!((720.0..900.0).contains(&position.x), "{position:?}");
+}
+
+#[test]
 fn those_who_do_not_play_see_the_tees() {
     let local = std::net::Ipv4Addr::LOCALHOST;
     let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();

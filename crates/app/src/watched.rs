@@ -3,13 +3,13 @@
 
 use crate::app::Editor;
 use crate::canvas::Transform;
-use crate::coop::peer_color;
 use crate::effects::{Doing, Effects, Order};
 use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
 use crate::name_plate::{self, Plates};
-use crate::play::mix;
+use crate::play::{TeeName, mix};
 use crate::tee::{Look, Pictures};
+use client::Client;
 use eframe::egui::*;
 use physics::{Core, HookState, SEEN_INTERVAL, Seen, SeenTee, TICKS_PER_SECOND, Weapon};
 use std::cell::RefCell;
@@ -68,7 +68,8 @@ impl Moment<'_> {
     /// A tee as the drawing needs it, and where its hook is
     fn tee(&self, new: &SeenTee) -> (Core, Look, Option<Vec2>) {
         let old = self.old.tees.iter().find(|t| t.id == new.id).unwrap_or(new);
-        let progress = self.progress();
+        let was_teleported = old.teleports != new.teleports;
+        let progress = if was_teleported { 1.0 } else { self.progress() };
         let ticks = (self.new.tick - self.old.tick).max(1) as f32;
         let speed = old.velocity.length().max(new.velocity.length());
         let position = mix(
@@ -216,13 +217,7 @@ impl Watched {
         }
     }
 
-    fn draw(
-        &self,
-        painter: &Painter,
-        t: &Transform,
-        names: &[(usize, String, Color32)],
-        settings: Option<(Plates, FreezeBars)>,
-    ) {
+    fn draw(&self, painter: &Painter, t: &Transform) {
         let Some(moment) = self.moment() else { return };
         let shown = &mut *self.effects.borrow_mut();
         self.update_effects(shown, &moment, t);
@@ -259,19 +254,26 @@ impl Watched {
                     .draw_emoticon(painter, t, picture, age, look.position);
             }
         }
-        Order::FRONT.into_iter().for_each(effects);
-        let Some((plates, bars)) = settings else {
-            return;
-        };
-        for (tee, (_, look, _)) in &tees {
-            bars.draw(painter, t, &self.pictures, look.position, tee.freeze);
-        }
+    }
+
+    /// What must not be hidden by the map
+    fn draw_front(&self, painter: &Painter, t: &Transform, client: &Client, names: &[TeeName]) {
+        let Some(moment) = self.moment() else { return };
+        let (plates, bars) = (Plates::new(client), FreezeBars::new(client));
+        let tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
         for (tee, (_, look, _)) in &tees {
             let name = names.iter().find(|n| n.0 == tee.id as usize);
             let name = name.map(|(_, name, color)| (name.as_str(), *color));
             let keys = name_plate::keys(tee.keys.0 as i32, tee.keys.1);
             let pictures = &self.pictures;
             plates.draw(painter, t, pictures, look.position, name, keys, false);
+        }
+        let effects = &self.effects.borrow().effects;
+        for order in Order::FRONT {
+            effects.draw(painter, t, &self.pictures, order);
+        }
+        for (tee, (_, look, _)) in &tees {
+            bars.draw(painter, t, &self.pictures, look.position, tee.freeze);
         }
     }
 }
@@ -290,38 +292,32 @@ impl Editor {
         }
     }
 
-    /// Whether the tee of somebody is on the map. It is shown instead of the cursor.
-    pub fn has_tee(&self, client: u32) -> bool {
-        let Some(moment) = self.watched.as_ref().and_then(Watched::moment) else {
-            return false;
-        };
-        let mut places = self.testers.iter().filter(|(_, c)| *c == client);
-        places.any(|(place, _)| moment.new.tees.iter().any(|t| t.id / 2 == *place))
+    /// What is known about the test of the others while this editor does not take part
+    fn watched(&self) -> Option<&Watched> {
+        self.shown_coop()?;
+        let watched = self.watched.as_ref()?;
+        watched
+            .moment()
+            .is_some_and(|_| !self.doc.rest.is_together())
+            .then_some(watched)
     }
 
     /// The tees of those who test the shared map, while this editor does not
     pub fn draw_watched(&self, painter: &Painter, t: &Transform) {
-        let Some(watched) = self.watched.as_ref().filter(|w| w.moment().is_some()) else {
+        let Some(watched) = self.watched() else {
             return;
         };
-        if self.shown_coop().is_none() {
-            return;
-        }
-        let names: Vec<_> = self
-            .tee_names()
-            .into_iter()
-            .map(|(id, name)| {
-                let mut testers = self.testers.iter();
-                let client = testers.find(|(place, _)| *place as usize == id / 2);
-                (id, name, peer_color(client.map_or(0, |c| c.1)))
-            })
-            .collect();
         let client = self.ddnet.as_ref();
-        let settings = client.map(|c| (Plates::new(c), FreezeBars::new(c)));
         let shows = client.is_some_and(|c| c.variables.is_on("cl_freeze_stars"));
         watched.effects.borrow_mut().effects.shows_freezing = shows;
-        watched.draw(painter, t, &names, settings);
+        watched.draw(painter, t);
         painter.ctx().request_repaint();
+    }
+
+    pub fn draw_watched_front(&self, painter: &Painter, t: &Transform) {
+        if let Some((watched, client)) = self.watched().zip(self.ddnet.as_ref()) {
+            watched.draw_front(painter, t, client, &self.colored_names());
+        }
     }
 }
 

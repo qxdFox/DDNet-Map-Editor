@@ -174,6 +174,18 @@ impl Editor {
         None
     }
 
+    /// The same for editing and testing
+    pub fn limit_zoom(&mut self, aspect: f32) {
+        let sizes = self.doc.session.map().layers().filter_map(Layer::tiles);
+        let map_size = sizes.fold([0.0f32; 2], |size, t| {
+            [
+                size[0].max(t.width as f32 * TILE),
+                size[1].max(t.height as f32 * TILE),
+            ]
+        });
+        self.doc.camera.set_map_size(map_size, aspect);
+    }
+
     pub fn show_canvas(&mut self, ui: &mut Ui, area: Rect) -> Option<[f32; 2]> {
         let window = ui.ctx().screen_rect();
         let aspect = window.width() / window.height();
@@ -196,14 +208,7 @@ impl Editor {
         // The image of a quads layer is shown in the place of the map, as in DDNet.
         let on_image = space && on_quads && self.canvas.is_idle();
         let on_map = !picking && !on_image;
-        let sizes = self.doc.session.map().layers().filter_map(Layer::tiles);
-        let map_size = sizes.fold([0.0f32; 2], |size, t| {
-            [
-                size[0].max(t.width as f32 * TILE),
-                size[1].max(t.height as f32 * TILE),
-            ]
-        });
-        self.doc.camera.set_map_size(map_size, aspect);
+        self.limit_zoom(aspect);
         self.follow_view();
         if on_map {
             self.navigate(&response, window, typing);
@@ -323,6 +328,8 @@ impl Editor {
             self.draw_rest(&painter, &game);
             self.draw_watched(&painter, &game);
             show(in_front);
+            self.draw_rest_front(&painter, &game);
+            self.draw_watched_front(&painter, &game);
             self.draw_overlays(&painter, &world, &game, &selected_group);
             self.draw_text_cursor(&painter, &world);
             self.draw_paths(&mut renderer, &painter, &world, hovered, &mut show);
@@ -368,7 +375,8 @@ impl Editor {
         drop(renderer);
         if on_map {
             self.draw_proof(&painter, &game);
-            self.draw_peers(&painter, &game, window);
+            self.draw_peers(&painter, &game);
+            self.draw_edge_marks(&painter, area, &game);
             if let Some(id) = self.following() {
                 outline(&painter, area, peer_color(id));
             }
@@ -896,17 +904,23 @@ impl Editor {
         self.canvas.uploaded_peers = uploaded;
     }
 
-    fn draw_peers(&self, painter: &Painter, game: &Transform, window: Rect) {
+    /// Where the cursor of somebody else is in the window
+    pub fn peer_place(&self, cursor: &Cursor, game: &Transform) -> Pos2 {
+        // Points at the tiles that it changes, even if their group moves differently.
+        let layer = cursor.layer.filter(|_| self.play.is_none());
+        match layer.and_then(|l| self.layer_transform(l, game.window)) {
+            Some(t) => t.screen(cursor.target),
+            None => game.screen(cursor.position),
+        }
+    }
+
+    fn draw_peers(&self, painter: &Painter, game: &Transform) {
         for (id, peer) in self.other_peers() {
-            let Some(cursor) = peer.cursor.filter(|_| !self.has_tee(id)) else {
+            // Those who test the map have a tee instead.
+            let Some(cursor) = peer.cursor.filter(|c| c.tool != Tool::Play) else {
                 continue;
             };
-            // Points at the tiles that it changes, even if their group moves differently.
-            let on_layer = cursor.layer.and_then(|l| self.layer_transform(l, window));
-            let at = match on_layer {
-                Some(t) => t.screen(cursor.target),
-                None => game.screen(cursor.position),
-            };
+            let at = self.peer_place(&cursor, game);
             let color = match cursor.tool {
                 Tool::Away | Tool::Pick => peer_color(id).gamma_multiply(0.5),
                 _ => peer_color(id),

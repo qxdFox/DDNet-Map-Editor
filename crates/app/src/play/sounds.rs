@@ -270,6 +270,10 @@ impl Sounds {
     }
 
     fn play(&mut self, set: Set, place: Vec2) {
+        // While the map is edited, there is nothing to hear.
+        if self.running.is_none() {
+            return;
+        }
         // The first moments are silent while the files are loaded.
         let sounds = loaded().get().and_then(|l| l.get(&set));
         let Some(sounds) = sounds.filter(|s| !s.is_empty() && self.wanted.any) else {

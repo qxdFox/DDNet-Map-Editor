@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 const EMOTE_TICKS: i32 = 2 * TICKS_PER_SECOND;
 /// How far a tee can be from the map, in tiles
 const MARGIN: i32 = 200;
+/// The fastest that a tee can be thrown, in units per tick
+const MAX_THROW: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Eyes {
@@ -98,6 +100,7 @@ impl Rescue {
 impl Tee {
     fn set_position(&mut self, core: &mut Core, at: Vec2) {
         core.position = at;
+        core.teleports = core.teleports.wrapping_add(1);
         self.position = at;
         self.previous = at;
         // There is no time for who cheats.
@@ -183,6 +186,22 @@ impl Game {
         };
         self.restore(id, &*place?);
         None
+    }
+
+    /// Somebody carries a tee with the mouse, or lets go of it with this speed.
+    pub fn carry_tee(&mut self, id: usize, at: Vec2, velocity: Vec2) {
+        let Some(count) = self.core(id).map(|c| c.teleports) else {
+            return;
+        };
+        self.teleport_tee(id, at);
+        if let Some(core) = self.world.cores[id].as_mut() {
+            let speed = velocity.length();
+            let fast = speed > MAX_THROW;
+            let factor = if fast { MAX_THROW / speed } else { 1.0 };
+            core.velocity = velocity * factor;
+            // It moves there.
+            core.teleports = count;
+        }
     }
 
     /// Takes a tee to another place, where it is not frozen.
@@ -379,6 +398,7 @@ impl Game {
                 tee.invincible = number(0).map_or(!tee.invincible, |n| n != 0);
                 tee.deep_frozen &= !tee.invincible;
                 tee.live_frozen &= !tee.invincible;
+                tee.endless_jump = tee.invincible;
                 tee.unfreeze();
             }
             _ => {
@@ -449,6 +469,32 @@ mod tests {
         };
         let events = (0..ticks).flat_map(next);
         events.filter(|e| !matches!(e, Event::Sound(..))).collect()
+    }
+
+    #[test]
+    fn being_invincible_gives_endless_jumps() {
+        let mut game = game();
+        for on in [true, false] {
+            game.command(0, "invincible");
+            let tee = game.tee(0).unwrap();
+            assert_eq!((tee.invincible, tee.endless_jump), (on, on));
+        }
+    }
+
+    #[test]
+    fn a_carried_tee_is_thrown_and_not_teleported() {
+        let mut game = game();
+        let count = game.core(0).unwrap().teleports;
+        let at = game.core(0).unwrap().position + vec2(0.0, -20.0);
+        game.carry_tee(0, at, vec2(6.0, -8.0));
+        assert_eq!(game.core(0).unwrap().velocity, vec2(6.0, -8.0));
+        game.tick();
+        assert!(game.core(0).unwrap().position.x > at.x + 4.0);
+        assert_eq!(game.core(0).unwrap().teleports, count);
+        game.carry_tee(0, at, vec2(3000.0, 4000.0));
+        assert_eq!(game.core(0).unwrap().velocity.length(), MAX_THROW);
+        game.command(0, "tc 100 100");
+        assert_ne!(game.core(0).unwrap().teleports, count);
     }
 
     #[test]

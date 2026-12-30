@@ -33,6 +33,8 @@ pub struct SeenTee {
     pub id: u8,
     pub position: Vec2,
     pub velocity: Vec2,
+    /// See [`Core::teleports`]
+    pub teleports: u8,
     /// Where it wants to go
     pub direction: i8,
     /// Where it looks, seen from it
@@ -167,6 +169,7 @@ impl Game {
             id: id as u8,
             position: core.position,
             velocity: core.velocity,
+            teleports: core.teleports,
             direction: core.direction as i8,
             target: core.input.target,
             hook: (!hides).then(|| hooked.map_or(core.hook_position, |c| c.position)),

@@ -6,6 +6,7 @@ use super::smoothing::{Options, Tee};
 use super::to_egui;
 use super::{Cores, Play};
 use crate::app::Editor;
+use crate::documents::Document;
 use client::{Client, TEES};
 use eframe::egui::Vec2;
 use physics::{Act, Game, HookState, Input, NextMap, Step, TICKS_PER_SECOND, playable};
@@ -29,6 +30,20 @@ const JUMP: f64 = 0.25;
 const GLIDE: f32 = 15.0;
 const MAX_GLIDE: f32 = 150.0;
 
+/// Ticks after which something that the host did not do is not expected any more
+const FORGOTTEN: i32 = 25;
+
+/// Taking part in the test of the others
+#[derive(Default)]
+pub struct Joining {
+    /// The host was asked for it.
+    is_wanted: bool,
+    /// The test starts when the game arrives. Otherwise only the tee is there, in the editor.
+    pub(super) plays: bool,
+    /// The map, which is read while the game is on its way, and its revision
+    map: Option<(NextMap, u64)>,
+}
+
 /// The connection to the game of the others
 pub struct Together {
     start: Instant,
@@ -41,6 +56,9 @@ pub struct Together {
     /// The own keys that were sent, by the tick for which they are
     inputs: VecDeque<(i32, [Input; TEES])>,
     sent: i32,
+    /// What the own tees do besides moving and the host has not confirmed yet: for which tick,
+    /// the id of the tee and what it does
+    acts: VecDeque<(i32, usize, Act)>,
     /// When the whole game was asked for, as this one is different
     asked: Option<Instant>,
 }
@@ -55,6 +73,7 @@ impl Together {
             updated: 0.0,
             inputs: VecDeque::new(),
             sent: 0,
+            acts: VecDeque::new(),
             asked: None,
         }
     }
@@ -103,7 +122,7 @@ pub(super) struct Corrections {
     offsets: Vec<Vec2>,
     /// Where they were drawn before something has arrived from the host, and whether that was
     /// predicted
-    before: Option<Vec<Option<(Vec2, bool)>>>,
+    before: Option<Vec<Option<(Vec2, bool, u8)>>>,
 }
 
 impl Corrections {
@@ -250,12 +269,25 @@ impl Play {
         self.antiping.expected = Some(predicted.clone());
     }
 
+    /// Shows something that the host was told to do before it has happened there.
+    pub(super) fn expect_act(&mut self, id: usize, act: &Act) {
+        let next = self.game.tick + 1;
+        if let Some(together) = &mut self.together {
+            let tick = together.sent.max(next);
+            together.acts.push_back((tick, id, act.clone()));
+            self.is_outdated = true;
+        }
+    }
+
     /// Remembers where the tees are drawn, before that changes.
     fn hold_tees(&mut self) {
         if self.corrections.before.is_none() {
             let count = self.game.world.cores.len();
             let shown = (0..count)
-                .map(|id| Some((self.position(id)?, self.predicts(id))))
+                .map(|id| {
+                    let teleports = self.shown_core(id)?.teleports;
+                    Some((self.position(id)?, self.predicts(id), teleports))
+                })
                 .collect();
             self.corrections.before = Some(shown);
         }
@@ -269,10 +301,13 @@ impl Play {
         let Some(before) = self.corrections.before.take() else {
             return;
         };
-        let offset = |(id, old): (usize, Option<(Vec2, bool)>)| {
+        let offset = |(id, old): (usize, Option<(Vec2, bool, u8)>)| {
             // The own keys have to be visible at once.
             let is_late = !(keys_changed && self.own(id).is_some());
-            let (old, was_predicted) = old?;
+            let (old, was_predicted, teleports) = old?;
+            if self.shown_core(id)?.teleports != teleports {
+                return None;
+            }
             // Antiping has its own smoothing, or none. Only getting in and out of it glides.
             if self.own(id).is_none() && self.predicts(id) && was_predicted {
                 return Some(self.corrections.get(id));
@@ -326,10 +361,15 @@ impl Play {
         let positions = self.ids.map(|id| known(last, id));
         let mut messages = vec![];
         for tick in from..=until {
-            if rests {
-                client.rest();
-            }
-            let inputs = client.tick(positions, self.has_dummy);
+            let inputs = match &self.resting {
+                Some(controls) => controls.still(),
+                None => {
+                    if rests {
+                        client.rest();
+                    }
+                    client.tick(positions, self.has_dummy)
+                }
+            };
             // The host goes on with the last one.
             if together.inputs.back().map(|(_, last)| *last) != Some(inputs) {
                 messages.push(ToServer::PlayInput { tick, inputs });
@@ -382,7 +422,17 @@ impl Play {
             scale: number("ec_antiping_uncertainty_scale") as f32 / 100.0,
         };
         let smooths_at = sent - less;
+        let acts = self.together.as_ref().map(|t| t.acts.clone());
+        let mut acts = acts.unwrap_or_default();
         while game.tick < sent {
+            while acts
+                .front()
+                .is_some_and(|(tick, ..)| *tick <= game.tick + 1)
+            {
+                if let Some((_, id, act)) = acts.pop_front() {
+                    game.act(id, &act);
+                }
+            }
             self.set_own_inputs(game, game.tick + 1);
             game.tick();
             self.ahead.push(game.world.cores.clone());
@@ -396,11 +446,54 @@ impl Play {
     }
 }
 
+impl Play {
+    /// Continues with the whole game of the host.
+    fn load(&mut self, place: u8, state: &[u8]) {
+        self.ids = [place as usize * 2, place as usize * 2 + 1];
+        if self.game.load(state) {
+            self.before.clone_from(&self.game.world.cores);
+        }
+        // Otherwise the map is not the same yet, and the next check tells when it is.
+        if let Some(together) = &mut self.together {
+            together.asked = None;
+        }
+        self.is_outdated = true;
+    }
+
+    /// Goes on in the editor, without keys. Returns what has to be sent.
+    pub(super) fn go_on_together(
+        &mut self,
+        client: &mut Client,
+        latency: Option<u32>,
+        act: Option<Act>,
+    ) -> Vec<ToServer> {
+        let mut messages = self.control(client, true, latency);
+        self.is_outdated |= !messages.is_empty();
+        if let Some(act) = act {
+            self.expect_act(self.ids[0], &act);
+            let is_dummy = false;
+            messages.push(ToServer::PlayAct { is_dummy, act });
+        }
+        if self.is_outdated || self.is_short() {
+            self.look_ahead(client);
+        }
+        self.correct(false);
+        messages
+    }
+}
+
 impl Editor {
     /// Asks the host to take part in the test of the others.
-    pub(super) fn join_test(&mut self) {
+    pub(super) fn join_test(&mut self, plays: bool) {
+        self.joining.plays |= plays;
+        if std::mem::replace(&mut self.joining.is_wanted, true) {
+            return;
+        }
+        // The host needs a moment as well.
+        let session = &self.doc.session;
+        let map = NextMap::read(playable(&session.confirmed()));
+        self.joining.map = Some((map, session.revision()));
         let at = self.doc.camera.position;
-        self.wants_test = true;
         let start = self.doc.rest.place().map(|p| [p.x, p.y]);
         self.send_play(ToServer::PlayJoin { at, start });
     }
@@ -411,53 +504,102 @@ impl Editor {
         }
     }
 
+    /// The game that is shared with the others, whether it is played or its tee is in the editor
+    fn shared_play(&mut self) -> Option<&mut Play> {
+        let docs = std::iter::once(&mut self.doc).chain(&mut self.other_docs);
+        together_play(&mut self.play, docs)
+    }
+
     /// The whole game has arrived, at the start or because the own one was different.
     pub fn receive_game(&mut self, place: u8, state: &[u8]) {
-        if !self.wants_test {
-            return;
-        }
-        let is_new = self.play.is_none();
-        if is_new {
-            if !self.is_shared(self.doc.id) {
-                self.wants_test = false;
-                return self.send_play(ToServer::PlayLeave);
+        let shared = self.shared_document();
+        if let Some((id, revision)) = self.shared_play().map(|p| (p.document, p.revision.0)) {
+            let session = self.document_mut(id).map(|d| &d.session);
+            let session = session.filter(|s| s.revision() != revision);
+            // Without the own edits that the host does not know yet
+            let changed = session.map(|s| (playable(&s.confirmed()), s.revision()));
+            if let Some(play) = self.shared_play() {
+                if let Some((map, revision)) = changed {
+                    play.game.change_map(&map);
+                    play.revision.0 = revision;
+                }
+                play.load(place, state);
             }
-            self.start_play(None);
-        }
-        let Some(play) = &mut self.play else { return };
-        if play.together.is_none() && !is_new {
             return;
         }
-        let ids = [place as usize * 2, place as usize * 2 + 1];
-        play.ids = ids;
-        play.update_map(&self.doc.session, true);
-        let fits = play.game.load(state);
-        let together = play.together.get_or_insert_with(Together::new);
-        // Otherwise the map is not the same yet, and the next check tells when it is.
-        together.asked = None;
-        if fits {
-            play.before.clone_from(&play.game.world.cores);
+        if !self.joining.is_wanted {
+            return;
         }
-        if is_new {
+        let Some((map, revision)) = self.joining.map.take() else {
+            return;
+        };
+        let game = map
+            .game(super::seed())
+            .filter(|_| shared == Some(self.doc.id));
+        let Some(game) = game else {
+            self.joining = Joining::default();
+            return self.send_play(ToServer::PlayLeave);
+        };
+        let plays = std::mem::take(&mut self.joining.plays);
+        // The tee from before goes on in the game of the others.
+        let active = self.play.take();
+        let is_active = active.is_some();
+        let old = active.or_else(|| self.doc.rest.take_game());
+        let is_new = old.is_none();
+        let mut play = match old {
+            Some(mut play) => {
+                play.game = game;
+                (play.antiping, play.foretold) = Default::default();
+                play.before.clear();
+                play.reading = None;
+                play
+            }
+            None => self.play_of(game),
+        };
+        play.revision = (revision, Instant::now());
+        play.together = Some(Together::new());
+        play.load(place, state);
+        if let Some(together) = &mut play.together {
             let now = together.now();
             together.arrived(play.game.tick, now);
-            play.ahead.clear();
+        }
+        play.ahead.clear();
+        play.states.clear();
+        if std::mem::take(&mut play.has_dummy) {
+            let (is_dummy, act) = (true, Act::Join);
+            self.send_play(ToServer::PlayAct { is_dummy, act });
+        }
+        if is_active {
+            self.play = Some(play);
+        } else if plays {
+            self.start_play(Some(play));
+        } else {
+            self.doc.rest.go_on_with(play, is_new);
         }
     }
 
     /// The current map gets into the game in this tick, for everybody at the same time.
     pub fn receive_game_map(&mut self, tick: i32) {
-        let Some(play) = self.play.as_mut().filter(|p| p.together.is_some()) else {
+        let Some(id) = self.shared_play().map(|p| p.document) else {
             return;
         };
-        let map = playable(&self.doc.session.confirmed());
-        play.game.change_map_at(tick, NextMap::read(map));
-        play.is_outdated = true;
+        let Some(document) = self.document_mut(id) else {
+            return;
+        };
+        let session = &document.session;
+        let (map, revision) = (playable(&session.confirmed()), session.revision());
+        if let Some(play) = self.shared_play() {
+            play.game.change_map_at(tick, NextMap::read(map));
+            play.revision.0 = revision;
+            play.is_outdated = true;
+        }
     }
 
     /// Plays the next tick as the host has decided.
     pub fn receive_step(&mut self, step: &Step) {
-        let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+        let docs = std::iter::once(&mut self.doc).chain(&mut self.other_docs);
+        let play = together_play(&mut self.play, docs);
+        let (Some(play), Some(client)) = (play, &mut self.ddnet) else {
             return;
         };
         let Some(together) = &mut play.together else {
@@ -476,6 +618,15 @@ impl Editor {
             together.inputs.pop_front();
         }
         for (id, act) in &step.acts {
+            let is_it = |(_, i, a): &(i32, usize, Act)| *i == *id as usize && a == act;
+            if let Some(i) = together.acts.iter().position(is_it) {
+                together.acts.drain(..=i);
+            }
+        }
+        together
+            .acts
+            .retain(|(tick, ..)| *tick > step.tick - FORGOTTEN);
+        for (id, act) in &step.acts {
             if *id as usize == play.ids[1] && matches!(act, Act::Join | Act::Leave) {
                 play.dummy_changed(client, *act == Act::Join);
             }
@@ -486,9 +637,16 @@ impl Editor {
         play.antiping
             .tees
             .resize_with(play.game.world.cores.len(), Tee::default);
-        for (tee, core) in play.antiping.tees.iter_mut().zip(&play.game.world.cores) {
+        let tees = play.antiping.tees.iter_mut().zip(&play.game.world.cores);
+        for (id, (tee, core)) in tees.enumerate() {
             match core {
-                Some(core) => tee.record(step.tick, core.position),
+                Some(core) => {
+                    let old = play.before.get(id).and_then(Option::as_ref);
+                    if old.is_some_and(|old| super::was_teleported(old, core)) {
+                        *tee = Tee::default();
+                    }
+                    tee.record(step.tick, core.position);
+                }
                 None => *tee = Tee::default(),
             }
         }
@@ -514,9 +672,10 @@ impl Editor {
 
     /// Goes on alone when the connection is lost or the host cannot go on.
     pub fn end_together(&mut self) {
-        self.wants_test = false;
+        self.joining = Joining::default();
         self.testers.clear();
-        let Some(play) = self.play.as_mut().filter(|p| p.together.is_some()) else {
+        let is_active = self.play.is_some();
+        let Some(play) = self.shared_play() else {
             return;
         };
         play.together = None;
@@ -527,24 +686,19 @@ impl Editor {
             }
         }
         play.is_outdated = true;
-        self.chat.note("You are testing alone now".into());
+        play.ahead.clear();
+        play.states.clear();
+        if is_active {
+            self.chat.note("You are testing alone now".into());
+        }
     }
 
     /// Who tests the map together, by their place
     pub fn receive_testers(&mut self, testers: Vec<(u8, u32)>) {
         let own = self.coop.as_ref().and_then(|c| c.own_id());
-        let is_new = |(_, client): &&(u8, u32)| {
-            Some(*client) != own && !self.testers.iter().any(|(_, c)| c == client)
-        };
-        let new: Vec<_> = testers.iter().filter(is_new).map(|t| t.1).collect();
         let in_test = own.is_some_and(|own| testers.iter().any(|(_, c)| *c == own));
         let was_in = own.is_some_and(|own| self.testers.iter().any(|(_, c)| *c == own));
         self.testers = testers;
-        for client in new {
-            if let Some(name) = self.peer_name(client) {
-                self.chat.note(format!("{name} is testing the map"));
-            }
-        }
         if was_in && !in_test {
             self.end_together();
         }
@@ -565,6 +719,14 @@ impl Editor {
         });
         names.flatten().collect()
     }
+}
+
+fn together_play<'a>(
+    active: &'a mut Option<Play>,
+    mut docs: impl Iterator<Item = &'a mut Document>,
+) -> Option<&'a mut Play> {
+    let active = active.as_mut().filter(|p| p.together.is_some());
+    active.or_else(|| docs.find_map(|d| d.rest.together()))
 }
 
 /// Where somebody is whose name starts like that

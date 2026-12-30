@@ -6,7 +6,7 @@ use crate::settings::ADDRESS_LENGTH;
 use crate::widgets::{Button, Corners, Cut, Look, button_row, checkbox, icon, set_tooltip};
 use eframe::egui::*;
 use session::net::Server;
-use session::net::{NAME_BYTES, cut};
+use session::net::{NAME_BYTES, Tool, cut};
 use session::relay::{is_code, pretty_code};
 
 const WIDTH: f32 = 190.0;
@@ -387,7 +387,9 @@ impl Coop {
             }
 
             let follows = self.id.is_some() && cursor.is_some_and(|c| c.view.following == self.id);
+            let plays = cursor.is_some_and(|c| c.tool == Tool::Play);
             let state = match (follows, peer.can_edit, peer.latency) {
+                _ if plays => "testing".into(),
                 (true, ..) => "follows you".into(),
                 (_, false, _) if server.is_none() => "watches".into(),
                 (_, _, Some(ping)) => format!("{ping} ms"),

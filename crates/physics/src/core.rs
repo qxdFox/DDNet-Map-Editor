@@ -78,6 +78,8 @@ pub struct Core {
     /// Where the hook came out of a teleporter
     pub hook_tele_base: Vec2,
     pub hook_tick: i32,
+    /// Counts how often it was suddenly somewhere else, which must not look like moving there
+    pub teleports: u8,
     pub hook_state: HookState,
     pub hooked_player: Option<usize>,
     /// The hook went through a teleporter.
@@ -115,6 +117,7 @@ impl Core {
             hook_direction: Vec2::ZERO,
             hook_tele_base: Vec2::ZERO,
             hook_tick: 0,
+            teleports: 0,
             hook_state: HookState::Idle,
             hooked_player: None,
             new_hook: false,

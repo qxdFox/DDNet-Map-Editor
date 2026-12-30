@@ -15,6 +15,7 @@ mod console;
 mod coop;
 mod debug_info;
 mod documents;
+mod edge_marks;
 mod effects;
 mod entities;
 mod envelope_panel;
@@ -79,6 +80,8 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
+    #[cfg(feature = "script")]
+    script::place_window(&mut options.viewport);
     // Steady frames without waiting for the monitor, see pace.rs.
     options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
     let event_loop = EventLoop::with_user_event().build()?;

@@ -183,6 +183,9 @@ impl Arena {
             Act::Command(text) => text.len() <= MAX_COMMAND,
             // The player itself is there as long as the client.
             Act::Join | Act::Leave => is_dummy,
+            Act::Carry { at, velocity } => [at.x, at.y, velocity.x, velocity.y]
+                .iter()
+                .all(|v| v.is_finite()),
         };
         if allowed && member.acts < MAX_ACTS {
             member.acts += 1;

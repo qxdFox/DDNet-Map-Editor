@@ -142,6 +142,16 @@ impl Controls {
         self.aim_of_action = None;
     }
 
+    /// Nothing is pressed, and the tees look there.
+    pub fn looking(aim: [[f32; 2]; TEES]) -> Self {
+        let mut new = Self {
+            aim,
+            ..Self::default()
+        };
+        new.pause();
+        new
+    }
+
     /// The input while nobody presses anything
     pub fn still(&self) -> [Input; TEES] {
         let mut inputs = [self.sent; TEES];

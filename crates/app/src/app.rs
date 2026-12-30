@@ -160,7 +160,7 @@ pub struct Editor {
     pub player_assets: crate::player_assets::PlayerAssets,
     pub render_state: eframe::egui_wgpu::RenderState,
     /// The game of the others is on its way or already played.
-    pub wants_test: bool,
+    pub joining: crate::play::Joining,
     /// Who tests the map in coop, by their place in the game
     pub testers: session::net::Players,
     /// The commands and settings of DDNet's client, once they are needed
@@ -322,7 +322,7 @@ impl Editor {
             watched: None,
             player_assets: Default::default(),
             render_state: state.clone(),
-            wants_test: false,
+            joining: Default::default(),
             testers: vec![],
             ddnet: None,
             console: Default::default(),

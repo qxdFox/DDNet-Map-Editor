@@ -446,6 +446,7 @@ impl Game {
             if let Some((to, keeps_speed)) = tee.weapons.teleport.take() {
                 from = Some(tee.position);
                 core.position = to;
+                core.teleports = core.teleports.wrapping_add(1);
                 if !keeps_speed {
                     core.velocity = Vec2::ZERO;
                 }
@@ -744,6 +745,7 @@ impl Game {
             return;
         };
         core.position = to;
+        core.teleports = core.teleports.wrapping_add(1);
         let loses_weapons = self.settings.lose_weapons_when_teleported
             && (kind == tile::TELE_IN || kind == tile::TELE_IN_EVIL && !old);
         if let (true, Some(Some(player))) = (loses_weapons, self.players.get_mut(id)) {

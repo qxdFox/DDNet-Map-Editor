@@ -169,8 +169,9 @@ Under Settings, **More settings**, there are keys for testing without any comman
 to the cursor, invincibility, and endless hook. You choose the keys, as none are set at first. They come before your DDNet binds.
 
 While you edit, the game goes on without keys. Hold the right mouse button on the map, with nothing in the brush, to
-carry your tee, and let go to drop it. It falls, freezes and reacts to what you change. **Test** continues exactly there,
-with the same weapon and aim. In coop, only the place and the aim stay.
+carry your tee, and let go to drop it, or throw it while the mouse moves. It falls, freezes and reacts to what you change.
+**Test** continues exactly there, with the same weapon and aim. In coop it is the tee that everybody plays with, so the
+others can hook and hammer it while you edit.
 
 What can be known before the host answers is shown at once: your movement, ninja, weapons, freeze, sounds and effects.
 
@@ -202,6 +203,7 @@ somebody else has painted since.
   work on your other maps meanwhile, which nobody else sees. Joining opens the map in a new tab.
 - You see the cursors of the others, their brush, what they select, and the tiles they have just
   changed. Dots in the layer list show who works on which layer.
+- Bars at the edge of the map show in the colors of the others where they are: their tee while they test, or their cursor.
 - Click a name in the Coop window to go there. The eye next to it follows somebody, so you see the same
   until you move or zoom the view yourself.
 - Enter opens the chat at the bottom left of the map, and sends what you wrote. New messages stay there for 16

@@ -13,6 +13,11 @@ pub enum Act {
     Leave,
     /// Without the slash, see [`Game::command`]
     Command(String),
+    /// Somebody carries the tee with the mouse, or has let go of it.
+    Carry {
+        at: Vec2,
+        velocity: Vec2,
+    },
 }
 
 /// Everything that decides about one tick
@@ -106,6 +111,7 @@ impl Game {
             Act::Join => self.join(id),
             Act::Leave => self.leave(id),
             Act::Command(text) => return self.command(id, text),
+            Act::Carry { at, velocity } => self.carry_tee(id, *at, *velocity),
         }
         None
     }
