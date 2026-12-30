@@ -53,12 +53,16 @@ enum Drag {
         texcoords: HashMap<Id, [Point; 4]>,
     },
     /// Without a button, until the next click
-    Rotate {
-        points: HashMap<Id, [Point; 5]>,
-        angle: f32,
-    },
+    Turn(Turn, HashMap<Id, [Point; 5]>),
     /// Selecting an area, from this world position
     Area([f32; 2]),
+}
+
+/// What moving the mouse does to each quad around its pivot
+#[derive(Clone, Copy)]
+enum Turn {
+    Rotate(f32),
+    Scale(f32),
 }
 
 /// What a drag can snap to, which does not change until it ends
@@ -161,6 +165,13 @@ pub fn rotate(point: Point, center: Point, angle: f32) -> Point {
         (x * cos - y * sin + center[0] as f64).round() as i32,
         (x * sin + y * cos + center[1] as f64).round() as i32,
     ]
+}
+
+fn scale(point: Point, center: Point, factor: f32) -> Point {
+    [0, 1].map(|i| {
+        let from_center = point[i] as f64 - center[i] as f64;
+        (center[i] as f64 + from_center * factor as f64).round() as i32
+    })
 }
 
 /// Left, top, right and bottom of points
@@ -439,8 +450,9 @@ impl Editor {
                 raw.unwrap_or(p.delta()),
             )
         });
-        let [shortcut, start_rotation] =
-            [Bind::AddQuad, Bind::RotateQuads].map(|bind| !typing && self.pressed(bind));
+        let [shortcut, start_rotation, start_scaling] =
+            [Bind::AddQuad, Bind::RotateQuads, Bind::ScaleQuads]
+                .map(|bind| !typing && self.pressed(bind));
         let inside = crate::widgets::is_free(response);
 
         if self.canvas.quads.menu.is_some() {
@@ -471,11 +483,17 @@ impl Editor {
             let free = inside && self.quad_brush.is_empty() && self.canvas.is_idle();
             let hot = free.then(|| self.quad_handle_at(t, mouse)).flatten();
             self.canvas.quads.hot = hot;
-            if start_rotation && self.quad_brush.is_empty() && self.canvas.is_idle() {
+            let start_turn = start_rotation || start_scaling;
+            if start_turn && self.quad_brush.is_empty() && self.canvas.is_idle() {
                 let points = self.quad_points();
                 if !points.is_empty() {
-                    self.doc.session.begin_group("Rotate quads");
-                    self.canvas.quads.drag = Drag::Rotate { points, angle: 0.0 };
+                    let (label, turn) = match start_rotation {
+                        true => ("Rotate quads", Turn::Rotate(0.0)),
+                        false => ("Scale quads", Turn::Scale(1.0)),
+                    };
+                    self.doc.session.begin_group(label);
+                    self.canvas.quads.drag = Drag::Turn(turn, points);
+                    self.canvas.quads.hot = None;
                     return;
                 }
             }
@@ -602,30 +620,46 @@ impl Editor {
                 });
                 Drag::Texture { start, texcoords }
             }
-            Drag::Rotate { points, angle } => {
-                let speed = if modifiers.shift { 0.0001 } else { 0.002 };
-                let angle = angle + motion.x * speed;
+            Drag::Turn(turn, points) => {
+                let speed = if modifiers.shift { 0.05 } else { 1.0 };
+                let by = motion.x * speed;
+                let turn = match turn {
+                    Turn::Rotate(angle) => Turn::Rotate(angle + by * 0.002),
+                    // The same way always doubles the size.
+                    Turn::Scale(factor) => {
+                        Turn::Scale((factor * (by * 0.005).exp()).clamp(0.01, 100.0))
+                    }
+                };
                 if secondary || self.selected_quads().next().is_none() {
                     self.doc.session.cancel_group();
                     return;
                 }
-                self.change_quads("Rotate quads", |quad| {
+                let (label, text) = match turn {
+                    Turn::Rotate(angle) => (
+                        "Rotate quads",
+                        format!("Rotated by {:.1}°.", angle.to_degrees()),
+                    ),
+                    Turn::Scale(factor) => {
+                        ("Scale quads", format!("Scaled to {:.1}%.", factor * 100.0))
+                    }
+                };
+                self.change_quads(label, |quad| {
                     if let Some(old) = points.get(&quad.id) {
                         for i in 0..PIVOT {
-                            quad.points[i] = rotate(old[i], quad.points[PIVOT], angle);
+                            quad.points[i] = match turn {
+                                Turn::Rotate(angle) => rotate(old[i], old[PIVOT], angle),
+                                Turn::Scale(factor) => scale(old[i], old[PIVOT], factor),
+                            };
                         }
                     }
                 });
-                let text = format!(
-                    "Rotated by {:.1}°. Left click to finish, right click to cancel. Hold shift to rotate slower.",
-                    angle.to_degrees()
-                );
-                set_tooltip(ctx, &text);
+                let help = "Move the mouse sideways, slower with shift. Left click to finish, right click to cancel.";
+                set_tooltip(ctx, &format!("{text} {help}"));
                 if pressed {
                     self.doc.session.end_group();
                     return;
                 }
-                Drag::Rotate { points, angle }
+                Drag::Turn(turn, points)
             }
             Drag::Area(start) if !down => {
                 self.finish_quad_area(start, at, modifiers.shift);
@@ -1218,6 +1252,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scaling_keeps_the_proportions() {
+        let corners = [[0, 0], [40, 0], [0, 20], [40, 20]];
+        let twice = corners.map(|p| scale(p, [10, 10], 2.0));
+        assert_eq!(twice, [[-10, -10], [70, -10], [-10, 30], [70, 30]]);
+        assert_eq!(twice.map(|p| scale(p, [10, 10], 0.5)), corners);
+        // Far away from the map, it stops instead of starting on the other side.
+        assert_eq!(scale([i32::MAX, 0], [0, 0], 100.0), [i32::MAX, 0]);
     }
 
     #[test]

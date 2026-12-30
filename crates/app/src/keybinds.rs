@@ -185,6 +185,7 @@ binds! {
     "Quads, sounds and envelopes" {
         AddQuad add_quad "Add quad or sound source" "Ctrl+Q"
         RotateQuads rotate_quads "Rotate selected quads" "R"
+        ScaleQuads scale_quads "Scale selected quads" "E"
         PlaySound play_sound "Play or pause sound" "Space"
         ScalePoints scale_points "Scale envelope points" "S"
     }

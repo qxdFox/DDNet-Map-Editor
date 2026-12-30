@@ -76,7 +76,7 @@ On quads layers:
 | Alt during a drag | Ignore the grid |
 | Click, Shift + click, Shift + drag | Select one or several quads or corners |
 | Drag on a free spot | Pick up quads as a brush, to place copies |
-| R | Rotate the selected quads until the next click; right click cancels |
+| R, E | Rotate or scale the selected quads until the next click; right click cancels |
 | Right click | Options of the quad or corner |
 | Shift + right click a pivot | Delete the selected quads |
 
@@ -91,7 +91,7 @@ In the envelope editor (**Envelopes** at the bottom):
 | Right click | Options of the point, or of the curve between two points |
 | Shift + right click | Delete the point |
 | Wheel, Shift + wheel | Zoom horizontally or vertically |
-| Ctrl + left or middle mouse button | Move the view |
+| Middle mouse button, or Ctrl + left | Move the view |
 
 Automapper rules are chosen in the options of a tile layer. Rule files in `editor/automap` of DDNet's
 own folder are used as well, and changes to them are noticed while the editor is open. **Create rules**

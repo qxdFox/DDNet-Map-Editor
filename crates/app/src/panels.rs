@@ -1365,7 +1365,7 @@ impl Editor {
         } else if self.quads().is_some() {
             match self.quad_brush.is_empty() {
                 true if self.canvas.quads.has_selection() => {
-                    "Press R to rotate the selected quads. Hold shift to select several quads."
+                    "Press R to rotate or E to scale the selected quads. Hold shift to select several quads."
                 }
                 true => {
                     "Drag with the left mouse button to create a brush. Hold shift to select several quads. Ctrl+right click selects a layer."
