@@ -354,7 +354,7 @@ impl Effects {
             let place = self.somewhere() * self.between(0.0, 40.0);
             let sparkle = Particle {
                 size: [0.0, self.between(20.0, 30.0)],
-                fades_to: 0.2,
+                fades_to: (0.2 / self.strength).min(1.0),
                 collides: false,
                 angle: 0.0,
                 ..self.still(SPARKLE, body + place, 0.5, 0.0)

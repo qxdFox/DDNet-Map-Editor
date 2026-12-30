@@ -36,7 +36,8 @@ pub struct Tee {
     pub(crate) freeze_start: i32,
     pub deep_frozen: bool,
     pub live_frozen: bool,
-    /// Only by a command: nothing can freeze or kill it.
+    /// Only by a command: it cannot be frozen, and neither death tiles nor teleporters work. Deep
+    /// and live freeze from before only pause.
     pub invincible: bool,
     pub endless_hook: bool,
     pub endless_jump: bool,
@@ -363,7 +364,7 @@ impl Game {
             return;
         };
         tee.weapons.wanted = input.wanted_weapon;
-        if tee.live_frozen {
+        if tee.live_frozen && !tee.invincible {
             input.direction = 0;
             input.jump = false;
         }
@@ -581,13 +582,15 @@ impl Game {
             *flag = if *flag { !on(disable) } else { on(enable) };
         };
         toggle(&mut core.solo, tile::SOLO_ENABLE, tile::SOLO_DISABLE);
-        if on(tile::FREEZE) && !tee.deep_frozen {
+        if on(tile::FREEZE) && !tee.deep_frozen && !tee.invincible {
             tee.freeze(tick, seconds);
         } else if on(tile::UNFREEZE) && !tee.deep_frozen {
             tee.unfreeze();
         }
-        toggle(&mut tee.deep_frozen, tile::DEEP_FREEZE, tile::DEEP_UNFREEZE);
-        set(&mut tee.live_frozen, tile::LIVE_FREEZE, tile::LIVE_UNFREEZE);
+        if !tee.invincible {
+            toggle(&mut tee.deep_frozen, tile::DEEP_FREEZE, tile::DEEP_UNFREEZE);
+            set(&mut tee.live_frozen, tile::LIVE_FREEZE, tile::LIVE_UNFREEZE);
+        }
         let [enable, disable] = [tile::ENDLESS_HOOK_ENABLE, tile::ENDLESS_HOOK_DISABLE];
         set(&mut tee.endless_hook, enable, disable);
         let [enable, disable] = [tile::COLLISION_DISABLE, tile::COLLISION_ENABLE];
@@ -617,10 +620,9 @@ impl Game {
         core.velocity = restrictions.clamp(core.velocity);
 
         self.touch_switch(id, team, self.collision.switch_tile(i));
-        if let Some(tee) = self.tee_mut(id).filter(|t| t.invincible) {
-            (tee.deep_frozen, tee.live_frozen) = (false, false);
+        if self.tee(id).is_some_and(|t| !t.invincible) {
+            self.teleport(id, tele.kind, tele.number);
         }
-        self.teleport(id, tele.kind, tele.number);
     }
 
     fn restrictions(&self, team: usize, at: Vec2, center: Option<usize>) -> Restrictions {
@@ -677,6 +679,7 @@ impl Game {
         } = switch;
         let tick = self.tick;
         let is_active = number == 0 || self.is_switch_active(number, team);
+        let freezes = is_active && self.tee(id).is_some_and(|t| !t.invincible);
 
         let opens = [tile::SWITCH_OPEN, tile::SWITCH_TIMED_OPEN].contains(&kind);
         let closes = [tile::SWITCH_CLOSE, tile::SWITCH_TIMED_CLOSE].contains(&kind);
@@ -690,13 +693,13 @@ impl Game {
         };
         let time = (delay as i32 * 60 + number as i32) * TICKS_PER_SECOND;
         match kind {
-            tile::FREEZE if is_active => {
+            tile::FREEZE if freezes => {
                 tee.freeze(tick, delay as i32);
             }
-            tile::DEEP_FREEZE if is_active => tee.deep_frozen = true,
-            tile::DEEP_UNFREEZE if is_active => tee.deep_frozen = false,
-            tile::LIVE_FREEZE if is_active => tee.live_frozen = true,
-            tile::LIVE_UNFREEZE if is_active => tee.live_frozen = false,
+            tile::DEEP_FREEZE if freezes => tee.deep_frozen = true,
+            tile::DEEP_UNFREEZE if freezes => tee.deep_frozen = false,
+            tile::LIVE_FREEZE if freezes => tee.live_frozen = true,
+            tile::LIVE_UNFREEZE if freezes => tee.live_frozen = false,
             tile::HIT_ENABLE | tile::HIT_DISABLE => tee.weapons.touch_hit_tile(kind, delay),
             tile::JUMP => core.jumps = if delay == 255 { -1 } else { delay as i32 },
             tile::ADD_TIME if !tee.got_penalty => tee.shift_start(-time, tick),

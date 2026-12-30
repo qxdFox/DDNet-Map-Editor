@@ -128,9 +128,12 @@ impl Game {
             return;
         };
         let (old, input, race) = (tee.weapons.clone(), core.input, tee.race);
+        let invincible = tee.invincible;
         *tee = saved.tee.clone();
         *core = saved.core.clone();
         tee.race = race;
+        // This is not saved, unlike the endless jumps that come with it.
+        tee.invincible = invincible;
         tee.weapons.continue_from(&old, now - saved.tick);
         core.input = input;
         core.velocity = Vec2::ZERO;
@@ -184,8 +187,15 @@ impl Game {
             true => rescue.chosen.clone(),
             false => rescue.safe.clone(),
         };
-        self.restore(id, &*place?);
+        self.go_back(id, &*place?);
         None
+    }
+
+    /// Invincible tees stay where they are.
+    fn go_back(&mut self, id: usize, saved: &Saved) {
+        if self.tee(id).is_some_and(|t| !t.invincible) {
+            self.restore(id, saved);
+        }
     }
 
     /// Somebody carries a tee with the mouse, or lets go of it with this speed.
@@ -296,7 +306,7 @@ impl Game {
                 ));
             }
             "back" => match self.players[id].as_ref()?.rescue.before_death.clone() {
-                Some(saved) => self.restore(id, &saved),
+                Some(saved) => self.go_back(id, &saved),
                 None => return answer("There is nowhere to go back to."),
             },
             // The position is in pixels, as only the client knows its camera.
@@ -396,10 +406,10 @@ impl Game {
             "invincible" => {
                 let (tee, _) = self.both(id)?;
                 tee.invincible = number(0).map_or(!tee.invincible, |n| n != 0);
-                tee.deep_frozen &= !tee.invincible;
-                tee.live_frozen &= !tee.invincible;
                 tee.endless_jump = tee.invincible;
-                tee.unfreeze();
+                if tee.invincible {
+                    tee.unfreeze();
+                }
             }
             _ => {
                 let (tee, core) = self.both(id)?;
@@ -479,6 +489,124 @@ mod tests {
             let tee = game.tee(0).unwrap();
             assert_eq!((tee.invincible, tee.endless_jump), (on, on));
         }
+    }
+
+    /// Like `CCharacter::SetInvincible` and everything that asks for `m_Invincible`
+    #[test]
+    fn freeze_and_teleporters_do_nothing_to_the_invincible() {
+        let run = |tile: u8, invincible: bool, before: &str| {
+            let floor = (0..50).map(|x| (x, 9, tile::SOLID));
+            let spawn = (10, 8, tile::ENTITY_OFFSET + 1);
+            let map = crate::test_map::map(floor.chain([spawn, (20, 8, tile)]));
+            let mut game = Game::new(&map, [1, 2]).unwrap();
+            game.join(0);
+            (0..5).for_each(|_| game.tick());
+            game.command(0, before);
+            if invincible {
+                game.command(0, "invincible");
+            }
+            game.command(0, "tpxy 20 8");
+            (0..3).for_each(|_| game.tick());
+            game
+        };
+        let state = |game: &Game| {
+            let tee = game.tee(0).unwrap();
+            (tee.freeze_ticks > 0, tee.deep_frozen, tee.live_frozen)
+        };
+        let nothing = (false, false, false);
+        for (tile, frozen) in [
+            (tile::FREEZE, (true, false, false)),
+            (tile::DEEP_FREEZE, (true, true, false)),
+            (tile::LIVE_FREEZE, (false, false, true)),
+        ] {
+            assert_eq!(state(&run(tile, false, "")), frozen);
+            assert_eq!(state(&run(tile, true, "")), nothing);
+        }
+        // What was there before only pauses, and the tiles that end it do nothing.
+        let mut game = run(tile::DEEP_UNFREEZE, true, "deep");
+        assert_eq!(state(&game), (false, true, false));
+        game.command(0, "invincible");
+        assert!(!state(&run(tile::DEEP_UNFREEZE, false, "deep")).1);
+        game.command(0, "tpxy 30 8");
+        game.tick();
+        assert_eq!(state(&game), (true, true, false));
+
+        let mut game = run(tile::LIVE_UNFREEZE, true, "livefreeze");
+        assert_eq!(state(&game), (false, false, true));
+        let right = Input {
+            direction: 1,
+            ..Input::default()
+        };
+        game.set_input(0, right);
+        (0..10).for_each(|_| game.tick());
+        assert!(game.core(0).unwrap().velocity.x > 0.0);
+    }
+
+    #[test]
+    fn the_invincible_go_through_teleporters() {
+        use ddmap::{Cell, Id, Layer, LayerContent, Tiles, TilesKind};
+        let floor = (0..50).map(|x| (x, 9, tile::SOLID));
+        let spawn = (10, 8, tile::ENTITY_OFFSET + 1);
+        let map = crate::test_map::map(floor.chain([spawn]));
+        // Where the tee is after touching one of them
+        let run = |index: u8, invincible: bool| {
+            let mut map = map.clone();
+            let layers = map.groups.iter_mut().flat_map(|g| &mut g.layers);
+            let is_game = |l: &&mut Layer| l.tiles().is_some_and(|t| t.kind == TilesKind::Game);
+            let game = layers.into_iter().find(is_game).unwrap().clone();
+            let mut tele = Tiles::new(TilesKind::Tele, 50, 50);
+            for (x, index) in [(20, index), (40, tile::TELE_OUT)] {
+                let cell = Cell {
+                    index,
+                    number: 1,
+                    ..Cell::default()
+                };
+                tele.set(x, 8, cell);
+            }
+            let layer = Layer {
+                id: Id(9999),
+                content: LayerContent::Tiles(tele),
+                ..game
+            };
+            let group = map
+                .groups
+                .iter_mut()
+                .find(|g| g.layers.iter().any(|l| l.id == game.id));
+            group.unwrap().layers.push(layer);
+            let mut game = Game::new(&map, [1, 2]).unwrap();
+            game.join(0);
+            (0..5).for_each(|_| game.tick());
+            if invincible {
+                game.command(0, "invincible");
+            }
+            game.command(0, "tpxy 20 8");
+            (0..3).for_each(|_| game.tick());
+            game.core(0).unwrap().position.x as i32 / 32
+        };
+        for (index, to) in [
+            (tile::TELE_IN, 40),
+            (tile::TELE_IN_EVIL, 40),
+            // Without a checkpoint, they lead to the start.
+            (tile::TELE_CHECK_IN, 10),
+            (tile::TELE_CHECK_IN_EVIL, 10),
+        ] {
+            assert_eq!((run(index, false), run(index, true)), (to, 20));
+        }
+    }
+
+    #[test]
+    fn the_invincible_cannot_be_rescued() {
+        let mut game = game();
+        (0..5).for_each(|_| game.tick());
+        let safe = game.tee(0).unwrap().position;
+        game.command(0, "up 5");
+        game.command(0, "invincible");
+        let up = game.tee(0).unwrap().position;
+        game.command(0, "r");
+        assert_eq!(game.tee(0).unwrap().position, up);
+        game.command(0, "invincible");
+        game.command(0, "r");
+        assert_eq!(game.tee(0).unwrap().position, safe);
     }
 
     #[test]
