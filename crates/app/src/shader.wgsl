@@ -5,8 +5,8 @@ struct Draw {
     // Tiles only: first tile of this part of the layer and its size
     origin: vec2f,
     size: vec2f,
-    // Tiles only: 1 draws the arrows of speedups instead of the tiles
-    arrows: u32,
+    // Tiles only: what is drawn of them, see below
+    part: u32,
     // Tiles only: where this part starts in the layer
     first: vec2f,
     // Checkerboard only: the other squares
@@ -56,6 +56,12 @@ fn fs_checker(in: CheckerVertex) -> @location(0) vec4f {
 
 // ---- Tile layers: one rectangle, the fragment shader looks up which tile it is in.
 
+// Speedups have their angle where others have flags, and 128 in the index from 180 degrees on.
+const ARROW = 1u;
+const SPEEDUP = 2u;
+const TOP = 3u;
+const BOTTOM = 4u;
+
 // Which block of `cells` has the tiles of each 64x64 area, counted from 1. 0 is an empty area.
 @group(1) @binding(0) var blocks: texture_2d<u32>;
 // 16x16 blocks on each layer
@@ -91,14 +97,22 @@ fn fs_tiles(in: TileVertex) -> @location(0) vec4f {
     let cell = textureLoad(cells, position, n / 256u, 0);
     var index = cell.r;
     var flags = cell.g;
-    var empty = index == 0u;
-    if draw.arrows == 1u {
-        index = cell.b;
-        flags = cell.a;
-        empty = (cell.a & 128u) == 0u;
-    }
-    if empty {
+    if index == 0u {
         discard;
+    }
+    if draw.part == ARROW {
+        // One picture for each degree, and then turned by quarters
+        index = cell.g % 90u;
+        flags = select(0u, 3u, cell.r >= 128u) | select(0u, 8u, cell.g >= 90u);
+    } else if draw.part == SPEEDUP {
+        index = cell.r & 127u;
+        flags = 0u;
+    } else if draw.part >= TOP {
+        index = select(cell.b, cell.a, draw.part == BOTTOM);
+        flags = 0u;
+        if index == 0u {
+            discard;
+        }
     }
     var uv = in.tile - at;
     if (flags & 8u) != 0u {

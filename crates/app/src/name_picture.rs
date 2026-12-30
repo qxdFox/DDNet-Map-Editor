@@ -3,8 +3,10 @@
 
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use eframe::egui::*;
+use skrifa::charmap::Charmap;
 use skrifa::instance::{LocationRef, Size};
-use skrifa::outline::{DrawSettings, HintingInstance, OutlinePen, Target};
+use skrifa::metrics::GlyphMetrics;
+use skrifa::outline::{DrawSettings, HintingInstance, OutlineGlyphCollection, OutlinePen, Target};
 use skrifa::{FontRef, MetadataProvider};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -95,6 +97,54 @@ impl OutlinePen for Outline {
     fn close(&mut self) {}
 }
 
+/// The letters of DDNet's font in one size
+pub struct Letters<'a> {
+    glyphs: OutlineGlyphCollection<'a>,
+    chars: Charmap<'a>,
+    metrics: GlyphMetrics<'a>,
+    /// FreeType does the same: it moves strokes to whole pixels, so that they are sharp.
+    hinting: Option<HintingInstance>,
+    scale: Size,
+}
+
+impl Letters<'_> {
+    pub fn new(size: u32) -> Self {
+        let font = FontRef::new(crate::assets::FONT).expect("a font");
+        let (scale, place) = (Size::new(size as f32), LocationRef::default());
+        let glyphs = font.outline_glyphs();
+        Self {
+            hinting: HintingInstance::new(&glyphs, scale, place, Target::default()).ok(),
+            glyphs,
+            chars: font.charmap(),
+            metrics: font.glyph_metrics(scale, place),
+            scale,
+        }
+    }
+
+    /// Its lines, and how far the next letter is away in pixels
+    fn outline(&self, c: char) -> (Outline, i32) {
+        let glyph = self.chars.map(c).unwrap_or_default();
+        let mut advance = self.metrics.advance_width(glyph);
+        let mut outline = Outline::default();
+        if let Some(glyph) = self.glyphs.get(glyph) {
+            let settings = match &self.hinting {
+                Some(hinting) => DrawSettings::hinted(hinting, false),
+                None => DrawSettings::unhinted(self.scale, LocationRef::default()),
+            };
+            if let Ok(adjusted) = glyph.draw(settings, &mut outline) {
+                advance = adjusted.advance_width.or(advance);
+            }
+        }
+        (outline, advance.unwrap_or_default().round() as i32)
+    }
+
+    /// Only the pixels it covers: how many are in a row, and how much of each is covered
+    pub fn fill(&self, c: char) -> Option<(usize, Vec<f32>)> {
+        let letter = Letter::new(&self.outline(c).0, 0)?;
+        Some((letter.width, letter.fill))
+    }
+}
+
 /// One letter on its own pixels, with a border that its outline fits into
 struct Letter {
     width: usize,
@@ -168,12 +218,7 @@ fn thickness(size: u32) -> usize {
 
 /// The pixels with the space around them, and the width without it
 fn draw(name: &str, size: u32) -> (ColorImage, usize, usize) {
-    let font = FontRef::new(crate::assets::FONT).expect("a font");
-    let (glyphs, letters_of) = (font.outline_glyphs(), font.charmap());
-    let (scale, place) = (Size::new(size as f32), LocationRef::default());
-    let metrics = font.glyph_metrics(scale, place);
-    // FreeType does the same: it moves strokes to whole pixels, so that they are sharp.
-    let hinting = HintingInstance::new(&glyphs, scale, place, Target::default());
+    let font = Letters::new(size);
     let thickness = thickness(size);
     let border = thickness + 1;
     let space = size as usize / 2 + border;
@@ -183,19 +228,7 @@ fn draw(name: &str, size: u32) -> (ColorImage, usize, usize) {
     let (mut pen, mut width) = (0, 0);
     let count = name.chars().count();
     for (i, c) in name.chars().enumerate() {
-        let glyph = letters_of.map(c).unwrap_or_default();
-        let mut advance = metrics.advance_width(glyph);
-        let mut outline = Outline::default();
-        if let Some(glyph) = glyphs.get(glyph) {
-            let settings = match &hinting {
-                Ok(hinting) => DrawSettings::hinted(hinting, false),
-                Err(_) => DrawSettings::unhinted(scale, place),
-            };
-            if let Ok(adjusted) = glyph.draw(settings, &mut outline) {
-                advance = adjusted.advance_width.or(advance);
-            }
-        }
-        let advance = advance.unwrap_or_default().round() as i32;
+        let (outline, advance) = font.outline(c);
         let Some(letter) = Letter::new(&outline, border) else {
             pen += advance;
             width = width.max(pen);

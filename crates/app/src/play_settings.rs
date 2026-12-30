@@ -32,6 +32,8 @@ const NAMES: &[&str] = &[
     "cl_spec_cursor",
     "cl_nameplates_strong",
     "cl_show_others_alpha",
+    "cl_text_entities",
+    "cl_text_entities_size",
     "ec_reset_bindwheel_mouse",
     "cl_showhud",
     "cl_showhud_ddrace",
@@ -155,6 +157,11 @@ impl Page<'_> {
         self.switch(ui, "cl_spec_cursor", "Cursor of who you follow", text);
         let text = "How well others can be seen while you or they are in solo, or in another team (cl_show_others_alpha).";
         self.number(ui, "cl_show_others_alpha", "Others in solo", "%", text);
+        let text = "The numbers of teleporters, switches and speedups, when entities are shown (cl_text_entities).";
+        if self.switch(ui, "cl_text_entities", "Numbers on tiles", text) {
+            let text = "How big these numbers are (cl_text_entities_size).";
+            self.number(ui, "cl_text_entities_size", "Size of numbers", "%", text);
+        }
         let hooks = self.value("cl_nameplates_strong");
         row(ui, "Strong/weak hook", |ui| {
             for (value, label, text) in [

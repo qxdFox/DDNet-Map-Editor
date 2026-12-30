@@ -10,6 +10,7 @@ use eframe::egui::Color32;
 use eframe::egui_wgpu::{CallbackTrait, RenderState, wgpu};
 use rayon::prelude::*;
 use session::Change;
+use session::tiles::{speedup_works, used_numbers};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -46,7 +47,7 @@ struct DrawUniform {
     color: [f32; 4],
     origin: [f32; 2],
     size: [f32; 2],
-    arrows: u32,
+    part: u32,
     padding: u32,
     first: [f32; 2],
     second_color: [f32; 4],
@@ -218,6 +219,8 @@ pub struct Renderer {
     builtin: HashMap<Builtin, Texture>,
     /// For switches and for all others
     play_entities: Option<[wgpu::BindGroup; 2]>,
+    /// While testing: numbers in the middle, at the top and at the bottom of tiles
+    play_numbers: Option<[wgpu::BindGroup; 3]>,
     /// Whether the map is drawn as in the game
     is_game: bool,
     start: Instant,
@@ -382,17 +385,29 @@ fn deadly_parts(view: [[f32; 2]; 2], size: [i32; 2]) -> Vec<[[i32; 2]; 2]> {
     parts.map(|[x, y]| [[x[0], y[0]], [x[1], y[1]]]).collect()
 }
 
+/// What is drawn of a tile, see `Draw::part` in shader.wgsl
+const WHOLE: u32 = 0;
+const ARROW: u32 = 1;
+const SPEEDUP: u32 = 2;
+/// The number at the top or in the middle
+const TOP: u32 = 3;
+const BOTTOM: u32 = 4;
+
+/// The index, the flags, and both numbers. Speedups have their angle instead of the flags, and
+/// whether it is at least 180 degrees in the highest bit of the index.
 fn cell_bytes(kind: TilesKind, cell: Cell) -> [u8; 4] {
     if kind != TilesKind::Speedup {
         // Tele and tune tiles have no flags, their field is always 0.
-        return [cell.index, cell.flags, 0, 0];
+        let [top, bottom] = used_numbers(kind, cell);
+        return [cell.index, cell.flags, top, bottom];
     }
-    if cell.index == 0 || cell.number == 0 {
+    if !speedup_works(cell) {
         return [0; 4];
     }
+    let [top, bottom] = used_numbers(kind, cell);
     let angle = (cell.angle as i32).rem_euclid(360);
-    let rotation = [0, TILEFLAG_ROTATE, 3, 3 | TILEFLAG_ROTATE][angle as usize / 90];
-    [cell.index, 0, (angle % 90) as u8, 128 | rotation]
+    let index = cell.index | ((angle >= 180) as u8 * 128);
+    [index, (angle % 180) as u8, top, bottom]
 }
 
 fn normalized(color: [i32; 4]) -> [f32; 4] {
@@ -583,6 +598,7 @@ impl Renderer {
             blank: upload(16, 16, &[255; 16 * 16 * 4]),
             builtin: builtin.into(),
             play_entities: None,
+            play_numbers: None,
             is_game: false,
             start: Instant::now(),
             queue: state.queue.clone(),
@@ -616,8 +632,12 @@ impl Renderer {
     }
 
     /// Changes the tiles of the physics layers while testing: first of the switches, then of all
-    /// others.
-    pub fn set_play_entities(&mut self, tilesets: &[Mipmapped; 2]) {
+    /// others. The numbers are for the middle, the top and the bottom.
+    pub fn set_play_entities(
+        &mut self,
+        [switches, others]: &[Mipmapped; 2],
+        numbers: Option<&[Mipmapped; 3]>,
+    ) {
         let array = || wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -626,7 +646,8 @@ impl Renderer {
             let texture = upload(&self.device, &self.queue, tileset);
             bind_texture(&self.device, &self.tileset_layout, &texture, array())
         };
-        self.play_entities = Some([bind(&tilesets[0]), bind(&tilesets[1])]);
+        self.play_entities = Some([bind(switches), bind(others)]);
+        self.play_numbers = numbers.map(|n| [bind(&n[0]), bind(&n[1]), bind(&n[2])]);
     }
 
     /// Uploads what has changed since the last call.
@@ -1227,14 +1248,26 @@ impl Renderer {
         };
         let entities = self.play_entities.as_ref().filter(|_| self.is_game);
         let mut passes = match (kind, entities) {
-            (TilesKind::Tiles, _) | (_, None) => vec![(texture.tileset.clone(), 0)],
+            (TilesKind::Tiles, _) | (_, None) if kind != TilesKind::Speedup => {
+                vec![(texture.tileset.clone(), WHOLE)]
+            }
+            (_, None) => vec![(texture.tileset.clone(), SPEEDUP)],
             // The game only shows the arrows.
             (TilesKind::Speedup, _) => vec![],
-            (TilesKind::Switch, Some([switches, _])) => vec![(switches.clone(), 0)],
-            (_, Some([_, others])) => vec![(others.clone(), 0)],
+            (TilesKind::Switch, Some([switches, _])) => vec![(switches.clone(), WHOLE)],
+            (_, Some([_, others])) => vec![(others.clone(), WHOLE)],
         };
         if kind == TilesKind::Speedup {
-            passes.push((builtin(Builtin::Arrows).tileset.clone(), 1));
+            passes.push((builtin(Builtin::Arrows).tileset.clone(), ARROW));
+        }
+        if let Some([middle, top, bottom]) = self.play_numbers.as_ref().filter(|_| self.is_game) {
+            match kind {
+                TilesKind::Tele => passes.push((middle.clone(), TOP)),
+                TilesKind::Switch | TilesKind::Speedup => {
+                    passes.extend([(top.clone(), TOP), (bottom.clone(), BOTTOM)]);
+                }
+                _ => {}
+            }
         }
         let Some(buffer) = self.map.tiles.get(&id).filter(|b| b.used > 0) else {
             return start..start;
@@ -1257,11 +1290,11 @@ impl Renderer {
             }
         };
         let (cells, limit) = (buffer.bind.clone(), buffer.size.map(|v| v as f32));
-        for (texture, arrows) in passes {
+        for (texture, part) in passes {
             let uniform = DrawUniform {
                 view,
                 color,
-                arrows,
+                part,
                 limit,
                 ..Zeroable::zeroed()
             };

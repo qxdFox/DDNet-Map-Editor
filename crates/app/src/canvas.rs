@@ -14,6 +14,7 @@ use eframe::egui::{
 use eframe::egui_wgpu::Callback;
 use session::brush::{Brush, brushes_for, grab_layers, paint};
 use session::net::{Cursor, Tool};
+use session::tiles::used_numbers;
 use std::collections::HashMap;
 
 pub const TILE: f32 = 32.0;
@@ -1004,50 +1005,24 @@ fn each_visible(
     }
 }
 
-/// The numbers of tele, switch and tune tiles, and the force of speedups.
+/// The numbers of tele, switch, speedup and tune tiles, where DDNet has them
 fn draw_numbers(painter: &Painter, t: &Transform, tiles: &Tiles, at: [i32; 2]) {
-    let text = |cell: Cell| match tiles.kind {
-        TilesKind::Tele | TilesKind::Tune if cell.number > 0 => {
-            (cell.number.to_string(), String::new())
-        }
-        TilesKind::Switch if cell.number > 0 || cell.extra > 0 => {
-            let delay = if cell.extra > 0 {
-                cell.extra.to_string()
-            } else {
-                String::new()
-            };
-            (cell.number.to_string(), delay)
-        }
-        TilesKind::Speedup if cell.number > 0 => {
-            let max = if cell.extra > 0 {
-                cell.extra.to_string()
-            } else {
-                String::new()
-            };
-            (cell.number.to_string(), max)
-        }
-        _ => Default::default(),
+    let in_the_middle = match tiles.kind {
+        TilesKind::Tele | TilesKind::Tune => true,
+        TilesKind::Switch | TilesKind::Speedup => false,
+        _ => return,
     };
-    if !matches!(
-        tiles.kind,
-        TilesKind::Tele | TilesKind::Tune | TilesKind::Switch | TilesKind::Speedup
-    ) {
-        return;
-    }
     each_visible(painter, t, tiles, at, |rect, cell| {
-        let (number, top) = text(cell);
-        // Tele tiles have a label at the bottom that has to stay readable.
-        let (align, at) = match tiles.kind {
-            TilesKind::Tele | TilesKind::Tune => (Align2::CENTER_CENTER, rect.center()),
-            _ => (Align2::CENTER_BOTTOM, rect.center_bottom()),
+        let [top, bottom] = used_numbers(tiles.kind, cell);
+        let first = match in_the_middle {
+            true => (Align2::CENTER_CENTER, rect.center()),
+            false => (Align2::CENTER_TOP, rect.center_top()),
         };
+        let second = (Align2::CENTER_BOTTOM, rect.center_bottom());
         let font = FontId::proportional((rect.height() * 0.4).round());
-        for (text, align, position) in [
-            (number, align, at),
-            (top, Align2::CENTER_TOP, rect.center_top()),
-        ] {
-            if !text.is_empty() {
-                let shadow = position + vec2(0.7, 0.7);
+        for (number, (align, position)) in [(top, first), (bottom, second)] {
+            if number > 0 {
+                let (text, shadow) = (number.to_string(), position + vec2(0.7, 0.7));
                 painter.text(shadow, align, &text, font.clone(), Color32::BLACK);
                 painter.text(position, align, text, font.clone(), Color32::WHITE);
             }

@@ -150,6 +150,7 @@ for it, and the rest is waiting for the next one.
 **Test** in the toolbar, F5 or Ctrl + Shift + E puts a tee on the map at one of its spawn points. Without any, it starts
 in the middle of the view. The test shows either the design of the map or its entities, and the slider in the menu
 blends between them. Layers of the design that are hidden in the editor stay hidden.
+The entities have the numbers of teleporters, switches and speedups, unless your DDNet has them turned off.
 
 The keys are those of your DDNet, with all binds from your settings and the files that they run with `exec`. The
 editor only reads these files. The dummy, `toggle` and `+toggle`, the hook line, the emote wheel, the zoom and most other

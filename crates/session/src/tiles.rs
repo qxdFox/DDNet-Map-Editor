@@ -1,6 +1,6 @@
 //! Which tiles exist on which layer; mirrors DDNet's `mapitems.cpp`.
 
-use ddmap::TilesKind;
+use ddmap::{Cell, TilesKind};
 
 pub const NOHOOK: u8 = 3;
 /// "Special hookthrough": lives on the front layer, on top of unhookable game tiles.
@@ -51,6 +51,36 @@ pub fn tele_uses_number(index: u8) -> bool {
     !matches!(index, 31 | 63)
 }
 
+/// The numbers of a tile that do something, or 0: the one at the top or in the middle, and the one
+/// at the bottom.
+pub fn used_numbers(kind: TilesKind, cell: Cell) -> [u8; 2] {
+    let (index, number, extra) = (cell.index, cell.number, cell.extra);
+    match kind {
+        TilesKind::Tele if index != 0 && tele_uses_number(index) => [number, 0],
+        TilesKind::Tune if index != 0 => [number, 0],
+        TilesKind::Switch if index != 0 => {
+            // Jumps, hitting others and teleport guns are for all switches.
+            let has_number = !matches!(index, 7 | 19 | 20 | 98 | 99);
+            // Deep freeze does not end by itself.
+            let has_delay = !matches!(index, 12 | 13);
+            [number * has_number as u8, extra * has_delay as u8]
+        }
+        TilesKind::Speedup if speedup_works(cell) => [extra, number],
+        _ => [0; 2],
+    }
+}
+
+/// Newer speedups also slow down to the maximum without a force.
+pub fn speedup_works(cell: Cell) -> bool {
+    const OLD: u8 = 28;
+    const NEW: u8 = 29;
+    match cell.index {
+        OLD => cell.number > 0,
+        NEW => cell.number > 0 || cell.extra > 0,
+        _ => false,
+    }
+}
+
 pub fn is_tele_checkpoint(index: u8) -> bool {
     matches!(index, TELE_CHECK | TELE_CHECK_OUT)
 }
@@ -58,6 +88,31 @@ pub fn is_tele_checkpoint(index: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_without_an_effect_are_not_used() {
+        let used = |kind, index, number, extra| {
+            let cell = Cell {
+                index,
+                number,
+                extra,
+                ..Cell::default()
+            };
+            used_numbers(kind, cell)
+        };
+        assert_eq!(used(TilesKind::Tele, 26, 7, 0), [7, 0]);
+        assert_eq!(used(TilesKind::Tele, 63, 7, 0), [0, 0]);
+        assert_eq!(used(TilesKind::Tele, 0, 7, 0), [0, 0]);
+        // The maximum speed is at the top.
+        assert_eq!(used(TilesKind::Speedup, 28, 20, 0), [0, 20]);
+        assert_eq!(used(TilesKind::Speedup, 28, 20, 50), [50, 20]);
+        assert_eq!(used(TilesKind::Speedup, 28, 0, 50), [0, 0]);
+        assert_eq!(used(TilesKind::Speedup, 29, 0, 50), [50, 0]);
+        assert_eq!(used(TilesKind::Switch, 22, 3, 5), [3, 5]);
+        assert_eq!(used(TilesKind::Switch, 7, 3, 5), [0, 5]);
+        assert_eq!(used(TilesKind::Switch, 12, 3, 5), [3, 0]);
+        assert_eq!(used(TilesKind::Game, 1, 3, 5), [0, 0]);
+    }
 
     #[test]
     fn solo_can_start_and_end() {

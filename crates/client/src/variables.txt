@@ -48,6 +48,8 @@ color	cl_laser_freeze_outline_color	11613223	Laser outline color for freezes
 color	cl_laser_dragger_inner_color	42398	Laser inner color for draggers
 color	cl_laser_dragger_outline_color	57618	Laser outline color for draggers
 int	cl_overlay_entities	0	0	100	Overlay game tiles with a percentage of opacity
+int	cl_text_entities	1	0	1	Render textual entity data
+int	cl_text_entities_size	100	20	100	Size of textual entity data from 20 to 100%
 color	cl_background_color	128	Background color
 color	cl_background_entities_color	128	Background (entities) color
 int	cl_show_hook_coll_other	1	0	2	Show other players' hook collision line (2 to always show)

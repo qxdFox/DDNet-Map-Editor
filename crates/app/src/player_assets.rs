@@ -6,6 +6,7 @@ use crate::app::Editor;
 use crate::assets::{self, Pixels};
 use crate::render::{Mipmapped, Premultiplied};
 use crate::tee::{Pictures, cut_parts};
+use crate::tile_numbers;
 use client::Client;
 use eframe::egui::{Context, TextureId};
 use eframe::egui_wgpu::RenderState;
@@ -29,6 +30,8 @@ struct Chosen {
     entities: String,
     /// Which game the tiles are for, like `ddnet`
     game: String,
+    /// How big the numbers of tiles are in percent, if they are shown
+    numbers: Option<u32>,
 }
 
 struct Loaded {
@@ -37,6 +40,7 @@ struct Loaded {
     cut: Vec<([u8; 4], Mipmapped)>,
     /// For the switch layer, and for all others
     entities: [Mipmapped; 2],
+    numbers: Option<[Mipmapped; 3]>,
 }
 
 #[derive(Default)]
@@ -103,6 +107,8 @@ impl Chosen {
             sheets: SHEETS.map(|[setting, ..]| text(setting)),
             entities: text("cl_assets_entities"),
             game,
+            numbers: (client.variables.is_on("cl_text_entities"))
+                .then(|| client.variables.number("cl_text_entities_size") as u32),
         }
     }
 
@@ -124,6 +130,7 @@ impl Chosen {
             cut: cut_parts(&sheets[0]),
             sheets,
             entities,
+            numbers: self.numbers.map(tile_numbers::pictures),
         }
     }
 
@@ -208,7 +215,7 @@ impl Editor {
                 &loaded.cut,
             )));
             let mut renderer = self.renderer.lock().unwrap();
-            renderer.set_play_entities(&loaded.entities);
+            renderer.set_play_entities(&loaded.entities, loaded.numbers.as_ref());
         }
     }
 
@@ -233,6 +240,7 @@ mod tests {
                 sheets: Default::default(),
                 entities: "default".into(),
                 game: name.to_lowercase(),
+                numbers: None,
             };
             chosen.load_entities();
         }

@@ -62,6 +62,7 @@ mod sounds;
 mod sources;
 mod tee;
 mod text_mode;
+mod tile_numbers;
 mod tools;
 mod watched;
 mod wavpack;
