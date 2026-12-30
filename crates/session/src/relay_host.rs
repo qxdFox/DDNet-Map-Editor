@@ -163,7 +163,7 @@ impl Shared {
             Ok(ToHost::Unavailable(reason)) => return Err(Ended::Lost(reason)),
             Ok(_) => return Err(Ended::Lost("The relay does not make sense.".into())),
             Err(e) if opener.is_unproven() && e.kind() == std::io::ErrorKind::Other => {
-                return Err(Ended::Refused("Wrong relay password.".into()));
+                return Err(Ended::Refused("Wrong relay key.".into()));
             }
             Err(e) => return Err(lost(e)),
         }

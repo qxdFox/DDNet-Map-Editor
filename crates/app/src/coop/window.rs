@@ -190,6 +190,10 @@ impl Editor {
             let button = ("Host this map", Look::enabled(ready), tooltip);
             host = button_row(ui, ROW, "start", &[button]).is_some() && ready;
         }
+        if let Some(text) = &form.problem {
+            ui.add_space(3.0);
+            problem(ui, text);
+        }
         ui.add_space(3.0);
         let history = (
             "Session history",
@@ -200,6 +204,9 @@ impl Editor {
 
         if settings != self.settings {
             self.change_settings(settings);
+        }
+        if host || join {
+            self.coop_form.problem = None;
         }
         if host {
             self.host();

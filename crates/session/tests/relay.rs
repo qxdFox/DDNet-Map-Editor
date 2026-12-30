@@ -110,7 +110,7 @@ fn guests_edit_together_through_the_relay() {
 fn hosting_needs_the_password_and_a_free_place() {
     let relay = relay(0);
     let (_wrong, status) = host(&relay, "secret");
-    assert_eq!(status.problem.as_deref(), Some("Wrong relay password."));
+    assert_eq!(status.problem.as_deref(), Some("Wrong relay key."));
     // Waiting for the answer is over before the relay allows the next try.
     let (_first, _) = wait(|| Some(host(&relay, "relay password")).filter(|h| h.1.code.is_some()));
     let (_second, status) = host(&relay, "relay password");

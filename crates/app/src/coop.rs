@@ -200,6 +200,8 @@ pub struct Form {
     key_store: KeyStore,
     /// Whether the relay has not said yet if the key is right
     tries_key: bool,
+    /// Why the last session did not start or has ended
+    problem: Option<String>,
     /// Whether new guests can edit when hosting
     guests_can_edit: bool,
     /// Whether new guests have to wait until the host lets them in
@@ -216,6 +218,7 @@ impl Default for Form {
             relay_password: String::new(),
             key_store: KeyStore::default(),
             tries_key: false,
+            problem: None,
             guests_can_edit: true,
             locked: false,
         }
@@ -308,7 +311,7 @@ impl Editor {
         let server = if self.settings.use_relay {
             let login = RelayLogin {
                 address: self.settings.relay_address.trim().to_owned(),
-                password: form.relay_password.clone(),
+                password: form.relay_password.trim().to_owned(),
             };
             let ctx = self.ctx.clone();
             Server::start_relayed(map, password, login, move || ctx.request_repaint())
@@ -328,8 +331,14 @@ impl Editor {
                 self.doc.session.go_online();
                 self.connect(address, Some(server));
             }
-            Err(problem) => self.notify(problem),
+            Err(problem) => self.coop_failed(problem),
         }
+    }
+
+    /// The window shows it as well, as the hint of the button below the mouse covers messages.
+    fn coop_failed(&mut self, problem: String) {
+        self.coop_form.problem = Some(problem.clone());
+        self.notify(problem);
     }
 
     /// Applies the edits of others that are due.
@@ -478,7 +487,7 @@ impl Editor {
         let failed = status.filter(|s| s.has_failed && s.code.is_none());
         if let Some(problem) = failed.and_then(|s| s.problem) {
             self.leave_coop();
-            self.notify(format!("Could not host through the relay: {problem}"));
+            self.coop_failed(format!("Could not host through the relay: {problem}"));
         }
     }
 
@@ -520,7 +529,7 @@ impl Editor {
                 }
                 Err(ended) => {
                     self.leave_coop();
-                    self.notify(format!("Coop: {}", ended.reason()));
+                    self.coop_failed(format!("Coop: {}", ended.reason()));
                 }
                 Ok(ToClient::Welcome {
                     client,
