@@ -1,6 +1,7 @@
 use ddmap::*;
 use session::net::*;
 use session::{Op, Session};
+use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -123,7 +124,7 @@ fn the_host_keeps_its_own_map() {
     .unwrap();
     let host = Login {
         host_token: Some(server.host_token()),
-        ..login("host", "")
+        ..login("host", "secret")
     };
     let client = Client::connect(format!("127.0.0.1:{}", server.port()), host, None, || {});
     assert!(matches!(
@@ -153,7 +154,6 @@ fn wrong_password_is_rejected() {
 
 #[test]
 fn garbage_does_not_disturb_others() {
-    use std::io::Write;
     let server = Server::start(
         Map::default_map(),
         std::net::Ipv4Addr::LOCALHOST,
@@ -354,9 +354,10 @@ fn edits_stay_in_order_with_fake_ping() {
     }
 }
 
-/// Passes everything on to the server until it is cut.
+/// Passes everything on to the server until it is cut, and listens.
 struct Wire {
     port: u16,
+    heard: Arc<Mutex<Vec<u8>>>,
     streams: Arc<Mutex<Vec<TcpStream>>>,
 }
 
@@ -366,20 +367,33 @@ impl Wire {
         let (port, to) = (listener.local_addr().unwrap().port(), server.port());
         let streams = Arc::new(Mutex::new(vec![]));
         let all = streams.clone();
+        let heard = Arc::new(Mutex::new(vec![]));
+        let all_heard = heard.clone();
         std::thread::spawn(move || {
             for near in listener.incoming().flatten() {
                 let far = TcpStream::connect(("127.0.0.1", to)).unwrap();
                 for (from, to) in [(&near, &far), (&far, &near)] {
                     let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    let heard = all_heard.clone();
                     std::thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut to);
+                        let mut data = [0; 4096];
+                        while let Ok(n @ 1..) = from.read(&mut data) {
+                            heard.lock().unwrap().extend(&data[..n]);
+                            if to.write_all(&data[..n]).is_err() {
+                                break;
+                            }
+                        }
                         let _ = to.shutdown(Shutdown::Both);
                     });
                 }
                 all.lock().unwrap().extend([near, far]);
             }
         });
-        Self { port, streams }
+        Self {
+            port,
+            heard,
+            streams,
+        }
     }
 
     fn cut(&self) {
@@ -648,4 +662,47 @@ fn removed_people_stay_out() {
             ..
         })
     ));
+}
+
+#[test]
+fn nothing_can_be_read_on_the_way() {
+    let mut map = Map::default_map();
+    map.info.author = "a rather unique author".into();
+    let localhost = std::net::Ipv4Addr::LOCALHOST;
+    let password = "a secret password";
+    let server = Server::start(map, localhost, 0, password.into()).unwrap();
+    let wire = Wire::new(&server);
+    let address = format!("127.0.0.1:{}", wire.port);
+    let name = "a recognizable name";
+    let client = Client::connect(address, login(name, password), None, || {});
+    let Ok(ToClient::Welcome { map, .. }) = next(&client) else {
+        panic!("not welcome")
+    };
+    assert_eq!(map.unwrap().info.author, b"a rather unique author");
+    let op = Op::RemoveLayer(Id(u64::MAX));
+    client.send(ToServer::Op { seq: 1, op });
+    while !matches!(next(&client).unwrap(), ToClient::Op { .. }) {}
+    let heard = wire.heard.lock().unwrap();
+    let contains = |text: &str| heard.windows(text.len()).any(|w| w == text.as_bytes());
+    // The opening of both sides is readable, so listening works.
+    assert!(heard.starts_with(&[39, 0, 0, 0, 0, 0]), "{heard:?}");
+    assert!(heard.len() > 200, "{}", heard.len());
+    assert!(!contains(password) && !contains(name) && !contains("unique author"));
+}
+
+#[test]
+fn versions_without_encryption_are_told_apart() {
+    let localhost = std::net::Ipv4Addr::LOCALHOST;
+    let map = Map::default_map();
+    let server = Server::start(map, localhost, 0, "secret".into()).unwrap();
+    // The login of an old version: Hello, version, name, password, no token
+    let mut old = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+    old.write_all(&[7, 0, 0, 0, 0, 0, 8, 1, b'x', 1, b'y', 0])
+        .unwrap();
+    let mut answer = vec![];
+    old.read_to_end(&mut answer).unwrap();
+    let text = "The host uses a different version of the editor.";
+    // Not compressed, Rejected, length of the text
+    assert_eq!(answer[4..7], [0, 1, text.len() as u8]);
+    assert_eq!(&answer[7..], text.as_bytes());
 }

@@ -47,6 +47,10 @@ the number of the last edit it got from everybody who left, and sends it togethe
 the pending edits after it are applied again and sent, so none is lost or done twice. A server that is
 stopped says so, and then nobody tries to come back.
 
+Connections are encrypted ([secure.rs](../crates/session/src/secure.rs)). SPAKE2 turns the password into
+a new key for each connection without sending it, and ChaCha20-Poly1305 encrypts everything after that.
+Only the version number and the exchange of keys are readable.
+
 The server decides who can edit. It answers edits of those who can only watch with a refusal, and their
 editor takes them back. Only the hosting editor can change this or remove somebody, as it calls the
 server directly. There are no messages for it that others could send.

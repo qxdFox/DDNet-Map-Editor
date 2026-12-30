@@ -1,9 +1,10 @@
 //! Coop editing over TCP.
 //!
 //! [`Server`] owns its own copy of the map and defines the order of all operations. Everyone,
-//! including the person hosting, is a [`Client`] of it. The connection is not encrypted.
+//! including the person hosting, is a [`Client`] of it. Connections are encrypted, see `secure.rs`.
 
 use crate::Op;
+use crate::secure::{Exchange, Opener, Sealer, read_exactly};
 use crate::session::{CLIENT_SHIFT, highest_id};
 use ddmap::{Id, Map, Tiles};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 11;
+const PROTOCOL: u32 = 12;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -58,6 +59,8 @@ const REMOVED: &str = "The host has removed you from the session.";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
     pub name: String,
+    /// Only used to encrypt the connection, but never sent
+    #[serde(skip)]
     pub password: String,
     /// Set by the hosting editor, which already has the map.
     pub host_token: Option<u64>,
@@ -184,7 +187,6 @@ pub struct PeerInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ToServer {
     Hello {
-        protocol: u32,
         login: Login,
     },
     Op {
@@ -204,7 +206,6 @@ pub enum ToServer {
     },
     /// Instead of `Hello` after the connection was lost
     Resume {
-        protocol: u32,
         login: Login,
         resume: Resume,
     },
@@ -294,47 +295,74 @@ struct Limit {
     tiles: usize,
 }
 
-/// Frame: length (u32), whether the content is compressed (u8), content.
+/// Whether the content is compressed (u8), content.
 fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
-    let mut content = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    let content = postcard::to_stdvec(message).map_err(io::Error::other)?;
     let compress = content.len() >= COMPRESS_FROM;
+    let mut encoded = vec![compress as u8];
     if compress {
-        let mut encoder = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast());
+        let level = flate2::Compression::fast();
+        let mut encoder = flate2::write::ZlibEncoder::new(encoded, level);
         encoder.write_all(&content)?;
-        content = encoder.finish()?;
+        encoded = encoder.finish()?;
+    } else {
+        encoded.extend(content);
     }
-    let mut frame = (content.len() as u32).to_le_bytes().to_vec();
-    frame.push(compress as u8);
-    frame.extend(content);
-    Ok(frame)
+    Ok(encoded)
 }
 
-fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: Limit) -> io::Result<T> {
-    let invalid = |text: &str| io::Error::new(io::ErrorKind::InvalidData, text);
-    let mut header = [0; 5];
-    stream.read_exact(&mut header)?;
-    let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-    if len > limit.bytes {
-        return Err(invalid("message is too large"));
-    }
-    // Grows with the data that really arrives instead of trusting the announced length.
-    let mut content = vec![];
-    stream.take(len as u64).read_to_end(&mut content)?;
-    if content.len() != len {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    if header[4] != 0 {
-        let mut plain = vec![];
-        flate2::read::ZlibDecoder::new(&content[..])
+fn invalid(text: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text)
+}
+
+fn read_message<T: DeserializeOwned>(
+    stream: &mut impl Read,
+    opener: &mut Opener,
+    limit: Limit,
+) -> io::Result<T> {
+    let mut content = opener.open(stream, limit.bytes)?;
+    let compressed = *content.first().ok_or_else(|| invalid("message is empty"))? != 0;
+    let mut content = &content.split_off(1)[..];
+    let mut plain = vec![];
+    if compressed {
+        flate2::read::ZlibDecoder::new(content)
             .take(limit.bytes as u64 + 1)
             .read_to_end(&mut plain)?;
         if plain.len() > limit.bytes {
             return Err(invalid("message is too large"));
         }
-        content = plain;
+        content = &plain;
     }
-    ddmap::runs::with_limit(limit.tiles, || postcard::from_bytes(&content))
+    ddmap::runs::with_limit(limit.tiles, || postcard::from_bytes(content))
         .map_err(|_| invalid("message is malformed"))
+}
+
+/// The first message of each side is not encrypted. It has the same form as in the versions before
+/// there was encryption, so that both sides understand that they do not fit together:
+/// length (u32), 0 (u8), content.
+fn send_plain<T: Serialize>(stream: &mut TcpStream, message: &T) -> io::Result<()> {
+    let content = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    let mut frame = (content.len() as u32).to_le_bytes().to_vec();
+    frame.push(0);
+    frame.extend(content);
+    stream.write_all(&frame)
+}
+
+fn read_plain(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut header = [0; 5];
+    stream.read_exact(&mut header)?;
+    let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+    read_exactly(stream, size, HELLO.bytes)
+}
+
+/// What starts a connection. Everything up to the key looks like the login of old versions.
+type Opening = (u32, u32, String, String, Option<u64>, Vec<u8>);
+
+/// The answer to it, in which `Rejected` is the same as in [`ToClient`]
+#[derive(Serialize, Deserialize)]
+enum Answer {
+    Key(Vec<u8>),
+    Rejected(String),
 }
 
 fn configure(stream: &TcpStream) -> io::Result<()> {
@@ -348,6 +376,7 @@ enum Event {
         login: Login,
         resume: Option<Resume>,
         stream: TcpStream,
+        sealer: Sealer,
     },
     Message {
         client: u32,
@@ -408,7 +437,6 @@ impl Server {
             events: events.clone(),
             stopping: stopping.clone(),
             password,
-            host_token,
         };
         std::thread::spawn(move || accept.run(listener, first_client));
         Ok(Self {
@@ -469,7 +497,6 @@ struct Accept {
     events: Sender<Event>,
     stopping: Arc<AtomicBool>,
     password: String,
-    host_token: u64,
 }
 
 impl Accept {
@@ -501,36 +528,37 @@ impl Accept {
     fn serve(&self, client: u32, mut stream: TcpStream) -> io::Result<()> {
         configure(&stream)?;
         stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
-        let (protocol, login, resume) = match read_message(&mut stream, HELLO)? {
-            ToServer::Hello { protocol, login } => (protocol, login, None),
-            ToServer::Resume {
-                protocol,
-                login,
-                resume,
-            } => (protocol, login, Some(resume)),
+        let opening = read_plain(&mut stream)?;
+        let version = postcard::take_from_bytes::<(u32, u32)>(&opening);
+        if version.is_ok_and(|((_, protocol), _)| protocol != PROTOCOL) {
+            let problem = "The host uses a different version of the editor.";
+            send_plain(&mut stream, &Answer::Rejected(problem.into()))?;
+            return wait_for_end(stream);
+        }
+        let opening = postcard::from_bytes::<Opening>(&opening);
+        let theirs = opening.map_err(|_| invalid("message is malformed"))?.5;
+        let (exchange, own) = Exchange::start(&self.password, true);
+        send_plain(&mut stream, &Answer::Key(own))?;
+        let (mut sealer, mut opener) = exchange.finish(&theirs, PROTOCOL)?;
+        let (login, resume) = match read_message(&mut stream, &mut opener, HELLO) {
+            Ok(ToServer::Hello { login }) => (login, None),
+            Ok(ToServer::Resume { login, resume }) => (login, Some(resume)),
+            Err(e) if opener.is_unproven() && e.kind() == io::ErrorKind::Other => {
+                // Slows down guessing. They cannot decrypt the answer either, which tells them.
+                std::thread::sleep(Duration::from_secs(1));
+                return reject(stream, &mut sealer, "Wrong password.");
+            }
             _ => return Ok(()),
         };
-        let is_host = login.host_token == Some(self.host_token);
-        let problem = if protocol != PROTOCOL {
-            Some("The host uses a different version of the editor.")
-        } else if !is_host && login.password != self.password {
-            // Slows down guessing.
-            std::thread::sleep(Duration::from_secs(1));
-            Some("Wrong password.")
-        } else {
-            None
-        };
-        if let Some(problem) = problem {
-            return reject(stream, problem);
-        }
         stream.set_read_timeout(Some(TIMEOUT))?;
         let _ = self.events.send(Event::Joined {
             client,
             login,
             resume,
             stream: stream.try_clone()?,
+            sealer,
         });
-        while let Ok(message) = read_message(&mut stream, FROM_CLIENT) {
+        while let Ok(message) = read_message(&mut stream, &mut opener, FROM_CLIENT) {
             if self
                 .events
                 .send(Event::Message { client, message })
@@ -545,8 +573,14 @@ impl Accept {
 }
 
 /// Tells somebody why they cannot join.
-fn reject(mut stream: TcpStream, problem: &str) -> io::Result<()> {
-    stream.write_all(&encode(&ToClient::Rejected(problem.into()))?)?;
+fn reject(mut stream: TcpStream, sealer: &mut Sealer, problem: &str) -> io::Result<()> {
+    let message = encode(&ToClient::Rejected(problem.into()))?;
+    stream.write_all(&sealer.seal(&message))?;
+    wait_for_end(stream)
+}
+
+/// Closes a connection after the last message was sent.
+fn wait_for_end(mut stream: TcpStream) -> io::Result<()> {
     stream.shutdown(Shutdown::Write)?;
     // Closing the connection while something is unread would discard the message on its way, so
     // this waits a moment for the other side to close it.
@@ -606,7 +640,8 @@ impl Room {
                     login,
                     resume,
                     stream,
-                } => self.join(client, login, resume, stream),
+                    sealer,
+                } => self.join(client, login, resume, (stream, sealer)),
                 Event::Message { client, message } if self.clients.contains_key(&client) => {
                     match message {
                         ToServer::Op { seq, op } => {
@@ -686,7 +721,13 @@ impl Room {
         }
     }
 
-    fn join(&mut self, client: u32, login: Login, resume: Option<Resume>, stream: TcpStream) {
+    fn join(
+        &mut self,
+        client: u32,
+        login: Login,
+        resume: Option<Resume>,
+        (stream, mut sealer): (TcpStream, Sealer),
+    ) {
         let is_host = login.host_token == Some(self.host_token);
         let address = stream
             .peer_addr()
@@ -712,7 +753,7 @@ impl Room {
             None
         };
         if let Some(problem) = problem {
-            std::thread::spawn(move || reject(stream, problem));
+            std::thread::spawn(move || reject(stream, &mut sealer, problem));
             return;
         }
         let applied = known.map_or(0, |d| d.applied);
@@ -760,9 +801,9 @@ impl Room {
             // Otherwise it would share the layers, and the first edit of each had to copy it.
             drop(welcome);
             let result = frame.and_then(|f| {
-                writer.write_all(&f)?;
+                writer.write_all(&sealer.seal(&f))?;
                 is_ready.store(true, Ordering::Relaxed);
-                write_frames(&mut writer, &frames)
+                write_frames(&mut writer, &mut sealer, &frames)
             });
             // Closing it for both directions could discard what is still on its way.
             let _ = writer.shutdown(match result {
@@ -875,13 +916,18 @@ impl Room {
 }
 
 /// Sends everything from the channel until it closes, and a sign of life when there is nothing.
-fn write_frames(stream: &mut TcpStream, frames: &Receiver<Arc<Vec<u8>>>) -> io::Result<()> {
+fn write_frames(
+    stream: &mut TcpStream,
+    sealer: &mut Sealer,
+    frames: &Receiver<Arc<Vec<u8>>>,
+) -> io::Result<()> {
     loop {
-        match frames.recv_timeout(KEEPALIVE) {
-            Ok(frame) => stream.write_all(&frame)?,
-            Err(RecvTimeoutError::Timeout) => stream.write_all(&encode(&ToClient::Ping)?)?,
+        let frame = match frames.recv_timeout(KEEPALIVE) {
+            Ok(frame) => sealer.seal(&frame),
+            Err(RecvTimeoutError::Timeout) => sealer.seal(&encode(&ToClient::Ping)?),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
-        }
+        };
+        stream.write_all(&frame)?;
     }
 }
 
@@ -918,7 +964,12 @@ impl Link {
 }
 
 /// Sends the messages of the editor and pings until the channel closes.
-fn write_messages(stream: &mut TcpStream, messages: &Receiver<ToServer>, link: &Link) {
+fn write_messages(
+    stream: &mut TcpStream,
+    sealer: &mut Sealer,
+    messages: &Receiver<ToServer>,
+    link: &Link,
+) {
     let mut queue = VecDeque::<(Instant, ToServer)>::new();
     let mut next_ping = Instant::now();
     // Like TCP, the fake delay never changes the order.
@@ -927,7 +978,10 @@ fn write_messages(stream: &mut TcpStream, messages: &Receiver<ToServer>, link: &
         let due = queue.back().map_or(due, |(last, _)| due.max(*last));
         queue.push_back((due, message));
     };
-    let mut send = |message: &ToServer| encode(message).and_then(|f| stream.write_all(&f)).is_ok();
+    let mut send = |message: &ToServer| {
+        let sent = encode(message).and_then(|m| stream.write_all(&sealer.seal(&m)));
+        sent.is_ok()
+    };
     loop {
         if Instant::now() >= next_ping {
             let ping = ToServer::Ping {
@@ -973,14 +1027,10 @@ impl Client {
         resume: Option<Resume>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
-        let protocol = PROTOCOL;
+        let password = login.password.clone();
         let hello = match resume {
-            None => ToServer::Hello { protocol, login },
-            Some(resume) => ToServer::Resume {
-                protocol,
-                login,
-                resume,
-            },
+            None => ToServer::Hello { login },
+            Some(resume) => ToServer::Resume { login, resume },
         };
         let (sender, outgoing) = channel::<ToServer>();
         let (events, receiver) = channel();
@@ -994,9 +1044,14 @@ impl Client {
         let (arrivals, arrived) = channel::<(Instant, Result<ToClient, Ended>)>();
         let reader_link = link.clone();
         std::thread::spawn(move || {
-            let result = run_client(&address, hello, outgoing, &shared, reader_link, |message| {
-                arrivals.send((Instant::now(), Ok(message))).is_ok()
-            });
+            let result = run_client(
+                &address,
+                (hello, password),
+                outgoing,
+                &shared,
+                reader_link,
+                |message| arrivals.send((Instant::now(), Ok(message))).is_ok(),
+            );
             if let Err(e) = result {
                 let _ = arrivals.send((Instant::now(), Err(e)));
             }
@@ -1077,7 +1132,7 @@ fn resolve(address: &str) -> io::Result<Vec<SocketAddr>> {
 
 fn run_client(
     address: &str,
-    hello: ToServer,
+    (hello, password): (ToServer, String),
     outgoing: Receiver<ToServer>,
     shared: &Mutex<Option<TcpStream>>,
     link: Arc<Link>,
@@ -1105,17 +1160,27 @@ fn run_client(
     configure(&stream)
         .and_then(|_| stream.set_read_timeout(Some(TIMEOUT)))
         .map_err(lost)?;
-    let hello = encode(&hello).map_err(lost)?;
-    stream.write_all(&hello).map_err(lost)?;
     *shared.lock().unwrap() = Some(stream.try_clone().map_err(lost)?);
+    let (exchange, own) = Exchange::start(&password, false);
+    let opening: Opening = (0, PROTOCOL, String::new(), String::new(), None, own);
+    send_plain(&mut stream, &opening).map_err(lost)?;
+    let answer = read_plain(&mut stream).map_err(lost)?;
+    let theirs = match postcard::from_bytes(&answer) {
+        Ok(Answer::Key(key)) => key,
+        Ok(Answer::Rejected(reason)) => return Err(Ended::Refused(reason)),
+        Err(_) => return Err(lost(invalid("message is malformed"))),
+    };
+    let (mut sealer, mut opener) = exchange.finish(&theirs, PROTOCOL).map_err(lost)?;
+    let hello = encode(&hello).map_err(lost)?;
+    stream.write_all(&sealer.seal(&hello)).map_err(lost)?;
 
     let mut writer = stream.try_clone().map_err(lost)?;
     std::thread::spawn(move || {
-        write_messages(&mut writer, &outgoing, &link);
+        write_messages(&mut writer, &mut sealer, &outgoing, &link);
         let _ = writer.shutdown(Shutdown::Both);
     });
     let result = loop {
-        match read_message(&mut stream, FROM_SERVER) {
+        match read_message(&mut stream, &mut opener, FROM_SERVER) {
             Ok(ToClient::Rejected(reason)) => break Err(Ended::Refused(reason)),
             Ok(ToClient::Closed) => {
                 break Err(Ended::Refused("The host has ended the session.".into()));
@@ -1133,6 +1198,9 @@ fn run_client(
             }
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 break Err(Ended::Lost("The connection was closed.".into()));
+            }
+            Err(e) if opener.is_unproven() && e.kind() == io::ErrorKind::Other => {
+                break Err(Ended::Refused("Wrong password.".into()));
             }
             Err(e) => break Err(lost(e)),
         }

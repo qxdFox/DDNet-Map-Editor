@@ -2,10 +2,6 @@
 
 Everything a map contains is loaded, shown and saved again. These parts are still missing.
 
-## Coop
-
-- Encryption
-
 ## Testing maps inside of the editor
 
 For later, after the editor itself is complete. Playing the map that is being edited, without

@@ -133,7 +133,9 @@ somebody else has painted since.
   save the map for themselves.
 - The host can remove somebody. Nobody can join from that address then, until the host allows it again
   or stops hosting.
-- Connections are **not encrypted**. Do not reuse an important password.
+- Connections are encrypted, and the password is never sent. Without a password, nobody can listen in
+  either, but anyone can join, and somebody who controls the network in between could pretend to be the
+  host.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
 - When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the

@@ -525,7 +525,7 @@ impl Editor {
         });
         checkbox(ui, &mut form.guests_can_edit, "Guests can edit");
         ui.small("Only this map is shared, not the ones in other tabs.");
-        ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone with it can join.");
+        ui.small("Others need your public IP address, and this TCP port has to be forwarded to your computer. Set a password: anyone who has it can join, and it protects the connection.");
         ui.separator();
         ui.horizontal(|ui| {
             ui.add(
@@ -538,7 +538,7 @@ impl Editor {
                 .add_enabled(ready, eframe::egui::Button::new("Join"))
                 .clicked();
         });
-        ui.small("Connections are not encrypted, so do not reuse an important password.");
+        ui.small("Connections are encrypted. The password itself is never sent.");
         if host {
             self.host();
         }

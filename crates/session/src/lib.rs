@@ -11,6 +11,7 @@ pub mod layers;
 pub mod net;
 pub mod numbers;
 mod op;
+mod secure;
 mod session;
 pub mod settings;
 pub mod tiles;
