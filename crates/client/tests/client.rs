@@ -391,6 +391,23 @@ fn the_bind_wheel_is_open_while_its_key_is_held() {
 }
 
 #[test]
+fn spectating_works_with_the_keys_of_ddnet() {
+    let mut c = client(&[]);
+    c.key("mouse3", true);
+    assert!(c.shows_spectator());
+    c.key("mouse3", false);
+    assert!(!c.shows_spectator());
+    c.key("equals", true);
+    c.run("spectate -1; spectate 4");
+    let expected = [
+        Action::SpectateNext { back: false },
+        Action::Spectate(-1),
+        Action::Spectate(4),
+    ];
+    assert_eq!(c.take_actions(), expected);
+}
+
+#[test]
 fn parts_of_the_hud_can_be_moved() {
     let mut c = client(&[]);
     c.run("hud_scale movement_info 0.9; hud_move movement_info 0 19; hud_scale score 1000");

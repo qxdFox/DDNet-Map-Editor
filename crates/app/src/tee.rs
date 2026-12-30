@@ -426,12 +426,19 @@ impl Pictures {
     }
 
     /// Draws a tee that stands there and looks to the left, with its middle at a position.
-    pub fn draw_portrait(&self, painter: &Painter, at: Pos2, size: f32, eyes: Eyes) {
+    pub fn draw_portrait(
+        &self,
+        painter: &Painter,
+        at: Pos2,
+        size: f32,
+        eyes: Eyes,
+        direction: Vec2,
+    ) {
         let look = Look {
             position: Vec2::ZERO,
             speed: 0.0,
             moved: Vec2::ZERO,
-            direction: vec2(-1.0, 0.0),
+            direction,
             frozen: false,
             spectates: false,
             weapon: Weapon::Hammer,

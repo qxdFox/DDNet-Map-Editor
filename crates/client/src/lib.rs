@@ -84,6 +84,12 @@ pub enum Action {
     /// Shown over the game, with the color that echo has at this moment
     Echo(String, [u8; 3]),
     Emoticon(u8),
+    /// The tee with this number, or the free view below zero
+    Spectate(i32),
+    SpectateNext {
+        back: bool,
+    },
+    SpectateClosest,
     /// The bind that the mouse chooses in the bind wheel
     RunHovered,
     ToggleConsole,
@@ -132,6 +138,7 @@ pub struct Client {
     running: Vec<String>,
     shows_emotes: bool,
     shows_wheel: bool,
+    shows_spectator: bool,
     pub wheel: Vec<WheelBind>,
     hud: HashMap<String, HudPlace>,
 }
@@ -150,6 +157,7 @@ impl Client {
             running: vec![],
             shows_emotes: false,
             shows_wheel: false,
+            shows_spectator: false,
             wheel: vec![],
             hud: HashMap::new(),
         };
@@ -242,7 +250,7 @@ impl Client {
     /// The input of a new game
     pub fn start(&mut self) {
         self.controls = Controls::default();
-        (self.shows_emotes, self.shows_wheel) = (false, false);
+        self.close_wheels();
         self.reset_dummy_settings();
         self.actions.clear();
         self.release_all();
@@ -253,7 +261,7 @@ impl Client {
     pub fn pause(&mut self) -> Controls {
         self.release_all();
         self.controls.pause();
-        (self.shows_emotes, self.shows_wheel) = (false, false);
+        self.close_wheels();
         self.actions.clear();
         std::mem::take(&mut self.controls)
     }
@@ -349,10 +357,16 @@ impl Client {
     /// Although the keys for them are still held
     pub fn close_wheels(&mut self) {
         (self.shows_emotes, self.shows_wheel) = (false, false);
+        self.shows_spectator = false;
     }
 
     pub fn shows_wheel(&self) -> bool {
         self.shows_wheel
+    }
+
+    /// Whether the key for the menu to choose whom to spectate is held
+    pub fn shows_spectator(&self) -> bool {
+        self.shows_spectator
     }
 
     /// Where a part of the HUD is, by its name in Entity Client

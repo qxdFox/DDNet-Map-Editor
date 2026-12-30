@@ -164,6 +164,8 @@ commands and settings that change how you play are there. Fast input works as in
 | Your key for the console, or Shift + F1 while editing | DDNet's console, where Tab and Shift + Tab go through the names that fit. `echo` and `message` have the color of `cl_message_client_color` and codes like `&35` |
 | Your keys for the chat | Chat, where practice commands like `/tc`, `/r`, `/weapons` or `/solo` always work |
 | `/spec` or `/pause` | Free camera, moved with the mouse. `/tc` teleports the tee there. |
+| Middle mouse button or right Shift (hold) in the free camera | Choose whom to spectate, as your DDNet binds for `+spectate` |
+| Left click in the free camera | Follow the closest tee, or stop following |
 
 Under Settings, **More settings**, there are keys for testing without any command, like teleporting yourself or the dummy
 to the cursor, invincibility, and endless hook. You choose the keys, as none are set at first. They come before your DDNet binds.

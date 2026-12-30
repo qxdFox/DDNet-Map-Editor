@@ -12,6 +12,7 @@ mod presence;
 pub mod rest;
 mod smoothing;
 mod sounds;
+mod spectator;
 mod together;
 pub use presence::Presence;
 pub use together::Joining;
@@ -98,6 +99,7 @@ pub struct Play {
     /// The wheel to choose an emote from
     wheel: emotes::Wheel,
     bind_wheel: bind_wheel::BindWheel,
+    spectator: spectator::Menu,
     /// How the editor was before
     editor_camera: Camera,
     grabbed: bool,
@@ -514,6 +516,7 @@ impl Play {
         (self.follows, self.glide) = (None, None);
         self.wheel.close();
         self.bind_wheel.close();
+        self.spectator.close();
     }
 
     /// Follows the tee that is closest to the middle of the window, or stops it.
@@ -623,6 +626,7 @@ impl Editor {
             zoom,
             wheel: Default::default(),
             bind_wheel: Default::default(),
+            spectator: Default::default(),
             editor_camera: self.doc.camera.clone(),
             grabbed: false,
             menu: false,
@@ -773,6 +777,12 @@ impl Editor {
                     client.run(&command);
                 }
             }
+            Action::Spectate(number) => play.spectate(match usize::try_from(number) {
+                Ok(id) => spectator::Choice::Tee(id),
+                Err(_) => spectator::Choice::Free,
+            }),
+            Action::SpectateNext { back } => play.spectate_next(back),
+            Action::SpectateClosest => play.spectate_closest(),
             Action::Emoticon(number) => self.show_emote(&format!("emoticon {number}")),
             Action::TeleportToCursor { other: false } => self.play_command("tc"),
             Action::TeleportToCursor { other: true } => {
@@ -888,7 +898,12 @@ impl Editor {
                 Raw::Mouse(delta) if aims => {
                     let number = |name| client.variables.number(name) as f32 / 100.0;
                     let sensitivity = number("inp_mousesens");
-                    if play.wheel.is_open {
+                    if play.spectator.is_open {
+                        let count = play.players().len();
+                        // The window is twice as high there as for the wheels.
+                        let delta = delta * number("ui_mousesens") * 2.0;
+                        play.spectator.move_by(delta, count);
+                    } else if play.wheel.is_open {
                         play.wheel.move_by(delta * number("ui_mousesens"));
                     } else if play.bind_wheel.is_open {
                         play.bind_wheel.move_by(delta * number("ui_mousesens"));
@@ -898,6 +913,12 @@ impl Editor {
                         let aim = Vec2::from(client.aim()) + delta * sensitivity;
                         client.set_aim(limit_aim(client, aim).into());
                     }
+                }
+                #[cfg(feature = "script")]
+                Raw::Position(at) if aims && play.spectator.is_open => {
+                    let count = play.players().len();
+                    play.spectator.mouse = Vec2::ZERO;
+                    play.spectator.move_by(at, count);
                 }
                 #[cfg(feature = "script")]
                 Raw::Position(at) if aims && play.bind_wheel.is_open => {
@@ -921,18 +942,23 @@ impl Editor {
                 Raw::Key("escape", true) => {
                     if self.chat.is_open() {
                         self.chat.close();
-                    } else if play.wheel.close() | play.bind_wheel.close() {
+                    } else if play.wheel.close() | play.bind_wheel.close() | play.spectator.close()
+                    {
                         // The key may still be held.
                         client.close_wheels();
                     } else if !self.console.open {
                         play.menu ^= true;
                     }
                 }
+                Raw::Key("mouse1", true) if aims && play.spectator.is_open => {
+                    if let Some(choice) = play.spectator.choice(&play.players()) {
+                        play.spectate(choice);
+                    }
+                }
                 Raw::Key("mouse1", true)
                     if aims
                         && play.is_free
-                        && !play.wheel.is_open
-                        && !play.bind_wheel.is_open
+                        && !play.is_choosing()
                         && client.variables.is_on("cl_spectator_mouseclicks") =>
                 {
                     play.follow_nearest();
@@ -963,6 +989,15 @@ impl Editor {
             } else if !client.shows_wheel() {
                 if let Some(command) = play.bind_wheel.choose(client) {
                     client.run(&command);
+                }
+            }
+            if let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) {
+                if client.shows_spectator() && aims && play.is_free {
+                    play.spectator.is_open = true;
+                } else if !client.shows_spectator() && play.spectator.close() {
+                    if let Some(choice) = play.spectator.choice(&play.players()) {
+                        play.spectate(choice);
+                    }
                 }
             }
             // The next key can depend on what this one has done.
@@ -1165,6 +1200,11 @@ impl Editor {
         drop(renderer);
 
         let names = self.tee_names();
+        let presence = self.presence();
+        let followed = self.play.as_ref().and_then(|p| p.follows);
+        // Those who look around themselves aim at nothing.
+        let followed = followed.filter(|id| !presence.spectates(*id));
+        let followed_zoom = followed.map(|id| self.zoom_of(id));
         let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) else {
             return;
         };
@@ -1195,7 +1235,7 @@ impl Editor {
             }
         }
         let Some(play) = &self.play else { return };
-        play.draw(&painter, &t, client, &self.presence(), false);
+        play.draw(&painter, &t, client, &presence, false);
         show(in_front);
         let white = names
             .iter()
@@ -1204,29 +1244,24 @@ impl Editor {
         play.draw_front(&painter, &t, client, &colored);
         self.draw_edge_marks(&painter, window, &t);
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
-        if !play.menu && !play.is_free && !play.wheel.is_open && !play.bind_wheel.is_open {
-            let points = window.width() / crate::camera::screen_size(aspect)[0];
+        let points = window.width() / crate::camera::screen_size(aspect)[0];
+        if let Some(zoom) = followed_zoom {
+            play.draw_followed_crosshair(&painter, &t, client, zoom, points);
+        }
+        if !play.menu && !play.is_free && !play.is_choosing() {
             let at = window.center() + (Vec2::from(client.aim()) - camera_offset(client)) * points;
             // DDNet makes the diagonal of the picture that long.
             let size = Vec2::splat(64.0 * std::f32::consts::FRAC_1_SQRT_2) * points;
             let weapon = play
                 .state(play.ids[client.active()])
                 .map(|s| s.tee.weapons.active);
-            let part = match weapon {
-                Some(Weapon::Hammer) | None => [0, 0, 2, 2],
-                Some(Weapon::Gun) => [0, 4, 2, 2],
-                Some(Weapon::Shotgun) => [0, 6, 2, 2],
-                Some(Weapon::Grenade) => [0, 8, 2, 2],
-                Some(Weapon::Laser) => [0, 12, 2, 2],
-                Some(Weapon::Ninja) => [0, 10, 2, 2],
-            };
+            let part = spectator::crosshair(weapon);
             play.pictures.game_sprite(&painter, part, at, size, 0.0);
         }
         // The option of Entity Client for a crosshair in the middle of the free view
         let opacity = client.variables.number("ec_cursor_opacity_spec") as f32 / 100.0;
-        let wheel = play.wheel.is_open || play.bind_wheel.is_open;
-        if play.is_free && play.follows.is_none() && !play.menu && !wheel && opacity > 0.0 {
-            let points = window.width() / crate::camera::screen_size(aspect)[0];
+        let rests = play.menu || play.is_choosing();
+        if play.is_free && play.follows.is_none() && !rests && opacity > 0.0 {
             let size = Vec2::splat(64.0 * std::f32::consts::FRAC_1_SQRT_2) * points;
             let sprite = (tee::Sheet::Game, [0, 4, 2, 2]);
             let tint = Color32::WHITE.gamma_multiply(opacity);
@@ -1245,6 +1280,7 @@ impl Editor {
             play.wheel
                 .draw(&painter, window, &play.pictures, cursor, has_eyes);
         }
+        play.draw_spectator_menu(&painter, window, &names, &self.mouse_cursor);
         if let Some(play) = &mut self.play {
             let cursor = &self.mouse_cursor;
             play.bind_wheel

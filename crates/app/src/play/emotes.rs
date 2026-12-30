@@ -86,7 +86,7 @@ impl Wheel {
                 let is_chosen = chosen == Some(Choice::Eyes(eyes));
                 let size = if is_chosen { 64.0 } else { 48.0 };
                 let place = at(i, Eyes::ALL.len(), 70.0);
-                pictures.draw_portrait(painter, place, size * unit, eyes);
+                pictures.draw_portrait(painter, place, size * unit, eyes, vec2(-1.0, 0.0));
             }
             circle(30.0, shade);
         }

@@ -53,6 +53,11 @@ pub const COMMANDS: &[Command] = &[
     command("cmdlist", "", "List all commands and settings"),
     command("+emote", "", "Open emote selector"),
     command("emote", "i[emote-id]", "Use emote"),
+    command("+spectate", "", "Open spectator mode selector"),
+    command("spectate", "i[spectator-id]", "Switch spectator mode"),
+    command("spectate_next", "", "Spectate the next player"),
+    command("spectate_previous", "", "Spectate the previous player"),
+    command("spectate_closest", "", "Spectate the closest player"),
     command("+bindwheel", "", "Open bindwheel selector"),
     command(
         "+bindwheel_execute_hover",
@@ -127,7 +132,6 @@ pub(crate) const WITHOUT_EFFECT: &[&str] = &[
     "+autohook",
     "+scoreboard",
     "+show_chat",
-    "+spectate",
     "+statboard",
     "add_demomarker",
     "add_favorite",
@@ -161,11 +165,7 @@ pub(crate) const WITHOUT_EFFECT: &[&str] = &[
     "screenshot",
     "set_view",
     "set_view_relative",
-    "spectate",
-    "spectate_closest",
     "spectate_multiview",
-    "spectate_next",
-    "spectate_previous",
     "stoprecord",
     "team",
     "toggle_scoreboard_cursor",
@@ -286,6 +286,7 @@ impl Client {
                 self.actions.push(Action::Echo(text, color));
             }
             ("+emote", _) => self.shows_emotes = down && !self.shows_wheel,
+            ("+spectate", _) => self.shows_spectator = down,
             ("+bindwheel", _) => self.shows_wheel = down && !self.shows_emotes,
             ("+bindwheel_execute_hover", _) if down => self.actions.push(Action::RunHovered),
             ("+bindwheel_execute_hover", _) => {}
@@ -336,6 +337,10 @@ impl Client {
                 self.actions.push(match name {
                     "kill" => Action::Kill,
                     "emote" => Action::Emoticon(amount.unwrap_or(0.0) as u8),
+                    "spectate" => Action::Spectate(amount.unwrap_or(-1.0) as i32),
+                    "spectate_next" => Action::SpectateNext { back: false },
+                    "spectate_previous" => Action::SpectateNext { back: true },
+                    "spectate_closest" => Action::SpectateClosest,
                     "dummy_connect" => Action::ConnectDummy,
                     "dummy_disconnect" => Action::DisconnectDummy,
                     "zoom" => Action::SetZoom(amount.unwrap_or(default_zoom)),

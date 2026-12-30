@@ -25,8 +25,12 @@ impl Presence {
         self.spectating.extend(spectates.then_some(id));
     }
 
+    pub fn spectates(&self, id: usize) -> bool {
+        self.spectating.contains(&id)
+    }
+
     pub fn change_look(&self, id: usize, look: &mut Look) {
-        look.spectates = self.spectating.contains(&id);
+        look.spectates = self.spectates(id);
     }
 
     pub fn draw(&self, painter: &Painter, t: &Transform, pictures: &Pictures, id: usize, at: Vec2) {
