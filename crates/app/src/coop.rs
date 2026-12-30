@@ -84,7 +84,7 @@ fn areas<T>(cells: &[(u16, u16, T)]) -> Vec<[i32; 4]> {
 pub struct Coop {
     /// The map that is shared. When joining, it is known once it has arrived.
     document: Option<u64>,
-    client: Client,
+    pub client: Client,
     address: String,
     login: Login,
     /// For coming back after the connection was lost

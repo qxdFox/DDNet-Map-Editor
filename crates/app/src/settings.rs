@@ -38,6 +38,12 @@ pub struct Settings {
     pub zoom_speed: u32,
     /// How far the keys move the view, in percent
     pub move_speed: u32,
+    /// Whether the corner of the map shows how fast the editor draws
+    pub show_fps: bool,
+    /// Whether this has a graph
+    pub debug_graph: bool,
+    /// Whether this has facts about the window and the map
+    pub debug_details: bool,
     pub coop_name: String,
     pub coop_port: u32,
     pub keys: Keybinds,
@@ -60,6 +66,9 @@ impl Default for Settings {
             zoom_to_cursor: true,
             zoom_speed: 100,
             move_speed: 100,
+            show_fps: false,
+            debug_graph: true,
+            debug_details: true,
             // Not the name of the user account, as that is often a real name.
             coop_name: "nameless tee".into(),
             // Scripted test runs must not get in the way of a real session.
@@ -76,7 +85,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 16] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 19] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -99,6 +108,9 @@ impl Settings {
             ("zoom_to_cursor", Switch(&mut self.zoom_to_cursor)),
             ("zoom_speed", Number(&mut self.zoom_speed, 25..=400)),
             ("move_speed", Number(&mut self.move_speed, 25..=400)),
+            ("show_fps", Switch(&mut self.show_fps)),
+            ("debug_graph", Switch(&mut self.debug_graph)),
+            ("debug_details", Switch(&mut self.debug_details)),
             (NAME, Text(&mut self.coop_name)),
             ("coop_port", Number(&mut self.coop_port, 1024..=65535)),
         ]

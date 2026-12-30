@@ -192,6 +192,23 @@ impl Editor {
         });
         ui.separator();
 
+        ui.strong("Debug");
+        let response = checkbox(ui, &mut settings.show_fps, "Show FPS and frame times");
+        tip(
+            response,
+            "[{debug_info}] Show how fast the editor draws, in the corner of the map.",
+        );
+        ui.add_enabled_ui(settings.show_fps, |ui| {
+            ui.horizontal(|ui| {
+                let response = checkbox(ui, &mut settings.debug_graph, "Graph");
+                let text = "One bar for each frame. Blue is what the editor calculates, and the rest is waiting for the next frame.";
+                tip(response, text);
+                let response = checkbox(ui, &mut settings.debug_details, "Details");
+                tip(response, "The window, graphics card, size of the map and coop.");
+            });
+        });
+        ui.separator();
+
         ui.strong("Coop");
         grid("coop").show(ui, |ui| {
             ui.label("Your name");
@@ -218,6 +235,9 @@ impl Editor {
                 zoom_to_cursor: new.zoom_to_cursor,
                 zoom_speed: new.zoom_speed,
                 move_speed: new.move_speed,
+                show_fps: new.show_fps,
+                debug_graph: new.debug_graph,
+                debug_details: new.debug_details,
                 coop_port: new.coop_port,
                 ..old
             };

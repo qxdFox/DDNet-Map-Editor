@@ -361,6 +361,12 @@ impl Editor {
         );
         add(
             true,
+            "Show FPS",
+            "[{debug_info}] Toggle showing FPS, frame times and other debug information.",
+            Box::new(|e| e.toggle_debug_info()),
+        );
+        add(
+            true,
             "Dark mode",
             "Toggle the dark colors of the editor.",
             Box::new(|e| {

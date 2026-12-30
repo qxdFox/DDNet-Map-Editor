@@ -148,6 +148,7 @@ binds! {
         TileInfoHex tile_info_hex "Tile information in hex" "Ctrl+Shift+I"
         PhysicsLayers physics_layers "Show physics layers" "Shift+G"
         Interface interface "Show interface" "Tab"
+        DebugInfo debug_info "Show FPS" "Ctrl+Shift+D"
     }
     "Brush" {
         PickTiles pick_tiles "Pick tiles (hold)" "Space"
@@ -444,6 +445,7 @@ mod tests {
     fn tooltips_only_name_keys_that_exist() {
         let sources = [
             include_str!("panels.rs"),
+            include_str!("more_settings.rs"),
             include_str!("prompt.rs"),
             include_str!("list_search.rs"),
             include_str!("numbers.rs"),

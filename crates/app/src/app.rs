@@ -74,7 +74,10 @@ struct Saved {
 
 pub struct Editor {
     pub ctx: Context,
-    pace: crate::pace::Pace,
+    pub pace: crate::pace::Pace,
+    pub debug_info: crate::debug_info::State,
+    /// Its name, and how it is used
+    pub graphics_card: String,
     /// The map that is shown
     pub doc: Document,
     /// The other open maps in the order of their tabs
@@ -222,6 +225,7 @@ impl Editor {
             .wgpu_render_state
             .as_ref()
             .expect("the wgpu renderer is always used");
+        let card = state.adapter.get_info();
         let folder = assets::data_folder();
         let settings = Settings::load(folder.as_deref(), assets::ddnet_folder().as_deref());
         if paths.is_empty() && settings.reopen_maps {
@@ -229,6 +233,8 @@ impl Editor {
         }
         let editor = Self {
             ctx: cc.egui_ctx.clone(),
+            debug_info: Default::default(),
+            graphics_card: format!("{} ({})", card.name, card.backend),
             pace: crate::pace::Pace::start(cc.egui_ctx.clone()),
             doc: Document::blank(),
             other_docs: vec![],
@@ -296,6 +302,12 @@ impl Editor {
         self.settings = settings;
         set_dark_mode(&self.ctx, self.settings.dark_mode);
         self.settings_changed = Some(Instant::now());
+    }
+
+    pub fn toggle_debug_info(&mut self) {
+        let mut settings = self.settings.clone();
+        settings.show_fps ^= true;
+        self.change_settings(settings);
     }
 
     fn save_settings(&mut self) {
@@ -729,6 +741,7 @@ impl Editor {
             Bind::TileInfoHex => toggle_info(self, TileInfo::Hex),
             Bind::PhysicsLayers => self.toggle_physics_layers(),
             Bind::Interface => self.show_interface ^= true,
+            Bind::DebugInfo => self.toggle_debug_info(),
             Bind::PinPicker => {
                 if self.selected_layer().is_some_and(|l| l.tiles().is_some()) {
                     self.picker_pinned ^= true;
@@ -854,8 +867,9 @@ impl eframe::App for Editor {
         input.events.retain(|e| !is_tab(e));
     }
 
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.pace.update(ctx);
+        self.update_debug_info(frame.info().cpu_usage);
         let tab_events = std::mem::take(&mut self.tab_events);
         ctx.input_mut(|i| i.events.extend(tab_events));
         self.update_scale();
@@ -922,6 +936,7 @@ impl eframe::App for Editor {
                         self.show_panel(ui, panel);
                     }
                 }
+                self.show_debug_info(ui, area);
                 self.send_coop(self.canvas.cursor);
             });
         self.quad_menu();

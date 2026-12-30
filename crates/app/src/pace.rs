@@ -40,6 +40,11 @@ impl Pace {
         Self { rate }
     }
 
+    /// How many frames per second there are at most
+    pub fn rate(&self) -> u32 {
+        self.rate.load(Ordering::Relaxed)
+    }
+
     pub fn update(&self, ctx: &Context) {
         let (focused, minimized) = ctx.input(|i| (i.focused, i.viewport().minimized == Some(true)));
         let rate = match (minimized, focused) {

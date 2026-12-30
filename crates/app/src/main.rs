@@ -11,6 +11,7 @@ mod camera;
 mod canvas;
 mod color_picker;
 mod coop;
+mod debug_info;
 mod documents;
 mod entities;
 mod envelope_panel;

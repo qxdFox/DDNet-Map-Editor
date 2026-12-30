@@ -51,6 +51,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Ctrl + Tab, Shift + Ctrl + Tab | Go to the next or previous map |
 | Ctrl + F4, or middle click on a tab | Close the map |
 | Tab | Hide the interface |
+| Shift + Ctrl + D | Show FPS, frame times and other debug information |
 
 Right click groups and layers for their options. Right click an eye to show only that one.
 
@@ -129,6 +130,10 @@ whether it zooms to the cursor or into the middle of the screen (as in DDNet),
 autosaves, opening the last maps at the start, the name and port for coop, and all keybinds. Each action can
 have two keys, and those that are used twice are red. Everything is remembered in `settings.cfg` in the data
 folder. At the first start, the name is taken from DDNet's own settings, which are only read.
+
+**Show FPS and frame times** there shows how fast the editor draws. "1% low" are the frames per second during
+the slowest hundredth of the last second. In the graph, each bar is a frame: blue is the time the editor needed
+for it, and the rest is waiting for the next one.
 
 ## Mapping together
 
