@@ -79,6 +79,20 @@ impl Brush {
         Some(Self { tiles })
     }
 
+    /// Copies a rectangle of the game layer. Special hookthrough is one tile there, as in DDNet, so
+    /// that painting it gives both of its tiles again.
+    pub fn grab_game(map: &Map, [x, y, w, h]: [i32; 4]) -> Option<Self> {
+        let tiles = |kind| map.physics_layer(kind).and_then(Layer::tiles);
+        let mut new = Self::grab(tiles(TilesKind::Game)?, x, y, w, h)?;
+        let front = tiles(TilesKind::Front).and_then(|t| Self::grab(t, x, y, w, h));
+        for (x, y, cell) in front.iter().flat_map(|f| f.tiles.used()) {
+            if cell.index == THROUGH_CUT {
+                new.tiles.set(x as i32, y as i32, cell);
+            }
+        }
+        Some(new)
+    }
+
     /// Copies a rectangle of the 16x16 tileset.
     pub fn pick(
         kind: TilesKind,
@@ -295,10 +309,13 @@ pub(crate) fn place(
     let front = map
         .physics_layer(TilesKind::Front)
         .map(|l| (l.id, l.tiles().unwrap()));
-    let game = map.physics_layer(TilesKind::Game).and_then(Layer::tiles);
+    let game = map.physics_layer(TilesKind::Game);
+    let game_id = game.map(|l| l.id);
+    let game = game.and_then(Layer::tiles);
 
     let mut cells = vec![];
     let mut front_cells = vec![];
+    let mut game_cells = vec![];
     for ty in y.max(0)..y.saturating_add(h).min(tiles.height as i32) {
         for tx in x.max(0)..x.saturating_add(w).min(tiles.width as i32) {
             let Some(mut new) = new(tx, ty) else {
@@ -335,6 +352,20 @@ pub(crate) fn place(
                     front_cells.push((at.0, at.1, Cell::default()));
                 }
             }
+            if rules.hookthrough && kind == TilesKind::Front {
+                let below = match (new.index, old.index) {
+                    (THROUGH_CUT, _) => Some(NOHOOK),
+                    (0, THROUGH_CUT) => Some(0),
+                    _ => None,
+                };
+                let below = below.map(|index| Cell {
+                    index,
+                    ..Cell::default()
+                });
+                let before = game.and_then(|g| g.get(tx, ty));
+                let below = below.filter(|new| before.is_some_and(|b| b != *new));
+                game_cells.extend(below.map(|new| (at.0, at.1, new)));
+            }
             if new != old {
                 cells.push((at.0, at.1, new));
             }
@@ -356,6 +387,10 @@ pub(crate) fn place(
                 cells: front_cells,
             },
         );
+    }
+    if let Some(layer) = game_id.filter(|_| !game_cells.is_empty()) {
+        let cells = game_cells;
+        session.edit("Brush", Op::SetCells { layer, cells });
     }
     if !cells.is_empty() {
         session.edit("Brush", Op::SetCells { layer, cells });

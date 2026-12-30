@@ -461,6 +461,56 @@ fn undo_keeps_what_others_painted_over_it() {
 }
 
 #[test]
+fn special_hookthrough_is_selected_and_painted_as_one() {
+    let mut s = Session::new(Map::default_map());
+    let id = |s: &Session, kind| s.map().physics_layer(kind).unwrap().id;
+    let game = id(&s, TilesKind::Game);
+    let front = add_physics_layer(&mut s, TilesKind::Front).unwrap();
+    let both = |s: &Session, x| {
+        [game, front].map(|l| {
+            s.map()
+                .layer(l)
+                .unwrap()
+                .tiles()
+                .unwrap()
+                .get(x, 0)
+                .unwrap()
+                .index
+        })
+    };
+    let picked = Brush::pick(TilesKind::Front, &Numbers::default(), 5, 0, 1, 1).unwrap();
+    // Painting it in the front layer also places what is below.
+    paint(&mut s, front, Some(&picked), [2, 0, 1, 1], Rules::default());
+    assert_eq!(both(&s, 2), [3, 5]);
+    // Selecting it in either layer gets all of it.
+    let from_game = Brush::grab_game(s.map(), [1, 0, 3, 1]).unwrap();
+    assert_eq!(from_game.tiles.get(1, 0).unwrap().index, 5);
+    assert_eq!(from_game.tiles.get(0, 0).unwrap().index, 0);
+    paint(
+        &mut s,
+        game,
+        Some(&from_game),
+        [10, 0, 3, 1],
+        Rules::default(),
+    );
+    assert_eq!(both(&s, 11), [3, 5]);
+    let tiles = s.map().layer(front).unwrap().tiles().unwrap();
+    let from_front = Brush::grab(tiles, 1, 0, 3, 1).unwrap();
+    paint(
+        &mut s,
+        front,
+        Some(&from_front),
+        [20, 0, 3, 1],
+        Rules::default(),
+    );
+    assert_eq!(both(&s, 21), [3, 5]);
+    // So does clearing it.
+    paint(&mut s, front, None, [21, 0, 1, 1], Rules::default());
+    paint(&mut s, game, None, [11, 0, 1, 1], Rules::default());
+    assert_eq!((both(&s, 21), both(&s, 11)), ([0, 0], [0, 0]));
+}
+
+#[test]
 fn special_hookthrough_uses_the_front_layer() {
     let mut session = Session::new(Map::default_map());
     session.begin_group("Brush");

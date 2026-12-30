@@ -532,11 +532,16 @@ impl Editor {
                     }
                     false => {
                         let map = self.doc.session.map();
+                        let hookthrough = self.painting_rules().hookthrough;
                         let layers = self.painted_layers().into_iter();
                         let grab = |(id, _)| {
                             let [dx, dy] = self.doc.tile_offset(id);
                             let tiles = map.layer(id)?.tiles()?;
-                            Brush::grab(tiles, x - dx, y - dy, w, h)
+                            let area = [x - dx, y - dy, w, h];
+                            match tiles.kind {
+                                TilesKind::Game if hookthrough => Brush::grab_game(map, area),
+                                _ => Brush::grab(tiles, area[0], area[1], w, h),
+                            }
                         };
                         layers.filter_map(grab).collect()
                     }
