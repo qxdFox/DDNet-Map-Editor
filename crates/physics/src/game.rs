@@ -110,6 +110,27 @@ impl Game {
         Some(new)
     }
 
+    /// Continues in a changed version of the map. Everybody stays where they are.
+    pub fn change_map(&mut self, map: &Map) {
+        let Some(new) = Self::new(map, [0; 2]) else {
+            return;
+        };
+        let old = std::mem::replace(self, new);
+        self.world.prng = old.world.prng;
+        self.world.cores = old.world.cores;
+        let switchers = self.world.switchers.iter_mut();
+        for (new, old) in switchers.zip(old.world.switchers) {
+            *new = old;
+        }
+        let count = self.world.switchers.len();
+        self.timers = old.timers;
+        self.timers.retain(|t| (t.number as usize) < count);
+        (self.tick, self.players, self.order) = (old.tick, old.players, old.order);
+        if !self.has_spawn() {
+            self.spawns = old.spawns;
+        }
+    }
+
     pub fn has_spawn(&self) -> bool {
         self.spawns.iter().any(|s| !s.is_empty())
     }

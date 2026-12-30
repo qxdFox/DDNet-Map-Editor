@@ -149,6 +149,7 @@ binds! {
         TileInfoHex tile_info_hex "Tile information in hex" "Ctrl+Shift+I"
         PhysicsLayers physics_layers "Show physics layers" "Shift+G"
         Interface interface "Show interface" "Tab"
+        Play play "Test the map" "F5"
         Fullscreen fullscreen "Fullscreen" "F11"
         DebugInfo debug_info "Show FPS" "Ctrl+Shift+D"
     }

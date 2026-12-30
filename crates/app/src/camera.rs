@@ -43,6 +43,17 @@ pub fn screen_size(aspect: f32) -> [f32; 2] {
 }
 
 impl Camera {
+    /// The default zoom of the game
+    pub fn ingame(position: [f32; 2]) -> Self {
+        Self {
+            position,
+            preview_zoom: true,
+            zoom: 1.0,
+            target_zoom: 1.0,
+            ..Self::default()
+        }
+    }
+
     /// World rectangle that the whole window shows: x, y, width, height.
     pub fn view(&self, group: &GroupProps, aspect: f32) -> [f32; 4] {
         let zoom = match self.preview_zoom {

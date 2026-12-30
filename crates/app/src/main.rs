@@ -35,6 +35,7 @@ mod panels;
 mod paths;
 mod picks;
 mod pipette;
+mod play;
 mod prompt;
 mod proof;
 mod quad_tools;

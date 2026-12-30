@@ -35,6 +35,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Ctrl + A | Add everything of another map |
 | Ctrl + U | Allow tiles that DDNet does not use in the physics layers |
 | Alt (hold) | Move the brush in a straight line |
+| F5 | Test the map |
 | F11 | Fullscreen |
 | F1 | Open the DDNet Wiki page about mapping |
 | Ctrl + T | Show the values of new tele, switch, tune and speedup tiles |
@@ -141,6 +142,24 @@ folder. At the first start, the name is taken from DDNet's own settings, which a
 **Show FPS and frame times** there shows how fast the editor draws. "1% low" are the frames per second during
 the slowest hundredth of the last second. In the graph, each bar is a frame: blue is the time the editor needed
 for it, and the rest is waiting for the next one.
+
+## Testing the map
+
+**Test** in the toolbar, or F5, puts a tee on the map at one of its spawn points. Without any, it starts
+in the middle of the view. Layers that are hidden in the editor stay hidden.
+
+| Input | Action |
+|---|---|
+| A, D | Walk |
+| Space | Jump |
+| Right mouse button | Hook |
+| K | Give up and start again |
+| Mouse wheel | Zoom |
+| F5 or Escape | Back to editing |
+
+It moves exactly like in DDNet, and the mouse is as fast as in your DDNet settings. Weapons and
+entities like lasers and draggers do nothing yet. In coop, the others only see where you are, and what
+they change gets into your test as well.
 
 ## Mapping together
 

@@ -360,6 +360,85 @@ fn run(seed: u64) -> String {
     format!("{:016x}", hash.0)
 }
 
+#[test]
+fn reloading_the_map_changes_nothing() {
+    let mut random = Random(5);
+    let map = random_map(&mut random);
+    let mut game = Game::new(&map, [1, 2]).unwrap();
+    (0..TEES).for_each(|id| game.join(id));
+    let mut reloaded = game.clone();
+    let mut inputs = [Input::default(); TEES];
+    for tick in 0..1000 {
+        for (id, input) in inputs.iter_mut().enumerate() {
+            act(&mut random, &mut game, id, input, &mut String::new());
+            if let (Some(to), Some(from)) = (&mut reloaded.world.cores[id], game.core(id)) {
+                (to.position, to.velocity) = (from.position, from.velocity);
+            }
+            // Dead tees are the only difference that acting can make besides that.
+            if game.tee(id).is_none() {
+                reloaded.kill(id);
+            }
+            reloaded.set_input(id, *input);
+        }
+        if tick % 100 == 50 {
+            reloaded.change_map(&map);
+        }
+        game.tick();
+        reloaded.tick();
+        for id in 0..TEES {
+            let state = |g: &Game| {
+                let mut hash = Hash(0);
+                if let (Some(tee), Some(core)) = (g.tee(id), g.core(id)) {
+                    add_tee(&mut hash, tee, core);
+                }
+                hash.0
+            };
+            assert_eq!(state(&game), state(&reloaded), "tee {id} in tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn changes_of_the_map_get_into_a_running_game() {
+    let map = |floor: u8| {
+        let mut game = Tiles::new(TilesKind::Game, 20, 20);
+        let cell = |index| Cell {
+            index,
+            ..Cell::default()
+        };
+        game.set(5, 5, cell(tile::ENTITY_OFFSET + tile::SPAWNS[0]));
+        for x in 0..20 {
+            game.set(x, 8, cell(floor));
+        }
+        let layer = Layer {
+            id: Id(2),
+            props: LayerProps::default(),
+            content: LayerContent::Tiles(game),
+        };
+        let group = Group {
+            id: Id(1),
+            props: GroupProps::default(),
+            layers: vec![layer],
+        };
+        Map {
+            groups: vec![group],
+            ..Map::default()
+        }
+    };
+    let mut game = Game::new(&map(tile::SOLID), [1, 2]).unwrap();
+    game.join(0);
+    let mut height_after = |map: Option<Map>| {
+        if let Some(map) = &map {
+            game.change_map(map);
+        }
+        (0..50).for_each(|_| game.tick());
+        game.tee(0).unwrap().position.y
+    };
+    let ground = height_after(None);
+    assert_eq!(height_after(Some(map(tile::SOLID))), ground);
+    assert!(height_after(Some(map(0))) > ground + 100.0);
+}
+
 /// `DDNET_WATCH` prints every tick of the map with this number.
 #[test]
 fn tiles_are_the_same_as_in_ddnet() {

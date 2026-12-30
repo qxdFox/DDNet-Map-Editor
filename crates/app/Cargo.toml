@@ -8,6 +8,7 @@ description = "Standalone, cooperative map editor for DDNet"
 [dependencies]
 ddmap.workspace = true
 session.workspace = true
+physics.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

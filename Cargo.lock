@@ -861,6 +861,7 @@ dependencies = [
  "image",
  "include_dir",
  "ogg",
+ "physics",
  "rayon",
  "rfd",
  "session",

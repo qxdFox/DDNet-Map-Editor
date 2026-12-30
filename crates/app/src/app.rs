@@ -150,6 +150,7 @@ pub struct Editor {
     /// How far the brush is rotated at once
     pub quarter_turns: usize,
 
+    pub play: Option<crate::play::Play>,
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
     pub history: crate::history::State,
@@ -298,6 +299,7 @@ impl Editor {
             rule_files: Default::default(),
             grid_factor: 1,
             quarter_turns: 1,
+            play: None,
             coop: None,
             coop_form: Default::default(),
             history: Default::default(),
@@ -783,6 +785,7 @@ impl Editor {
             Bind::TileInfoHex => toggle_info(self, TileInfo::Hex),
             Bind::PhysicsLayers => self.toggle_physics_layers(),
             Bind::Interface => self.show_interface ^= true,
+            Bind::Play => self.toggle_play(),
             Bind::Fullscreen => self.toggle_fullscreen(),
             Bind::DebugInfo => self.toggle_debug_info(),
             Bind::PinPicker => {
@@ -932,9 +935,13 @@ impl eframe::App for Editor {
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.may_quit;
         if closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.stop_playing();
             self.quit();
         }
-        self.shortcuts();
+        match self.play.is_some() {
+            true => self.update_play(),
+            false => self.shortcuts(),
+        }
         self.update_lists();
         self.update_map_sizes();
         self.update_sound();
@@ -948,7 +955,7 @@ impl eframe::App for Editor {
             self.doc.select_game_layer();
         }
         let hold_time = std::mem::take(&mut self.hold_time);
-        if self.doc.animate && !hold_time {
+        if (self.doc.animate || self.play.is_some()) && !hold_time {
             self.doc.millis +=
                 ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.doc.animation_speed;
             ctx.request_repaint();
@@ -961,6 +968,12 @@ impl eframe::App for Editor {
         CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
+                if self.play.is_some() {
+                    self.show_play(ui);
+                    self.show_debug_info(ui, ui.max_rect());
+                    self.send_coop(self.canvas.cursor);
+                    return;
+                }
                 let mut area = ui.max_rect();
                 let mut bars = None;
                 if self.show_interface {
@@ -1000,6 +1013,9 @@ impl eframe::App for Editor {
                 self.show_chat(ui, area);
                 self.send_coop(self.canvas.cursor);
             });
+        if self.play.is_some() {
+            return self.update_title();
+        }
         self.quad_menu();
         self.source_menu();
         self.coop_window();

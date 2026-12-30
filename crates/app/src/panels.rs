@@ -388,7 +388,7 @@ impl Editor {
 
         // The buttons on the left always need this much space.
         let mut palette = top;
-        palette.cut_left(530.0);
+        palette.cut_left(575.0);
         self.show_palette(ui, palette);
 
         let button = |row: &mut Rect, width, text, look, corners, tooltip| {
@@ -401,6 +401,12 @@ impl Editor {
             button.show(ui, row.cut_left(14.0), tooltip)
         };
         let (normal, selected) = (Look::Normal, Look::selected);
+
+        let tooltip = "[{play}] Test the map. A and D to walk, Space to jump, right mouse button to hook, K to respawn, Escape to leave.";
+        if button(&mut top, 40.0, "Test", normal, All, tooltip) {
+            self.toggle_play();
+        }
+        top.cut_left(5.0);
 
         let tooltip = "[{high_detail}] Toggle high detail.";
         if button(
