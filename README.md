@@ -170,6 +170,7 @@ commands and settings that change how you play are there. Fast input works as in
 
 Under Settings, **More settings**, there are keys for testing without any command, like teleporting yourself or the dummy
 to the cursor, invincibility, and endless hook. You choose the keys, as none are set at first. They come before your DDNet binds.
+They also work while Ctrl, Shift or Alt is held for something else.
 
 While you edit, the game goes on without keys. Hold the right mouse button on the map, with nothing in the brush, to
 carry your tee, and let go to drop it, or throw it while the mouse moves. It falls, freezes and reacts to what you change.

@@ -74,11 +74,14 @@ impl Chord {
     /// Whether it was pressed in this frame, with exactly these modifiers
     fn pressed(self, i: &InputState) -> bool {
         let held = Self::new(self.key, i.modifiers) == self;
-        // Windows are told to copy and to cut instead of getting these keys.
-        let replaced = |key, event| self.ctrl && self.key == key && i.events.contains(&event);
+        // Windows are told to copy, to cut and to paste instead of getting these keys.
+        let replaced = |key, event: fn(&Event) -> bool| {
+            self.ctrl && self.key == key && i.events.iter().any(event)
+        };
         held && (i.key_pressed(self.key)
-            || replaced(Key::C, Event::Copy)
-            || replaced(Key::X, Event::Cut))
+            || replaced(Key::C, |e| matches!(e, Event::Copy))
+            || replaced(Key::X, |e| matches!(e, Event::Cut))
+            || replaced(Key::V, |e| matches!(e, Event::Paste(_))))
     }
 }
 
@@ -307,6 +310,25 @@ impl Keybinds {
         self.get(bind).iter().flatten().any(fits)
     }
 
+    /// The same for testing, where Ctrl, Shift and Alt are often held for something else, such as
+    /// the hook. Only keys that also work there can be meant instead.
+    pub fn pressed_in_test(&self, i: &InputState, bind: Bind) -> bool {
+        let works = |info: &Info| info.section == TESTING || ALWAYS.contains(&info.bind);
+        let fits = |chord: &Chord| {
+            let held = Chord::new(chord.key, i.modifiers);
+            let includes = |a: Chord, b: Chord| {
+                a.key == b.key && (a.ctrl || !b.ctrl) && (a.shift || !b.shift) && (a.alt || !b.alt)
+            };
+            // One with more modifiers that are held is what was meant.
+            let mut all = BINDS.iter().filter(|b| works(b));
+            let is_closer = |c: &Chord| c != chord && includes(*c, *chord) && includes(held, *c);
+            held.pressed(i)
+                && includes(held, *chord)
+                && !all.any(|b| self.get(b.bind).iter().flatten().any(is_closer))
+        };
+        self.get(bind).iter().flatten().any(fits)
+    }
+
     /// Whether it is held down
     pub fn down(&self, i: &InputState, bind: Bind) -> bool {
         self.get(bind).iter().flatten().any(|c| {
@@ -475,6 +497,36 @@ mod tests {
         copy.events.push(Event::Copy);
         copy.modifiers = ctrl | shift;
         assert!(binds.pressed(&copy, Bind::Pipette));
+    }
+
+    #[test]
+    fn keys_for_testing_work_with_other_modifiers() {
+        let mut binds = Keybinds::default();
+        let (ctrl, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        let tele = Bind::TeleportToCursor;
+        binds.set(tele, 0, Chord::parse("Z"));
+        // Ctrl+Z is only taken in the editor.
+        for modifiers in [Modifiers::NONE, ctrl, shift, ctrl | shift | Modifiers::ALT] {
+            assert!(binds.pressed_in_test(&input(Key::Z, modifiers), tele));
+        }
+        assert!(!binds.pressed(&input(Key::Z, ctrl), tele));
+        binds.set(Bind::Rescue, 0, Chord::parse("Ctrl+Z"));
+        assert!(!binds.pressed_in_test(&input(Key::Z, ctrl), tele));
+        for (modifiers, works) in [(Modifiers::NONE, false), (ctrl, true), (ctrl | shift, true)] {
+            assert_eq!(
+                binds.pressed_in_test(&input(Key::Z, modifiers), Bind::Rescue),
+                works
+            );
+        }
+        // This one leaves the test.
+        binds.set(tele, 0, Chord::parse("E"));
+        assert!(!binds.pressed_in_test(&input(Key::E, ctrl | shift), tele));
+        assert!(binds.pressed_in_test(&input(Key::E, ctrl), tele));
+        binds.set(tele, 0, Chord::parse("V"));
+        let mut paste = InputState::default();
+        paste.events.push(Event::Paste("text".into()));
+        paste.modifiers = ctrl;
+        assert!(binds.pressed_in_test(&paste, tele));
     }
 
     #[test]

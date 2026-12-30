@@ -910,26 +910,26 @@ impl Editor {
         let id = play.ids[client.active()];
         if let Some((tee, core)) = play.game.tee(id).zip(play.game.core(id)) {
             for (bind, command) in switches(tee, core) {
-                if self.pressed(bind) {
+                if self.pressed_in_test(bind) {
                     self.play_command(command);
                 }
             }
         }
-        if self.pressed(Bind::Hitboxes) {
+        if self.pressed_in_test(Bind::Hitboxes) {
             let mut settings = self.settings.clone();
             settings.show_hitboxes ^= true;
             self.change_settings(settings);
         }
-        if self.pressed(Bind::TeleportToCursor) {
+        if self.pressed_in_test(Bind::TeleportToCursor) {
             self.play_command("tc");
         }
-        if self.pressed(Bind::TeleportDummy) {
+        if self.pressed_in_test(Bind::TeleportDummy) {
             self.play_action(Action::TeleportToCursor { other: true });
         }
-        if self.pressed(Bind::FreeView) {
+        if self.pressed_in_test(Bind::FreeView) {
             self.play_command("spec");
         }
-        if self.pressed(Bind::ConnectDummy) {
+        if self.pressed_in_test(Bind::ConnectDummy) {
             let connected = self.play.as_ref().is_some_and(|p| p.has_dummy);
             self.play_action(match connected {
                 true => Action::DisconnectDummy,
@@ -1069,7 +1069,12 @@ impl Editor {
     fn test_key_is_down(&self) -> bool {
         let binds = crate::keybinds::BINDS.iter();
         let mut testing = binds.filter(|b| b.section == crate::keybinds::TESTING);
-        testing.any(|b| self.pressed(b.bind))
+        testing.any(|b| self.pressed_in_test(b.bind))
+    }
+
+    fn pressed_in_test(&self, bind: Bind) -> bool {
+        let keys = &self.settings.keys;
+        self.ctx.input(|i| keys.pressed_in_test(i, bind))
     }
 
     /// Takes the place of the editor's own keys while playing.
