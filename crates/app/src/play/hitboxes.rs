@@ -1,29 +1,44 @@
-//! Shows how big everything is for the physics. A tee is hit by something when their circles touch,
-//! and its box is what collides with the map.
+//! Shows how big everything is for the physics, like TClient does it for tees: a green circle for
+//! the tee itself, one for where hooks reach it, and a red cross in the middle. Entities look the
+//! same with their own size.
 
-use super::Play;
+use super::{Play, to_egui};
 use crate::canvas::Transform;
 use crate::items;
 use eframe::egui::*;
 use physics::{HOOK_RADIUS, HookState, Kind, PICKUP_REACH, SIZE};
 
-const TEE: Color32 = Color32::from_rgb(90, 230, 120);
-const ITEM: Color32 = Color32::from_rgb(255, 215, 70);
-const DANGER: Color32 = Color32::from_rgb(255, 100, 90);
+const GREEN: Color32 = Color32::from_rgb(0, 255, 0);
+const RED: Color32 = Color32::from_rgb(255, 0, 0);
+/// The circle for the tee itself, as in TClient
+const INNER: f32 = 16.0;
+/// Smaller circles have no cross, as it would hide them.
+const SMALL: f32 = 10.0;
 
-/// Mostly transparent, with an outline
-fn circle(painter: &Painter, t: &Transform, at: Vec2, radius: f32, color: Color32) {
+fn cross_line() -> Stroke {
+    Stroke::new(1.0, RED.gamma_multiply(0.8))
+}
+
+/// The circles have to be ordered by size, with the biggest at the end.
+fn hitbox(painter: &Painter, t: &Transform, at: Vec2, circles: &[f32]) {
     let at = t.screen(at.into());
-    let radius = radius / t.scale();
-    let clip = painter.clip_rect().expand(radius);
-    if clip.contains(at) {
-        let line = Stroke::new((2.0 / t.scale()).max(1.0), color.gamma_multiply(0.8));
-        painter.circle(at, radius, color.gamma_multiply(0.15), line);
+    let radius = circles.last().map_or(0.0, |r| r / t.scale());
+    if !painter.clip_rect().expand(radius).contains(at) {
+        return;
+    }
+    for circle in circles {
+        painter.circle_filled(at, circle / t.scale(), GREEN.gamma_multiply(0.2));
+    }
+    let outline = Stroke::new((1.5 / t.scale()).max(1.0), GREEN.gamma_multiply(0.6));
+    painter.circle_stroke(at, radius, outline);
+    if radius * t.scale() >= SMALL {
+        painter.hline(at.x - radius..=at.x + radius, at.y, cross_line());
+        painter.vline(at.x, at.y - radius..=at.y + radius, cross_line());
     }
 }
 
 impl Play {
-    /// `bullets` is what shows them, which can be ahead of the rest.
+    /// Bullets and grenades can be shown ahead of the rest.
     pub(super) fn draw_hitboxes(
         &self,
         painter: &Painter,
@@ -32,27 +47,20 @@ impl Play {
         grenades: &items::Canvas,
     ) {
         for pickup in &self.game.entities.pickups {
-            circle(
-                painter,
-                t,
-                super::to_egui(pickup.position),
-                PICKUP_REACH,
-                ITEM,
-            );
+            hitbox(painter, t, to_egui(pickup.position), &[PICKUP_REACH]);
         }
         for (at, radius) in bullets.bullets(false).chain(grenades.bullets(true)) {
-            circle(painter, t, at, radius, DANGER);
+            hitbox(painter, t, at, &[radius]);
         }
         // These hit whatever their line or middle gets to.
-        let line = Stroke::new((2.0 / t.scale()).max(1.0), DANGER.gamma_multiply(0.8));
         for laser in &bullets.game.entities.lasers {
-            let at = super::to_egui(laser.position);
+            let at = to_egui(laser.position);
             match &laser.kind {
                 Kind::Light(light) => {
-                    let ends = [at, super::to_egui(light.to)].map(|v| t.screen(v.into()));
-                    painter.line_segment(ends, line);
+                    let ends = [at, to_egui(light.to)].map(|v| t.screen(v.into()));
+                    painter.line_segment(ends, cross_line());
                 }
-                Kind::Plasma(_) => circle(painter, t, at, 1.0, DANGER),
+                Kind::Plasma(_) => hitbox(painter, t, at, &[1.0]),
                 _ => {}
             }
         }
@@ -63,14 +71,10 @@ impl Play {
             if self.game.core(id).is_none() {
                 continue;
             }
-            circle(painter, t, at, SIZE, TEE);
-            let corner = at - Vec2::splat(SIZE / 2.0);
-            let line = Stroke::new((1.0 / t.scale()).max(1.0), TEE.gamma_multiply(0.8));
-            let place = t.rect([corner.x, corner.y, SIZE, SIZE]);
-            painter.rect_stroke(place, 0.0, line, StrokeKind::Inside);
+            hitbox(painter, t, at, &[INNER, SIZE + HOOK_RADIUS]);
             let flies = core.hook_state == HookState::Flying;
             if let Some(hook) = self.hook(id).filter(|_| flies) {
-                circle(painter, t, hook, HOOK_RADIUS, TEE);
+                hitbox(painter, t, hook, &[HOOK_RADIUS]);
             }
         }
     }

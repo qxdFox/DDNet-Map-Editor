@@ -37,7 +37,7 @@ impl Editor {
     pub fn play_settings(&mut self, ui: &mut Ui, settings: &mut Settings) {
         ui.strong("View");
         let response = checkbox(ui, &mut settings.show_hitboxes, "Show hitboxes");
-        let text = "[{hitboxes}] Show how big everything is for the physics. A tee is hit when circles touch, and its box collides with the map.";
+        let text = "[{hitboxes}] Show the size of tees and entities. Hooks reach a tee up to the outer circle.";
         tip(response, text);
         ui.separator();
         let variables = &mut self.ddnet().variables;

@@ -174,8 +174,8 @@ tees of those who test, with their hooks and shots. Changes of the ground count 
 all testers, so that no tee jumps because of ping. It uses the same connection as mapping, so nobody has to forward
 another port. If the connection is lost, your test goes on alone.
 
-**Settings** in that menu, or **More settings > Testing**, can show hitboxes: a tee is hit by something when their
-circles touch, and its box is what collides with the map. It also has antiping, its smoothing, and fast input. They start with
+**Settings** in that menu, or **More settings > Testing**, can show the hitboxes of tees and
+entities, which look like those in TClient. It also has antiping, its smoothing, and fast input. They start with
 the values from your DDNet settings. What you change there is only used in the editor, and your DDNet files are never
 written.
 
