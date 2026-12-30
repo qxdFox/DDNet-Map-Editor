@@ -35,6 +35,7 @@ Only Windows has been tested so far.
 | Alt (hold) | Move the brush in a straight line |
 | Ctrl + T | Show the values of new tele, switch, tune and speedup tiles |
 | Shift + Ctrl + I | Tile numbers in hexadecimal |
+| Shift + Ctrl + C | Pick a color from the screen; Shift + left click on a color button inserts it, Shift + right click copies its color |
 | Ctrl + P | Find an action by typing a part of its name |
 | Ctrl + Space | Keep the tile picker open |
 | Ctrl + F | Give the tele, switch and tune tiles of the brush numbers that are not used yet |

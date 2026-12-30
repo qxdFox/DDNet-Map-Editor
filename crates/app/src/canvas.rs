@@ -40,6 +40,8 @@ pub struct State {
     drag: Drag,
     pub sources: crate::sources::State,
     pub quads: crate::quads::State,
+    pub paths: crate::paths::State,
+    pub ingame: crate::ingame::State,
     uploaded_brush: Vec<Brush>,
     /// Where Alt was pressed, and the direction in which the brush moves since then
     axis: Option<([f32; 2], Option<usize>)>,
@@ -53,6 +55,7 @@ impl State {
     pub fn is_idle(&self) -> bool {
         matches!(self.drag, Drag::None | Drag::Pan)
             && self.quads.is_idle()
+            && self.paths.is_idle()
             && self.sources.is_idle()
     }
 }
@@ -153,7 +156,8 @@ impl Editor {
         let aspect = window.width() / window.height();
         let response = ui.interact(area, ui.id().with("canvas"), Sense::click_and_drag());
         let ctx = ui.ctx().clone();
-        let typing = ctx.wants_keyboard_input() || self.text_mode.is_some();
+        let typing =
+            ctx.wants_keyboard_input() || self.text_mode.is_some() || self.pipette.is_some();
         let (seconds, space) =
             ctx.input(|i| (i.stable_dt.min(0.1), i.key_down(Key::Space) && !typing));
 
@@ -217,7 +221,8 @@ impl Editor {
         let mut at = [0.0; 2];
         let on_proof = !picking && self.use_proof(&response, &game);
         self.click_in_text(&response, mouse.map(|m| world.world(m)));
-        if self.text_mode.is_some() || on_proof {
+        let on_path = !on_proof && self.use_paths(&response, &world);
+        if self.text_mode.is_some() || on_proof || on_path {
             self.canvas.quads.hot = None;
             self.canvas.sources.stop_pointing();
         } else if let (true, Some(mouse)) = (on_tiles, mouse) {
@@ -241,6 +246,8 @@ impl Editor {
         let mut renderer = renderer.lock().unwrap();
         renderer.update(self.doc.session.map(), &changes);
         self.upload_quad_brush(&mut renderer);
+        self.upload_paths(&mut renderer, hovered);
+        self.update_ingame(&mut renderer, &changes);
         renderer.begin_frame();
         let painter = ui.painter_at(area);
         let shared = self.renderer.clone();
@@ -267,11 +274,13 @@ impl Editor {
                 view: &|group| self.doc.camera.view(group, aspect),
                 visible: &|id| !self.doc.hidden.contains(&id),
                 show_detail: self.doc.show_detail,
+                show_ingame: self.settings.show_ingame,
                 millis: self.doc.millis,
                 window: pixels.into(),
             }));
             self.draw_overlays(&painter, &world, &game, &selected_group);
             self.draw_text_cursor(&painter, &world);
+            self.draw_paths(&mut renderer, &painter, &world, hovered, &mut show);
             self.draw_quad_handles(&mut renderer, &painter, &world, &mut show);
             self.draw_sources(&painter, window);
             self.draw_source_tool(&painter, &world, mouse.filter(|_| hovered));

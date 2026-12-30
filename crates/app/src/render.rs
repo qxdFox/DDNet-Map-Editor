@@ -79,6 +79,8 @@ enum Builtin {
     Switch,
     Tune,
     Arrows,
+    /// Weapons, shields and so on as in the game
+    Ingame,
 }
 
 enum Item {
@@ -156,6 +158,8 @@ pub struct Scene<'a> {
     pub view: &'a dyn Fn(&GroupProps) -> [f32; 4],
     pub visible: &'a dyn Fn(Id) -> bool,
     pub show_detail: bool,
+    /// Whether to show what was uploaded as `INGAME`
+    pub show_ingame: bool,
     pub millis: f64,
     pub window: [f32; 2],
 }
@@ -347,6 +351,7 @@ impl Renderer {
             (Builtin::Switch, "switch"),
             (Builtin::Tune, "tune"),
             (Builtin::Arrows, "speed_arrow_array"),
+            (Builtin::Ingame, "game"),
         ];
         let builtin = builtin.map(|(key, name)| {
             let image = crate::assets::editor_image(name);
@@ -443,7 +448,7 @@ impl Renderer {
             .retain(|id, _| *id == BRUSH || id.0 > MORE_BRUSHES || map.layer(*id).is_some());
         self.map
             .quads
-            .retain(|id, _| *id == BRUSH || map.layer(*id).is_some());
+            .retain(|id, _| *id == BRUSH || id.0 >= PATHS.0 || map.layer(*id).is_some());
         for layer in map.layers() {
             if self.map.tiles.contains_key(&layer.id) || self.map.quads.contains_key(&layer.id) {
                 continue;
@@ -676,6 +681,15 @@ impl Renderer {
                         h * scale[1],
                     ]
                 });
+                let is_game = scene.map.game_group().is_some_and(|g| g.id == group.id);
+                if scene.show_ingame && is_game && !physics {
+                    let pictures = self.builtin[&Builtin::Ingame].image.clone();
+                    let textures = [self.blank.image.clone(), pictures];
+                    // Lasers first, as they are behind the weapons.
+                    for (id, texture) in INGAME.into_iter().rev().zip(textures) {
+                        self.push_quads(id, texture, view, clip);
+                    }
+                }
                 for layer in group.layers.iter().filter(|l| (scene.visible)(l.id)) {
                     if layer.tiles().is_some_and(|t| t.kind.is_physics()) != physics {
                         continue;
@@ -722,12 +736,23 @@ impl Renderer {
         clip: Option<[f32; 4]>,
     ) -> Range<usize> {
         let start = self.calls.len();
+        let texture = image
+            .and_then(|id| self.map.images.get(&id))
+            .unwrap_or(&self.blank);
+        self.push_quads(id, texture.image.clone(), view, clip);
+        start..self.calls.len()
+    }
+
+    fn push_quads(
+        &mut self,
+        id: Id,
+        texture: wgpu::BindGroup,
+        view: [f32; 4],
+        clip: Option<[f32; 4]>,
+    ) {
         if let Some(quads) = self.map.quads.get(&id).filter(|q| q.count > 0) {
-            let texture = image
-                .and_then(|id| self.map.images.get(&id))
-                .unwrap_or(&self.blank);
             let item = Item::Quads {
-                texture: texture.image.clone(),
+                texture,
                 buffer: quads.buffer.clone(),
                 count: quads.count,
             };
@@ -738,7 +763,6 @@ impl Renderer {
             };
             self.push(item, uniform, clip);
         }
-        start..self.calls.len()
     }
 
     /// Queues the points of a quads layer as squares. Their size and that of the window are given
@@ -896,6 +920,11 @@ pub fn brush(index: usize) -> Id {
         _ => Id(MORE_BRUSHES + index.min(MAX_BRUSHES) as u64),
     }
 }
+
+/// Quads that show the ways of quads with envelopes
+pub const PATHS: Id = Id(MORE_BRUSHES - 3);
+/// Pictures and lasers of the entities in the game
+pub const INGAME: [Id; 2] = [Id(MORE_BRUSHES - 2), Id(MORE_BRUSHES - 1)];
 
 /// The brushes of others are uploaded with ids above this one, plus their client number.
 const PEER_BRUSHES: u64 = u64::MAX - u32::MAX as u64 - 1;

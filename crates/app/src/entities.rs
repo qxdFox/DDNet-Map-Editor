@@ -30,6 +30,13 @@ impl Default for Entities {
     }
 }
 
+impl Entities {
+    /// Custom images are usually another look for DDNet.
+    pub fn has_ddnet_tiles(&self) -> bool {
+        self.name == DDNET || !assets::is_game(&self.name)
+    }
+}
+
 impl Editor {
     pub fn painting_rules(&self) -> Rules {
         let ddnet = self.entities.name == DDNET;

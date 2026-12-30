@@ -364,6 +364,32 @@ impl Editor {
         );
         add(
             true,
+            "Preview quad envelopes",
+            "Toggle showing the ways of quads with a position envelope.",
+            Box::new(|e| {
+                let mut settings = e.settings;
+                settings.show_paths ^= true;
+                e.change_settings(settings);
+            }),
+        );
+        add(
+            true,
+            "Show ingame entities",
+            "Toggle showing weapons, shields, flags and doors as in the game.",
+            Box::new(|e| {
+                let mut settings = e.settings;
+                settings.show_ingame ^= true;
+                e.change_settings(settings);
+            }),
+        );
+        add(
+            true,
+            "Pipette",
+            "[Ctrl+Shift+C] Pick a color from the screen by clicking on it.",
+            Box::new(|e| e.toggle_pipette()),
+        );
+        add(
+            true,
             "Place border",
             "Place tiles around the edges of the layer.",
             Box::new(|e| e.place_border()),

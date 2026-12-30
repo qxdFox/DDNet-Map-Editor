@@ -13,6 +13,10 @@ pub struct Settings {
     pub select_layers: bool,
     /// Whether the brush has the color of the layer
     pub brush_colors: bool,
+    /// Whether the ways of quads with position envelopes are shown
+    pub show_paths: bool,
+    /// Whether weapons and the like are shown as in the game
+    pub show_ingame: bool,
 }
 
 impl Default for Settings {
@@ -23,18 +27,22 @@ impl Default for Settings {
             show_quad_bounds: false,
             select_layers: true,
             brush_colors: true,
+            show_paths: false,
+            show_ingame: false,
         }
     }
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, &mut bool); 5] {
+    fn entries(&mut self) -> [(&'static str, &mut bool); 7] {
         [
             ("dark_mode", &mut self.dark_mode),
             ("align_quads", &mut self.align_quads),
             ("show_quad_bounds", &mut self.show_quad_bounds),
             ("select_layers", &mut self.select_layers),
             ("brush_colors", &mut self.brush_colors),
+            ("show_paths", &mut self.show_paths),
+            ("show_ingame", &mut self.show_ingame),
         ]
     }
 

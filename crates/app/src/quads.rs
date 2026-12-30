@@ -95,6 +95,11 @@ impl State {
         matches!(self.drag, Drag::None)
     }
 
+    /// Whether the next click on the map belongs to a popup or to the knife
+    pub fn is_busy(&self) -> bool {
+        self.menu.is_some() || self.knife.is_some()
+    }
+
     pub fn has_selection(&self) -> bool {
         !self.selected.is_empty()
     }
@@ -148,7 +153,7 @@ fn sub(a: Point, b: Point) -> Point {
     [a[0].saturating_sub(b[0]), a[1].saturating_sub(b[1])]
 }
 
-fn rotate(point: Point, center: Point, angle: f32) -> Point {
+pub fn rotate(point: Point, center: Point, angle: f32) -> Point {
     let [x, y] = [0, 1].map(|i| point[i] as f64 - center[i] as f64);
     let (sin, cos) = (angle as f64).sin_cos();
     [
@@ -240,8 +245,7 @@ pub fn choose_envelope(ui: &mut Ui, map: &Map, envelope: &mut Option<Id>, channe
 pub fn color_button(ui: &mut Ui, color: [i32; 4]) -> Option<[i32; 4]> {
     let old = color.map(|c| c.clamp(0, 255) as u8);
     let mut new = old;
-    ui.color_edit_button_srgba_unmultiplied(&mut new);
-    (new != old).then(|| new.map(i32::from))
+    crate::pipette::color_button(ui, &mut new).then(|| new.map(i32::from))
 }
 
 impl Editor {
@@ -334,6 +338,13 @@ impl Editor {
             }
         }
         found
+    }
+
+    /// The place of the point that the mouse would take
+    pub fn nearest_point(&self, t: &Transform, mouse: Pos2) -> Option<[f32; 2]> {
+        let (id, point) = self.quad_handle_at(t, mouse)?;
+        let quad = self.quads()?.iter().find(|q| q.id == id)?;
+        Some(world(quad.points[point]))
     }
 
     pub fn use_quads(&mut self, response: &Response, t: &Transform, typing: bool) {

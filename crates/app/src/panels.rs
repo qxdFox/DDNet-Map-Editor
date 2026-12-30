@@ -5,7 +5,7 @@ use crate::assets;
 use crate::automap::Action as Automap;
 use crate::images::fits_tiles;
 use crate::proof::Mode as Proof;
-use crate::quads::choose_envelope;
+use crate::quads::{choose_envelope, color_button};
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::scroll_area::ScrollBarVisibility;
@@ -118,6 +118,15 @@ impl Editor {
             checkbox(ui, &mut settings.align_quads, "Align quads");
             checkbox(ui, &mut settings.show_quad_bounds, "Show quads bounds");
             checkbox(ui, &mut settings.brush_colors, "Brush coloring");
+            let tooltip =
+                "Show the ways of quads with a position envelope when a quads layer is selected.";
+            if checkbox(ui, &mut settings.show_paths, "Preview quad envelopes").hovered() {
+                set_tooltip(ui.ctx(), tooltip);
+            }
+            let tooltip = "Show how weapons, shields, snowflakes, flags and doors appear ingame.";
+            if checkbox(ui, &mut settings.show_ingame, "Show ingame entities").hovered() {
+                set_tooltip(ui.ctx(), tooltip);
+            }
             checkbox(ui, &mut settings.select_layers, "Select layers by tile");
             ui.horizontal(|ui| {
                 ui.label("Show info");
@@ -340,6 +349,11 @@ impl Editor {
         let mut top = bar.cut_top(22.0);
         bar.cut_top(5.0);
         let mut bottom = bar.cut_top(22.0);
+
+        // The buttons on the left always need this much space.
+        let mut palette = top;
+        palette.cut_left(530.0);
+        self.show_palette(ui, palette);
 
         let button = |row: &mut Rect, width, text, look, corners, tooltip| {
             let button = Button::new(text, look, tooltip).corners(corners);
@@ -780,9 +794,9 @@ impl Editor {
                     ui.end_row();
                 }
                 if let Some(color) = &mut new.1 {
-                    pair(ui, "Red/Green", &mut color[..2]);
-                    pair(ui, "Blue/Alpha", &mut color[2..]);
-                    *color = color.map(|c| c.clamp(0, 255));
+                    ui.label("Color");
+                    *color = color_button(ui, *color).unwrap_or(*color);
+                    ui.end_row();
                 }
             });
             let fits = new.0[0] as u64 * new.0[1] as u64 <= MAX_LAYER_TILES;
@@ -982,9 +996,9 @@ impl Editor {
                 ui.end_row();
             }
             if is_design {
-                pair(ui, "Red/Green", &mut p.color[..2]);
-                pair(ui, "Blue/Alpha", &mut p.color[2..]);
-                p.color = p.color.map(|c| c.clamp(0, 255));
+                ui.label("Color");
+                p.color = color_button(ui, p.color).unwrap_or(p.color);
+                ui.end_row();
                 ui.label("Color env.");
                 choose_envelope(ui, map, &mut p.color_env, 4);
                 ui.end_row();

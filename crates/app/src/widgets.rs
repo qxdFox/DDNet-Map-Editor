@@ -13,6 +13,7 @@ pub mod icon {
     pub const TO_START: &str = "\u{f048}";
     pub const GRID: &str = "\u{f84c}";
     pub const BRUSH: &str = "\u{f55d}";
+    pub const EYE_DROPPER: &str = "\u{f1fb}";
     pub const EYE: &str = "\u{f06e}";
     pub const EYE_SLASH: &str = "\u{f070}";
     pub const IMAGE: &str = "\u{f03e}";

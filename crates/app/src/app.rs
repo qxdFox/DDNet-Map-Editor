@@ -132,6 +132,9 @@ pub struct Editor {
     confirm: Option<Action>,
     pub dialog: Option<crate::tools::Dialog>,
     pub prompt: Option<crate::prompt::Prompt>,
+    pub pipette: Option<crate::pipette::Pipette>,
+    /// Picked with the pipette, the last one first
+    pub saved_colors: [[u8; 4]; 8],
     /// What the prompt did last
     pub last_action: String,
     /// The tab key was pressed, with these modifiers.
@@ -253,6 +256,8 @@ impl Editor {
             confirm: None,
             dialog: None,
             prompt: None,
+            pipette: None,
+            saved_colors: crate::pipette::default_colors(),
             last_action: String::new(),
             tab_key: None,
             may_quit: false,
@@ -596,7 +601,10 @@ impl Editor {
     }
 
     fn shortcuts(&mut self) {
-        let asking = self.confirm.is_some() || self.dialog.is_some() || self.prompt.is_some();
+        let asking = self.confirm.is_some()
+            || self.dialog.is_some()
+            || self.prompt.is_some()
+            || self.pipette.is_some();
         let typing = self.ctx.wants_keyboard_input() || asking || self.is_loading();
         let dropped = self.ctx.input(|i| i.raw.dropped_files.clone());
         self.load_next
@@ -642,6 +650,9 @@ impl Editor {
         let numbers = pressed(ctrl, Key::T);
         let help = pressed(none, Key::F1);
         let prompt = pressed(ctrl, Key::P);
+        // Everything with Ctrl+C arrives as copying instead of as a key.
+        let copying = self.ctx.input(|i| i.events.contains(&Event::Copy));
+        let pipette = copying && self.ctx.input(|i| i.modifiers.matches_exact(ctrl | shift));
         let picker = pressed(ctrl, Key::Space);
         let more_layers =
             pressed(shift, Key::ArrowDown) as i32 - pressed(shift, Key::ArrowUp) as i32;
@@ -701,6 +712,9 @@ impl Editor {
                 TileInfo::Hex => TileInfo::Off,
                 _ => TileInfo::Hex,
             };
+        }
+        if pipette {
+            self.toggle_pipette();
         }
         if prompt {
             self.open_prompt();
@@ -932,6 +946,7 @@ impl eframe::App for Editor {
         self.source_menu();
         self.coop_window();
         self.show_prompt();
+        self.show_pipette();
         self.show_dialog();
         self.confirm_window();
         outline_text(ctx, background.0, background.1);

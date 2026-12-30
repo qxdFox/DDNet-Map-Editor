@@ -65,14 +65,17 @@ impl Script {
             .retain(|e| matches!(e, Event::Screenshot { .. }));
         input.focused = true;
         for event in &input.events {
-            if let (Event::Screenshot { image, .. }, Some(path)) = (event, self.shot.take()) {
+            if let (Event::Screenshot { image, .. }, Some(path)) = (event, &self.shot) {
                 let [w, h] = image.size.map(|s| s as u32);
                 let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
                 image::save_buffer(path, &bytes, w, h, image::ColorType::Rgba8)
                     .expect("saved screenshot");
             }
         }
-        input.events.clear();
+        // Without a command for it, the editor itself wants the picture.
+        if self.shot.take_if(|_| !input.events.is_empty()).is_some() {
+            input.events.clear();
+        }
         input.modifiers = self.modifiers;
         let frame = self.last_frame.elapsed().as_secs_f64() * 1000.0;
         self.last_frame = Instant::now();
@@ -161,8 +164,12 @@ impl Script {
                     repeat: false,
                     modifiers,
                 };
-                if command != "release" {
-                    input.events.push(event(true));
+                // Real windows send this instead of the key.
+                let copies = modifiers.command && key == Some(Key::C);
+                match command {
+                    "release" => {}
+                    _ if copies => input.events.push(Event::Copy),
+                    _ => input.events.push(event(true)),
                 }
                 if command != "hold" {
                     input.events.push(event(false));

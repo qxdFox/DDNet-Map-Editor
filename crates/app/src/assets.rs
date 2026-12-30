@@ -66,6 +66,11 @@ pub fn editor_image(name: &str) -> Pixels {
     decode_png(file.contents()).expect("included images are valid")
 }
 
+/// Whether the entities of a game are included
+pub fn is_game(name: &str) -> bool {
+    EDITOR.get_file(format!("entities/{name}.png")).is_some()
+}
+
 /// The names of the entities for different games
 pub fn entities() -> Vec<String> {
     let files = EDITOR.get_dir("entities").expect("they are included");
