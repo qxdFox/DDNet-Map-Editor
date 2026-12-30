@@ -19,12 +19,12 @@ pub fn is_valid(kind: TilesKind, index: u8) -> bool {
     match kind {
         TilesKind::Tiles => true,
         TilesKind::Game => {
-            matches!(index, 0..=6 | 9 | 11..=13 | 144..=145 | 16..=21 | 32..=62 | 64..=67 | 71..=76
+            matches!(index, 0..=6 | 9 | 11..=13 | 144..=145 | 16..=22 | 32..=62 | 64..=67 | 71..=76
                 | 88..=91 | 96..=97 | 112..=113 | 128..=129 | 104..=107 | 190..=191)
                 || is_entity(index)
         }
         TilesKind::Front => {
-            matches!(index, 0 | 2 | 4..=6 | 9 | 11..=13 | 144..=145 | 16..=21 | 32..=62 | 64..=67
+            matches!(index, 0 | 2 | 4..=6 | 9 | 11..=13 | 144..=145 | 16..=22 | 32..=62 | 64..=67
                 | 71..=76 | 88..=91 | 96..=99 | 112..=113 | 128..=129 | 104..=107 | 190..=191)
                 || is_entity(index)
         }
@@ -53,4 +53,17 @@ pub fn tele_uses_number(index: u8) -> bool {
 
 pub fn is_tele_checkpoint(index: u8) -> bool {
     matches!(index, TELE_CHECK | TELE_CHECK_OUT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_can_start_and_end() {
+        for kind in [TilesKind::Game, TilesKind::Front] {
+            assert!(is_valid(kind, 21) && is_valid(kind, 22));
+            assert!(!is_valid(kind, 23));
+        }
+    }
 }

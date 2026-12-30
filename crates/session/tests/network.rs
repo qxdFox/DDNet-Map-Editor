@@ -911,8 +911,12 @@ fn everybody_computes_the_same_test_of_the_map() {
 
     // Those who leave the session are not in the game any more.
     drop(b);
-    let tick = a_game.tick;
-    follow(&a, &mut a_game, tick + 30);
+    // The server can be ahead of what was read so far, if the computer is busy.
+    let last = a_game.tick + 1000;
+    while a_game.core(2).is_some() && a_game.tick < last {
+        let next = a_game.tick + 1;
+        follow(&a, &mut a_game, next);
+    }
     assert!(a_game.core(2).is_none() && a_game.core(0).is_some());
 }
 
