@@ -231,10 +231,10 @@ impl Editor {
         drop(renderer);
         old.buffers.forget_tools();
         // The brush stays, to copy from one map to another. Envelopes are not the same there.
-        for quad in &mut self.quad_brush {
+        for quad in self.quad_brush.iter_mut().flatten() {
             (quad.pos_env, quad.color_env) = (None, None);
         }
-        for source in &mut self.source_brush {
+        for source in self.source_brush.iter_mut().flatten() {
             (source.pos_env, source.sound_env) = (None, None);
         }
         self.canvas = Default::default();

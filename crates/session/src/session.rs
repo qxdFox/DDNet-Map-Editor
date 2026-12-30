@@ -82,6 +82,8 @@ pub struct Session {
     outbox: Vec<(u64, Op)>,
     /// When the last part of a drag was sent
     drag_sent: Instant,
+    /// How many edits each part of the current drag consists of
+    drag_size: usize,
     online: bool,
     next_seq: u64,
     next_id: u64,
@@ -100,6 +102,7 @@ impl Session {
             pending: VecDeque::new(),
             outbox: vec![],
             drag_sent: Instant::now(),
+            drag_size: 1,
             online: false,
             next_seq: 1,
             next_id,
@@ -149,6 +152,7 @@ impl Session {
 
     /// Applies a local edit. Returns whether it was possible.
     pub fn edit(&mut self, label: &str, op: Op) -> bool {
+        self.drag_size = 1;
         // Dragging makes hundreds of edits per second, of which only the last one matters.
         let continued = self.undo.last().and_then(|t| {
             let step = t.steps.last()?;
@@ -160,7 +164,7 @@ impl Session {
         });
         let unsent = self.outbox.last().is_some_and(|o| Some(o.0) == continued);
         let performed = match continued {
-            Some(seq) if unsent => self.replace_unsent(&op).map(|inverse| (seq, inverse)),
+            Some(seq) if unsent => self.replace_unsent(&op, 1).map(|inverse| (seq, inverse)),
             _ => self.perform(op.clone()),
         };
         let Some((seq, inverse)) = performed else {
@@ -192,10 +196,69 @@ impl Session {
         true
     }
 
-    /// Applies an edit in place of the last one, which the server does not know about yet.
-    fn replace_unsent(&mut self, op: &Op) -> Option<Op> {
+    /// Applies edits of different objects that belong together, such as quads of several layers.
+    /// Doing the same again continues the last one, like for a single edit.
+    pub fn edit_all(&mut self, label: &str, ops: Vec<Op>) {
+        let count = ops.len();
+        if self.continue_all(label, &ops) {
+            self.drag_size = count;
+            return;
+        }
+        let single = !self.group_open;
+        if single {
+            self.begin_group(label);
+        }
+        for op in ops {
+            self.edit(label, op);
+        }
+        if single {
+            self.end_group();
+        }
+        self.drag_size = count.max(1);
+    }
+
+    /// Replaces the last edits with new ones of the same objects. Returns whether that is what
+    /// they are.
+    fn continue_all(&mut self, label: &str, ops: &[Op]) -> bool {
+        let Some(last) = self.undo.last() else {
+            return false;
+        };
+        let count = ops.len();
+        let Some(first) = last.steps.len().checked_sub(count).filter(|_| count > 0) else {
+            return false;
+        };
+        let in_time = last.time.elapsed() < MERGE_WITHIN;
+        let same = self.redo.is_empty() && last.label == label && first == 0 && in_time;
+        let mut pairs = last.steps[first..].iter().zip(ops);
+        if !(self.group_open || same) || !pairs.all(|(s, op)| s.op.is_replaced_by(op)) {
+            return false;
+        }
+        let sent = last.steps[first..].iter().map(|s| s.last_seq);
+        let unsent = self.outbox.len() >= count
+            && sent.eq(self.outbox[self.outbox.len() - count..].iter().map(|o| o.0));
+        for (i, op) in ops.iter().enumerate() {
+            let seq = match unsent {
+                true => self.replace_unsent(op, count - i).map(|_| None),
+                false => self.perform(op.clone()).map(|(seq, _)| Some(seq)),
+            };
+            if let (Some(seq), Some(last)) = (seq, self.undo.last_mut()) {
+                let step = &mut last.steps[first + i];
+                step.last_seq = seq.unwrap_or(step.last_seq);
+                step.op = op.clone();
+                last.time = Instant::now();
+            }
+        }
+        self.redo.clear();
+        true
+    }
+
+    /// Applies an edit in place of an earlier one that the server does not know about yet, which
+    /// is the last one for `back` = 1. The edits after it must be about other objects.
+    fn replace_unsent(&mut self, op: &Op, back: usize) -> Option<Op> {
         let inverse = self.apply(op)?;
-        if let (Some(unsent), Some(pending)) = (self.outbox.last_mut(), self.pending.back_mut()) {
+        let unsent = self.outbox.iter_mut().rev().nth(back - 1);
+        let pending = self.pending.iter_mut().rev().nth(back - 1);
+        if let (Some(unsent), Some(pending)) = (unsent, pending) {
             unsent.1 = op.clone();
             pending.op = op.clone();
             pending.inverse.get_or_insert_with(|| inverse.clone());
@@ -354,7 +417,8 @@ impl Session {
             return std::mem::take(&mut self.outbox);
         }
         if self.drag_sent.elapsed() < DRAG_INTERVAL {
-            let newest = self.outbox.split_off(self.outbox.len() - 1);
+            let kept = self.outbox.len().saturating_sub(self.drag_size);
+            let newest = self.outbox.split_off(kept);
             return std::mem::replace(&mut self.outbox, newest);
         }
         self.drag_sent = Instant::now();

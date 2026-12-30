@@ -448,7 +448,7 @@ impl Renderer {
             .retain(|id, _| *id == BRUSH || id.0 > MORE_BRUSHES || map.layer(*id).is_some());
         self.map
             .quads
-            .retain(|id, _| *id == BRUSH || id.0 >= PATHS.0 || map.layer(*id).is_some());
+            .retain(|id, _| *id == BRUSH || id.0 >= PATHS || map.layer(*id).is_some());
         for layer in map.layers() {
             if self.map.tiles.contains_key(&layer.id) || self.map.quads.contains_key(&layer.id) {
                 continue;
@@ -623,6 +623,24 @@ impl Renderer {
         };
         if let Some(old) = self.map.quads.insert(id, new) {
             self.free_slots(old.slots);
+        }
+    }
+
+    /// Uploads the quads of several layers, except for those that are already there.
+    pub fn upload_parts(
+        &mut self,
+        id: fn(usize) -> Id,
+        uploaded: &mut Vec<Vec<Quad>>,
+        parts: &[Vec<Quad>],
+    ) {
+        for i in 0..uploaded.len().max(parts.len()) {
+            let new = parts.get(i).map_or(&[][..], |p| p);
+            if uploaded.get(i).map_or(&[][..], |p| p) != new {
+                self.upload_quads(id(i), new);
+            }
+        }
+        if uploaded != parts {
+            *uploaded = parts.to_vec();
         }
     }
 
@@ -921,8 +939,13 @@ pub fn brush(index: usize) -> Id {
     }
 }
 
-/// Quads that show the ways of quads with envelopes
-pub const PATHS: Id = Id(MORE_BRUSHES - 3);
+const PATHS: u64 = MORE_BRUSHES - 2 - MAX_BRUSHES as u64;
+
+/// Id for the ways of the quads in one of several layers
+pub fn paths(index: usize) -> Id {
+    Id(PATHS + index.min(MAX_BRUSHES - 1) as u64)
+}
+
 /// Pictures and lasers of the entities in the game
 pub const INGAME: [Id; 2] = [Id(MORE_BRUSHES - 2), Id(MORE_BRUSHES - 1)];
 

@@ -607,6 +607,116 @@ fn dragging_quads_is_one_step_and_sent_rarely() {
     assert_eq!(quads(a.map())[0].points[0][0], 499);
 }
 
+/// Adds a second quads layer next to the sky.
+fn with_two_quads_layers() -> (Map, [Id; 2]) {
+    let mut map = Map::default_map();
+    let (group, index) = map.locate(SKY).unwrap();
+    let mut layer = map.groups[group].layers[index].clone();
+    layer.id = Id(5000);
+    let quad = Quad {
+        id: Id(5001),
+        ..quads(&map)[0]
+    };
+    layer.content = LayerContent::Quads(vec![quad]);
+    map.groups[group].layers.push(layer);
+    (map, [SKY, Id(5000)])
+}
+
+fn first_quad(map: &Map, layer: Id) -> Quad {
+    match &map.layer(layer).unwrap().content {
+        LayerContent::Quads(quads) => quads[0],
+        _ => panic!(),
+    }
+}
+
+#[test]
+fn dragging_quads_of_several_layers_is_one_step_and_sent_rarely() {
+    let (mut server, layers) = with_two_quads_layers();
+    let original = server.clone();
+    let mut a = Session::new(server.clone());
+    let mut b = Session::new(server.clone());
+    a.go_online();
+    let mut sent = 0;
+    a.begin_group("Move quads");
+    for x in 0..500 {
+        let ops = layers.map(|layer| Op::SetQuads {
+            layer,
+            quads: vec![moved(&first_quad(a.map(), layer), x)],
+        });
+        a.edit_all("", ops.into());
+        if x == 250 {
+            // Someone else changes one of the quads in the middle of it.
+            let quad = moved(&first_quad(&server, SKY), -7);
+            let op = Op::SetQuads {
+                layer: SKY,
+                quads: vec![quad],
+            };
+            op.apply(&mut server);
+            a.receive(&op);
+            b.receive(&op);
+        }
+        for (seq, op) in a.take_outbox() {
+            sent += 1;
+            op.apply(&mut server);
+            a.acknowledge(seq);
+            b.receive(&op);
+        }
+    }
+    a.end_group();
+    for (seq, op) in a.take_outbox() {
+        op.apply(&mut server);
+        a.acknowledge(seq);
+        b.receive(&op);
+    }
+    assert!(sent < 200, "sent {sent} times");
+    assert!(*a.map() == server && *b.map() == server);
+    for layer in layers {
+        assert_eq!(first_quad(&server, layer).points[0][0], 499);
+    }
+    assert_eq!(a.history().0.count(), 1);
+    assert!(a.undo());
+    let layer = layers[1];
+    assert_eq!(first_quad(a.map(), layer), first_quad(&original, layer));
+    assert!(a.redo());
+    assert_eq!(first_quad(a.map(), layer).points[0][0], 499);
+}
+
+#[test]
+fn edits_of_several_layers_are_undone_together() {
+    let (map, layers) = with_two_quads_layers();
+    let mut session = Session::new(map.clone());
+    let place = |session: &mut Session| {
+        let ops = layers.map(|layer| {
+            let id = session.new_id();
+            let quad = Quad {
+                id,
+                ..first_quad(session.map(), layer)
+            };
+            let quads = vec![(0, quad)];
+            Op::InsertQuads { layer, quads }
+        });
+        session.edit_all("Place quads", ops.into());
+    };
+    place(&mut session);
+    let once = session.map().clone();
+    place(&mut session);
+    // Changing the same value again soon after belongs to the first change.
+    for x in [5, 6] {
+        let ops = layers.map(|layer| Op::SetQuads {
+            layer,
+            quads: vec![moved(&first_quad(session.map(), layer), x)],
+        });
+        session.edit_all("Edit quads", ops.into());
+    }
+    assert_eq!(session.history().0.count(), 3);
+    assert!(session.undo() && session.undo());
+    assert!(*session.map() == once);
+    assert!(session.undo());
+    assert!(*session.map() == map);
+    session.edit_all("Nothing", vec![]);
+    assert_eq!(session.history().0.count(), 0);
+}
+
 #[test]
 fn a_canceled_drag_leaves_nothing_behind() {
     let mut session = Session::new(Map::default_map());

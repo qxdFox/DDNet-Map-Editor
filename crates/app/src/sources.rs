@@ -124,6 +124,31 @@ impl Editor {
         }
     }
 
+    /// The sound layers that are edited together
+    fn source_layers(&self) -> Vec<(Id, &[SoundSource])> {
+        if self.sources().is_none() {
+            return vec![];
+        }
+        let map = self.doc.session.map();
+        let layers = self.doc.selected_layers().into_iter();
+        let layers = layers.filter_map(|id| match &map.layer(id)?.content {
+            LayerContent::Sounds { sources, .. } => Some((id, &sources[..])),
+            _ => None,
+        });
+        layers.collect()
+    }
+
+    /// Which part of the brush goes into each layer, as for quads
+    fn source_brush_parts(&self) -> Vec<(Id, &[SoundSource])> {
+        let layers = self.source_layers();
+        let same = layers.len() == self.source_brush.len();
+        let part = |i| self.source_brush.get(if same { i } else { 0 });
+        let layers = layers.into_iter().enumerate();
+        layers
+            .filter_map(|(i, l)| Some((l.0, &part(i)?[..])))
+            .collect()
+    }
+
     /// Stops what is going on when another layer is selected.
     pub fn update_source_layer(&mut self) {
         if self.canvas.sources.layer != self.doc.selected {
@@ -137,26 +162,35 @@ impl Editor {
         }
     }
 
-    fn insert_sources(&mut self, label: &str, sources: Vec<SoundSource>) {
-        if let Some((layer, end)) = self.doc.selected.zip(self.sources().map(<[_]>::len)) {
+    /// Adds sources at the end of layers.
+    fn insert_sources(&mut self, label: &str, layers: Vec<(Id, Vec<SoundSource>)>) {
+        let old = self.source_layers();
+        let layers = layers
+            .into_iter()
+            .filter(|(_, sources)| !sources.is_empty());
+        let ops = layers.filter_map(|(layer, sources)| {
+            let end = old.iter().find(|l| l.0 == layer)?.1.len();
             let sources = (end as u32..).zip(sources).collect();
-            let op = Op::InsertSources { layer, sources };
-            self.doc.session.edit(label, op);
-        }
+            Some(Op::InsertSources { layer, sources })
+        });
+        let ops = ops.collect();
+        self.doc.session.edit_all(label, ops);
     }
 
     fn set_source(&mut self, label: &str, source: SoundSource) {
-        let old = self.sources().unwrap_or_default();
-        let changed = old.iter().any(|s| s.id == source.id && *s != source);
-        if let (true, Some(layer)) = (changed, self.doc.selected) {
+        let old = self.source(source.id);
+        if let Some((layer, _)) = old.filter(|(_, old)| *old != source) {
             self.doc
                 .session
                 .edit(label, Op::SetSource { layer, source });
         }
     }
 
-    fn source(&self, id: Id) -> Option<SoundSource> {
-        self.sources()?.iter().find(|s| s.id == id).copied()
+    /// A source and its layer
+    fn source(&self, id: Id) -> Option<(Id, SoundSource)> {
+        let layers = self.source_layers().into_iter();
+        let mut sources = layers.flat_map(|(layer, s)| s.iter().map(move |s| (layer, *s)));
+        sources.find(|s| s.1.id == id)
     }
 
     pub fn use_sources(&mut self, response: &Response, t: &Transform, typing: bool) {
@@ -190,7 +224,7 @@ impl Editor {
             Drag::None => {}
             Drag::Move(_) if !down => self.doc.session.end_group(),
             Drag::Move(id) => {
-                if let (true, Some(source)) = (moved, self.source(id)) {
+                if let (true, Some((_, source))) = (moved, self.source(id)) {
                     let mut target = at;
                     if self.show_grid && !modifiers.alt {
                         let spacing = TILE * self.grid_factor as f32;
@@ -203,7 +237,12 @@ impl Editor {
                 return;
             }
             Drag::Area(start) if !down => {
-                self.source_brush = grab(self.sources().unwrap_or_default(), start, at);
+                let layers = self.source_layers().into_iter();
+                let mut brush: Vec<_> = layers.map(|l| grab(l.1, start, at)).collect();
+                if brush.iter().all(Vec::is_empty) {
+                    brush.clear();
+                }
+                self.source_brush = brush;
             }
             Drag::Area(start) => {
                 self.canvas.sources.drag = Drag::Area(start);
@@ -219,14 +258,16 @@ impl Editor {
                 false => t.world(response.rect.center()),
             };
             let source = new_source(self.doc.session.new_id(), position);
-            self.insert_sources("Add sound source", vec![source]);
+            let layer = self.doc.selected.into_iter();
+            let layers = layer.map(|l| (l, vec![source])).collect();
+            self.insert_sources("Add sound source", layers);
         }
         let reach = REACH.sqrt() * t.scale();
         let distance = |s: &SoundSource| {
             let [x, y] = world(s.position);
             (x - at[0]).hypot(y - at[1])
         };
-        let near = self.sources().unwrap_or_default().iter();
+        let near = self.source_layers().into_iter().flat_map(|l| l.1);
         let near = near.map(|s| (distance(s), s.id)).filter(|s| s.0 < reach);
         let hot = near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1);
         let hot = hot.filter(|_| inside && self.source_brush.is_empty());
@@ -238,12 +279,13 @@ impl Editor {
             self.source_brush.clear();
             self.canvas.sources.menu = hot.map(|id| (id, mouse));
         } else if pressed && !self.source_brush.is_empty() {
-            let mut sources = self.source_brush.clone();
-            for source in &mut sources {
+            let parts = self.source_brush_parts().into_iter();
+            let mut layers: Vec<_> = parts.map(|(l, part)| (l, part.to_vec())).collect();
+            for source in layers.iter_mut().flat_map(|l| &mut l.1) {
                 *source = shift(*source, fixed(at));
                 source.id = self.doc.session.new_id();
             }
-            self.insert_sources("Place sound sources", sources);
+            self.insert_sources("Place sound sources", layers);
         } else if pressed {
             self.canvas.sources.drag = match hot {
                 Some(id) => {
@@ -286,9 +328,6 @@ impl Editor {
 
     /// The points to drag, and the brush
     pub fn draw_source_tool(&self, painter: &Painter, t: &Transform, mouse: Option<Pos2>) {
-        let Some(sources) = self.sources() else {
-            return;
-        };
         let state = &self.canvas.sources;
         let mouse = mouse.map(|m| t.world(m));
         if let (Drag::Area(start), Some(mouse)) = (&state.drag, mouse) {
@@ -296,7 +335,7 @@ impl Editor {
             outline(painter, rect, Color32::WHITE);
         }
         if let (false, Some(mouse)) = (self.source_brush.is_empty(), mouse) {
-            for source in &self.source_brush {
+            for source in self.source_brush_parts().into_iter().flat_map(|l| l.1) {
                 let at = world(shift(*source, fixed(mouse)).position);
                 draw_shape(painter, t, source, at);
                 let rect = Rect::from_center_size(t.screen(at), Vec2::splat(SYMBOL));
@@ -307,7 +346,7 @@ impl Editor {
         }
         let scale = painter.pixels_per_point();
         let size = Vec2::splat((HANDLE * scale).round() / scale);
-        for source in sources {
+        for source in self.source_layers().into_iter().flat_map(|l| l.1) {
             let active = match state.drag {
                 Drag::Move(id) => id == source.id,
                 _ => state.hot == Some(source.id),
@@ -331,7 +370,7 @@ impl Editor {
         let Some((id, at)) = self.canvas.sources.menu else {
             return;
         };
-        let Some(source) = self.source(id) else {
+        let Some((source_layer, source)) = self.source(id) else {
             self.canvas.sources.menu = None;
             return;
         };
@@ -343,14 +382,14 @@ impl Editor {
             .open_bool(&mut open)
             .show(|ui| {
                 ui.set_width(120.0);
-                self.edit_source(ui, source);
+                self.edit_source(ui, source_layer, source);
             });
         if !open {
             self.canvas.sources.menu = None;
         }
     }
 
-    fn edit_source(&mut self, ui: &mut Ui, old: SoundSource) {
+    fn edit_source(&mut self, ui: &mut Ui, layer: Id, old: SoundSource) {
         let mut new = old;
         let map = self.doc.session.map();
         let mut delete = false;
@@ -417,7 +456,7 @@ impl Editor {
             set_tooltip(ui.ctx(), "Delete the current sound source.");
         }
         delete |= button.clicked();
-        if let (true, Some(layer)) = (delete, self.doc.selected) {
+        if delete {
             let sources = vec![old.id];
             let op = Op::RemoveSources { layer, sources };
             self.doc.session.edit("Delete sound source", op);

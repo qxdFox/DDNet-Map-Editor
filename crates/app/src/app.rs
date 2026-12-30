@@ -93,9 +93,9 @@ pub struct Editor {
 
     /// What is painted: one for each of the layers it was taken from
     pub brush: Vec<Brush>,
-    /// Quads to be placed, relative to the mouse
-    pub quad_brush: Vec<Quad>,
-    pub source_brush: Vec<SoundSource>,
+    /// Quads to be placed, relative to the mouse, for each layer. Nothing if all would be empty.
+    pub quad_brush: Vec<Vec<Quad>>,
+    pub source_brush: Vec<Vec<SoundSource>>,
     pub player: crate::audio::Player,
     pub sound_symbol: TextureHandle,
     pub brush_slots: [Vec<Brush>; 10],

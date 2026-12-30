@@ -806,6 +806,8 @@ impl Editor {
             }
             ui.data_mut(|d| d.insert_temp(key, new));
             self.shift_buttons(ui, layers);
+        } else {
+            self.choose_for_layers(ui, layers);
         }
         ui.separator();
         if ui.button("Delete layers").clicked() {
@@ -816,6 +818,64 @@ impl Editor {
             self.doc.session.end_group();
             ui.close();
         }
+    }
+
+    /// Lets quads layers use the same image, or sound layers the same sound.
+    fn choose_for_layers(&mut self, ui: &mut Ui, layers: &[Id]) {
+        let map = self.doc.session.map();
+        let used = |id: &Id| match &map.layer(*id)?.content {
+            LayerContent::Quads(_) => Some((true, map.layer(*id)?.props.image)),
+            LayerContent::Sounds { sound, .. } => Some((false, *sound)),
+            LayerContent::Tiles(_) => None,
+        };
+        let used: Option<Vec<_>> = layers.iter().map(used).collect();
+        // Only for layers of the same type
+        let Some(used) = used.filter(|u| u.iter().all(|l| l.0 == u[0].0)) else {
+            return;
+        };
+        let quads = used[0].0;
+        let files: Vec<(Id, &str)> = match quads {
+            true => map.images.iter().map(|i| (i.id, &i.name[..])).collect(),
+            false => map.sounds.iter().map(|s| (s.id, &s.name[..])).collect(),
+        };
+        let same = used.iter().all(|l| l.1 == used[0].1).then_some(used[0].1);
+        let current = match same {
+            Some(Some(id)) => files.iter().find(|f| f.0 == id).map_or("None", |f| f.1),
+            Some(None) => "None",
+            None => "Different ones",
+        };
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            ui.label(if quads { "Image" } else { "Sound" });
+            crate::automap::choice(ui, current, |ui| {
+                let list = ScrollArea::vertical().max_height(200.0);
+                list.show(ui, |ui| {
+                    let none = std::iter::once((None, "None"));
+                    for (id, name) in none.chain(files.iter().map(|f| (Some(f.0), f.1))) {
+                        if ui.selectable_label(same == Some(id), name).clicked() {
+                            chosen = Some(id);
+                        }
+                    }
+                });
+                chosen.is_some()
+            });
+        });
+        let Some(chosen) = chosen else {
+            return;
+        };
+        let ops = layers.iter().filter_map(|id| {
+            let layer = *id;
+            if !quads {
+                let sound = chosen;
+                return Some(Op::SetLayerSound { layer, sound });
+            }
+            let mut props = map.layer(layer)?.props.clone();
+            props.image = chosen;
+            Some(Op::SetLayerProps { layer, props })
+        });
+        let ops = ops.collect();
+        let label = if quads { "Edit layers" } else { "Change sound" };
+        self.doc.session.edit_all(label, ops);
     }
 
     /// Gives tile layers the same size and, except for physics, the same color.
@@ -848,7 +908,6 @@ impl Editor {
         self.doc.session.end_group();
     }
 
-    /// Makes game tiles out of those of a layer.
     /// Adds a tile, quads or sound layer at the end of a group.
     pub fn add_design_layer(&mut self, group: Id, name: &str) {
         let map = self.doc.session.map();
@@ -901,6 +960,7 @@ impl Editor {
         self.doc.game_tiles.insert(layer, (index, live));
     }
 
+    /// Makes game tiles out of those of a layer.
     fn game_tile_options(&mut self, ui: &mut Ui, id: Id) {
         use session::game_tiles::CHOICES;
         ui.separator();

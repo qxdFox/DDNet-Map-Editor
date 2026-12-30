@@ -4,7 +4,7 @@
 use crate::app::{Editor, Panel};
 use crate::canvas::{TILE, Transform};
 use crate::quads::rotate;
-use crate::render::{PATHS, Renderer};
+use crate::render::{Renderer, paths};
 use crate::widgets::{is_free, line_width, set_tooltip, snap};
 use ddmap::*;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Vec2};
@@ -28,7 +28,7 @@ pub struct State {
     hot: Option<Handle>,
     /// What is dragged, and whether that rotates it
     drag: Option<(Handle, bool)>,
-    uploaded: Vec<Quad>,
+    uploaded: Vec<Vec<Quad>>,
 }
 
 impl State {
@@ -80,8 +80,16 @@ fn place(quad: &Quad, point: &EnvPoint) -> [f32; 2] {
 impl Editor {
     /// Quads that an envelope moves, either all of them or only those with this envelope
     fn quads_on_paths(&self, only: Option<Id>) -> Vec<(&Quad, &Envelope)> {
+        self.on_paths(self.all_quads(), only)
+    }
+
+    fn on_paths<'a>(
+        &'a self,
+        quads: impl IntoIterator<Item = &'a Quad>,
+        only: Option<Id>,
+    ) -> Vec<(&'a Quad, &'a Envelope)> {
         let map = self.doc.session.map();
-        let quads = self.quads().unwrap_or_default().iter();
+        let quads = quads.into_iter();
         let quads = quads.filter(|q| only.is_none() || q.pos_env == only);
         quads
             .filter_map(|q| Some((q, map.envelope(q.pos_env?)?)))
@@ -150,8 +158,7 @@ impl Editor {
     }
 
     fn drag_path(&mut self, handle: Handle, rotates: bool, at: [f32; 2], turn: f32, free: bool) {
-        let quads = self.quads().unwrap_or_default();
-        let quad = quads.iter().find(|q| q.id == handle.quad);
+        let quad = self.all_quads().find(|q| q.id == handle.quad);
         let envelope = self.doc.session.map().envelope(handle.envelope);
         let (Some(quad), Some(envelope)) = (quad, envelope) else {
             return;
@@ -180,20 +187,21 @@ impl Editor {
 
     /// Has to happen before drawing, like for the brush.
     pub fn upload_paths(&mut self, renderer: &mut Renderer, on_map: bool) {
-        let mut quads = vec![];
+        let mut parts = vec![];
         if let Some(only) = self.shown_paths(on_map) {
             let hot = self.active_path();
-            for (quad, envelope) in self.quads_on_paths(only) {
-                for (i, point) in envelope.points.iter().enumerate() {
-                    let active = hot.is_some_and(|h| h.envelope == envelope.id && h.point == i);
-                    quads.push(moved(quad, point, if active { 0.65 } else { 0.35 }));
+            for (_, quads) in self.quad_layers() {
+                let mut part = vec![];
+                for (quad, envelope) in self.on_paths(quads, only) {
+                    for (i, point) in envelope.points.iter().enumerate() {
+                        let active = hot.is_some_and(|h| h.envelope == envelope.id && h.point == i);
+                        part.push(moved(quad, point, if active { 0.65 } else { 0.35 }));
+                    }
                 }
+                parts.push(part);
             }
         }
-        if self.canvas.paths.uploaded != quads {
-            renderer.upload_quads(PATHS, &quads);
-            self.canvas.paths.uploaded = quads;
-        }
+        renderer.upload_parts(paths, &mut self.canvas.paths.uploaded, &parts);
     }
 
     fn active_path(&self) -> Option<Handle> {
@@ -242,8 +250,9 @@ impl Editor {
                 painter.add(Shape::line(line, stroke));
             }
         }
-        let image = self.selected_layer().and_then(|l| l.props.image);
-        show(renderer.draw_quads(PATHS, image, t.view, None));
+        for (i, (layer, _)) in self.quad_layers().into_iter().enumerate() {
+            show(renderer.draw_quads(paths(i), layer.props.image, t.view, None));
+        }
         let active = self.active_path();
         for (quad, envelope) in &quads {
             for (i, point) in envelope.points.iter().enumerate() {
