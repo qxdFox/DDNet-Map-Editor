@@ -63,7 +63,7 @@ impl KnownSizes {
         files.sort_by_key(|f| std::cmp::Reverse(f.len()));
         files
             .into_par_iter()
-            .by_uniform_blocks(1)
+            .with_max_len(1)
             .for_each(|f| self.measure(f));
     }
 }
@@ -76,7 +76,7 @@ impl Map {
         let layers: Vec<&Layer> = self.layers().collect();
         let mut layers = layers
             .into_par_iter()
-            .by_uniform_blocks(1)
+            .with_max_len(1)
             .map(|layer| {
                 let mut file = Datafile::measuring();
                 let item = self.layer_item(layer, &indices, &mut file);

@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "DDNet Map Editor";
@@ -186,7 +186,10 @@ pub fn load_texture(ctx: &Context, name: &str) -> TextureHandle {
 
 /// Writes to a temporary file first, so that a crash never leaves a broken map behind.
 fn write_map(map: &Map, path: &Path) -> Result<(), String> {
-    let bytes = map.write().map_err(|e| e.to_string())?;
+    // Packing keeps all threads busy, and drawing must not wait for the shared ones.
+    static THREADS: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    let threads = THREADS.get_or_init(|| rayon::ThreadPoolBuilder::new().build().expect("threads"));
+    let bytes = threads.install(|| map.write()).map_err(|e| e.to_string())?;
     let mut name = path.file_name().unwrap_or_default().to_owned();
     // The same file can be saved twice at once.
     static NUMBER: AtomicU64 = AtomicU64::new(0);

@@ -35,8 +35,10 @@ fn uuid_to_ints(uuid: &Uuid) -> Vec<i32> {
         .collect()
 }
 
+/// As small as possible, like DDNet's `map_optimize`. With the default level, which DDNet's editor
+/// uses, big maps get about a tenth bigger.
 fn compress<W: Write>(data: &[u8], out: W) -> std::io::Result<W> {
-    let mut encoder = flate2::write::ZlibEncoder::new(out, flate2::Compression::default());
+    let mut encoder = flate2::write::ZlibEncoder::new(out, flate2::Compression::best());
     encoder.write_all(data)?;
     encoder.finish()
 }
@@ -241,6 +243,8 @@ impl Datafile {
         let compressed: Vec<Vec<u8>> = self
             .data
             .par_iter()
+            // Some are much bigger than others.
+            .with_max_len(1)
             .map(|data| compress(data, Vec::new()))
             .collect::<Result<_, _>>()
             .map_err(|e| Error(format!("Compression failed: {e}")))?;
