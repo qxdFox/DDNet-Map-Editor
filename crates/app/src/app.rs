@@ -3,6 +3,7 @@
 use crate::documents::Document;
 use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
+use crate::map_sizes::MapSizes;
 use crate::render::Renderer;
 use crate::settings::{self, Settings};
 use crate::widgets::*;
@@ -118,6 +119,9 @@ pub struct Editor {
     /// The animation waits while its time is being edited.
     pub hold_time: bool,
     held_mouse: HeldMouse,
+    pub map_sizes: MapSizes,
+    /// What is still being saved in the background, and tells when it is done
+    pub exports: Vec<Receiver<String>>,
 
     pub mode: Mode,
     /// The list has to scroll to what is selected.
@@ -266,6 +270,8 @@ impl Editor {
             picker_pinned: false,
             hold_time: false,
             held_mouse: HeldMouse::default(),
+            map_sizes: MapSizes::default(),
+            exports: vec![],
             mode: Mode::Layers,
             reveal_selected: false,
             focus_search: false,
@@ -732,6 +738,9 @@ impl Editor {
                 let listed = self.found_layers();
                 self.doc.extend_selection(step, &listed);
             }
+            Bind::ExtendUp | Bind::ExtendDown => {
+                self.extend_in_list(if bind == Bind::ExtendUp { -1 } else { 1 });
+            }
             Bind::ModeLeft | Bind::ModeRight => {
                 let step = if bind == Bind::ModeLeft { 2 } else { 1 };
                 let modes = [Mode::Layers, Mode::Images, Mode::Sounds];
@@ -897,6 +906,8 @@ impl eframe::App for Editor {
             self.quit();
         }
         self.shortcuts();
+        self.update_lists();
+        self.update_map_sizes();
         self.update_sound();
         let shows_envelopes = self.show_interface && self.panel == Panel::Envelopes;
         if !shows_envelopes && !self.doc.envelopes.is_idle() {
@@ -932,12 +943,17 @@ impl eframe::App for Editor {
                         (self.panel != Panel::None).then(|| area.cut_bottom(self.panel_height));
                     bars = Some((menu, toolbar, toolbox, status, panel));
                 }
-                let shows_image = self.show_interface
-                    && self.mode == Mode::Images
-                    && self.show_selected_image(ui, area);
-                let mouse = match shows_image {
-                    true => self.hide_canvas(),
-                    false => self.show_canvas(ui, area),
+                // Like in DDNet, the map is only there with the list of layers. Edits that are
+                // still going on, such as rotating, need it.
+                let shows_map = !self.show_interface
+                    || self.mode == Mode::Layers
+                    || self.doc.session.is_editing();
+                let mouse = match shows_map {
+                    true => self.show_canvas(ui, area),
+                    false => {
+                        self.show_selected_image(ui, area);
+                        self.hide_canvas()
+                    }
                 };
                 // Maps can show thousands of numbers, which have a cheaper shadow.
                 let layer = ui.layer_id();

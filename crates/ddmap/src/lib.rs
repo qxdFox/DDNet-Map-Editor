@@ -7,9 +7,11 @@ mod load;
 mod model;
 pub mod runs;
 mod save;
+mod sizes;
 mod tiles;
 
 pub use model::*;
+pub use sizes::{FileSizes, KnownSizes};
 pub use tiles::{BLOCK, Tiles};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

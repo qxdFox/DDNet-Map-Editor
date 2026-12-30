@@ -29,8 +29,8 @@ pub enum Dialog {
     RemoveImages(Vec<Id>),
     /// Which of these files to load for an image
     ImportImage(Id, Vec<PathBuf>),
-    /// A sound that is still used
-    RemoveSound(Id),
+    /// Sounds, of which some are still used
+    RemoveSounds(Vec<Id>),
     /// Whether to start writing on a layer, and at which tile
     TextMode(Id, [i32; 2]),
     ImportSound(Id, Vec<PathBuf>),
@@ -108,6 +108,14 @@ pub fn cut(text: &str, bytes: usize) -> String {
         .char_indices()
         .take_while(|(i, c)| i + c.len_utf8() <= bytes);
     fits.map(|(_, c)| c).collect()
+}
+
+fn ask_to_remove(what: &str, number: usize, used: usize) -> String {
+    match (number, used) {
+        (1, 1) => format!("This {what} is still used by a layer. Remove it anyway?"),
+        (_, 0) => format!("Remove {number} unused {what}s from this map?"),
+        _ => format!("Layers still use {used} of these {number} {what}s. Remove them anyway?"),
+    }
 }
 
 fn border([width, height]: [u32; 2]) -> impl Iterator<Item = [u32; 2]> {
@@ -375,21 +383,17 @@ impl Editor {
                     "Remove"
                 }
                 Dialog::RemoveImages(images) => {
-                    let count = images.len();
-                    ui.label(match images[..] {
-                        [image] if self.is_image_used(image) => {
-                            "This image is still used by a layer. Remove it anyway?".into()
-                        }
-                        _ => format!("Remove {count} unused images from this map?"),
-                    });
+                    let used = images.iter().filter(|i| self.is_image_used(**i)).count();
+                    ui.label(ask_to_remove("image", images.len(), used));
                     "Remove"
                 }
                 Dialog::TextMode(..) => {
                     ui.label("Enable text mode? Pressing letters and numbers on your keyboard will place tiles.");
                     "Enable"
                 }
-                Dialog::RemoveSound(_) => {
-                    ui.label("This sound is still used by a layer. Remove it anyway?");
+                Dialog::RemoveSounds(sounds) => {
+                    let used = sounds.iter().filter(|s| self.is_sound_used(**s)).count();
+                    ui.label(ask_to_remove("sound", sounds.len(), used));
                     "Remove"
                 }
                 Dialog::ImportImage(_, files) | Dialog::ImportSound(_, files) => {
@@ -443,7 +447,7 @@ impl Editor {
                 self.doc.session.end_group();
             }
             Dialog::RemoveImages(images) if confirm => self.remove_images(&images),
-            Dialog::RemoveSound(sound) if confirm => self.remove_sound(sound),
+            Dialog::RemoveSounds(sounds) if confirm => self.remove_sounds(&sounds),
             Dialog::TextMode(layer, at) if confirm => self.write_on(layer, at),
             Dialog::ImportSound(sound, mut files) if confirm => {
                 self.import_sound(sound, files.swap_remove(0));

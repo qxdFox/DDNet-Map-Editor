@@ -3,10 +3,12 @@
 use crate::app::{Editor, Mode};
 use crate::assets;
 use crate::audio;
-use crate::images::{MAX_NAME, list_look, menu_item};
+use crate::images::{MAX_NAME, SELECT_ALL, count, import_result, menu_item};
 use crate::keybinds::Bind;
 use crate::list_search::matches;
+use crate::map_sizes::format_size;
 use crate::panels::popup;
+use crate::picks;
 use crate::tools::{Dialog, cut};
 use crate::widgets::*;
 use ddmap::*;
@@ -21,6 +23,7 @@ enum Action {
     Replace,
     Remove,
     Export,
+    SelectAll,
 }
 
 fn options(ui: &mut Ui, sound: &Sound) -> Option<Action> {
@@ -50,6 +53,31 @@ fn options(ui: &mut Ui, sound: &Sound) -> Option<Action> {
             "Export the sound to a separate file.",
             Action::Export,
         ),
+        ("Select all", SELECT_ALL, Action::SelectAll),
+    ] {
+        if menu_item(ui, text, tooltip) {
+            action = Some(chosen);
+        }
+    }
+    action
+}
+
+fn batch_options(ui: &mut Ui, number: usize) -> Option<Action> {
+    ui.label(format!("{} selected", count(number, "sound")));
+    let mut action = None;
+    for (text, tooltip, chosen) in [
+        (
+            "Re-import",
+            "Re-import the sounds from the mapres folder.",
+            Action::Import,
+        ),
+        ("Remove", "Remove the sounds from the map.", Action::Remove),
+        (
+            "Export",
+            "Export the sounds to separate files in a folder.",
+            Action::Export,
+        ),
+        ("Select all", SELECT_ALL, Action::SelectAll),
     ] {
         if menu_item(ui, text, tooltip) {
             action = Some(chosen);
@@ -75,60 +103,56 @@ impl Editor {
         self.doc.session.map().layers().any(uses)
     }
 
-    /// The sounds in the order of the list, only those that the search finds
-    fn sorted_sounds(&self) -> Vec<&Sound> {
+    /// The sounds in the order of the list, all or only those that the search finds
+    pub fn sorted_sounds(&self, found: bool) -> Vec<&Sound> {
         let filter = &self.doc.filters[Mode::Sounds as usize];
         let mut sounds: Vec<_> = self.doc.session.map().sounds.iter().collect();
-        sounds.retain(|s| matches(&s.name, filter));
+        sounds.retain(|s| !found || matches(&s.name, filter));
         sounds.sort_by(|a, b| a.name.cmp(&b.name));
         sounds
     }
 
-    /// Selects another sound of the list.
-    pub fn step_sound(&mut self, step: i32) {
-        let ids: Vec<Id> = self.sorted_sounds().iter().map(|s| s.id).collect();
-        if let Some(next) = crate::images::step(&ids, self.doc.selected_sound, step) {
-            self.doc.selected_sound = Some(next);
-        }
-    }
-
     pub fn show_sounds(&mut self, ui: &mut Ui) {
         const ROW: f32 = 12.0;
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
         // Without copying the data
-        let sounds: Vec<Sound> = self.sorted_sounds().into_iter().cloned().collect();
-        let mut action = None;
+        let sounds: Vec<Sound> = self.sorted_sounds(true).into_iter().cloned().collect();
+        let ids: Vec<Id> = sounds.iter().map(|s| s.id).collect();
+        let (mut action, mut batch) = (None, None);
         let nothing = sounds.is_empty() && !self.list_filter().is_empty();
-        let title = if nothing { "Nothing found" } else { "Embedded" };
-        ui.vertical_centered(|ui| ui.label(title));
+        list_title(ui, if nothing { "Nothing found" } else { "Embedded" });
         for sound in &sounds {
-            let rect = ui.allocate_space(vec2(width, ROW)).1;
+            let mut rect = ui.allocate_space(vec2(width, ROW + 2.0)).1;
+            rect.set_height(ROW);
             if !self.reveal_selected && !is_row_needed(ui, rect) {
                 continue;
             }
             let used = self.is_sound_used(sound.id);
-            let selected = self.doc.selected_sound == Some(sound.id);
-            if selected && self.reveal_selected {
+            if self.reveal_selected && self.doc.sounds.current() == Some(sound.id) {
                 ui.scroll_to_rect(rect, None);
             }
-            let look = list_look(selected, used, false);
-            let tooltip = match used {
-                true => "Select sound.",
-                false => "Select sound. No layer uses it.",
-            };
-            let button = Button::new(&sound.name, look, tooltip).margin(5.0);
+            let look = picks::look(self.doc.sounds.contains(sound.id), used, false);
+            let button = Button::new(&sound.name, look, "").margin(1.0);
             let response = button.show(ui, rect, ("sound", sound.id));
-            if response.clicked() || response.secondary_clicked() {
-                self.doc.selected_sound = Some(sound.id);
+            if response.hovered() {
+                let problem = if used { "" } else { " No layer uses it." };
+                let size = self.sound_size(&[sound]);
+                let text = format!("Select sound. {} ({size}).{problem}", sound.name);
+                set_tooltip(ui.ctx(), &text);
             }
+            self.doc.sounds.click(ui, &response, sound.id, &ids);
             popup(&response, true, 130.0, |ui| {
-                if let Some(chosen) = options(ui, sound) {
+                let picked = self.doc.sounds.among(&ids).len();
+                if picked > 1 {
+                    batch = batch_options(ui, picked);
+                } else if let Some(chosen) = options(ui, sound) {
                     action = Some((sound, chosen));
                 }
             });
         }
-        ui.add_space(4.0);
+        list_separator(ui);
+        ui.add_space(5.0);
         let rect = ui.allocate_space(vec2(width, ROW)).1;
         let tooltip = "Load a new sound to use in the map.";
         if Button::new("Add sound", Look::Normal, tooltip)
@@ -140,6 +164,66 @@ impl Editor {
         }
         if let Some((sound, action)) = action {
             self.change_sound(sound, action);
+        }
+        if let Some(action) = batch {
+            let picked: Vec<Sound> = sounds
+                .into_iter()
+                .filter(|s| self.doc.sounds.contains(s.id))
+                .collect();
+            self.change_sounds(picked, action);
+        }
+    }
+
+    fn change_sounds(&mut self, sounds: Vec<Sound>, action: Action) {
+        match action {
+            // These are only for a single one.
+            Action::Name(_) | Action::Replace => {}
+            Action::Import => {
+                self.doc.session.begin_group("Re-import sounds");
+                let mut problems = vec![];
+                for sound in &sounds {
+                    let mut files = assets::find_mapres(&format!("{}.opus", sound.name));
+                    let result = match files.len() {
+                        0 => Err("is not in the mapres folder".into()),
+                        1 => self.load_sound_again(sound.id, &files.remove(0)),
+                        _ => Err("is there several times, so choose one for it alone".into()),
+                    };
+                    problems.extend(result.err().map(|e| format!("'{}' {e}", sound.name)));
+                }
+                self.doc.session.end_group();
+                self.notify(import_result(sounds.len(), "sound", &problems));
+            }
+            Action::Remove => {
+                let ids: Vec<Id> = sounds.iter().map(|s| s.id).collect();
+                match ids.iter().any(|id| self.is_sound_used(*id)) {
+                    true => self.dialog = Some(Dialog::RemoveSounds(ids)),
+                    false => self.remove_sounds(&ids),
+                }
+            }
+            Action::Export => {
+                let Some(folder) = assets::choose_target_folder() else {
+                    return;
+                };
+                let files = sounds.into_iter().map(|s| (s.name, s.data)).collect();
+                let encode = |data: Arc<Vec<u8>>| Ok(data.to_vec());
+                let export = assets::export(&self.ctx, folder, "opus", files, encode);
+                self.exports.push(export);
+            }
+            Action::SelectAll => self.select_all_sounds(),
+        }
+    }
+
+    fn select_all_sounds(&mut self) {
+        let ids: Vec<Id> = self.sorted_sounds(true).iter().map(|s| s.id).collect();
+        self.doc.sounds.select_all(&ids);
+    }
+
+    /// How much of the map file the selected sounds take up
+    fn sound_size(&self, sounds: &[&Sound]) -> String {
+        let sizes: Option<usize> = sounds.iter().map(|s| self.map_sizes.get(&s.data)).sum();
+        match sizes {
+            Some(size) => format!("{} in the map file", format_size(size)),
+            None => "measuring...".into(),
         }
     }
 
@@ -174,9 +258,10 @@ impl Editor {
                 }
             }
             Action::Remove => match self.is_sound_used(sound) {
-                true => self.dialog = Some(Dialog::RemoveSound(sound)),
-                false => self.remove_sound(sound),
+                true => self.dialog = Some(Dialog::RemoveSounds(vec![sound])),
+                false => self.remove_sounds(&[sound]),
             },
+            Action::SelectAll => self.select_all_sounds(),
             Action::Export => {
                 let name = format!("{}.opus", old.name);
                 let Some(path) = assets::choose_target("Opus sounds", "opus", &name) else {
@@ -190,25 +275,33 @@ impl Editor {
         }
     }
 
-    pub fn remove_sound(&mut self, sound: Id) {
-        self.doc
-            .session
-            .edit("Remove sound", Op::RemoveSound(sound));
+    pub fn remove_sounds(&mut self, sounds: &[Id]) {
+        self.doc.session.begin_group(match sounds.len() {
+            1 => "Remove sound",
+            _ => "Remove sounds",
+        });
+        for id in sounds {
+            self.doc.session.edit("Remove sound", Op::RemoveSound(*id));
+        }
+        self.doc.session.end_group();
     }
 
     /// Loads the file of a sound again.
     pub fn import_sound(&mut self, id: Id, path: PathBuf) {
+        if let Err(e) = self.load_sound_again(id, &path) {
+            self.notify(format!("The sound {e}"));
+        }
+    }
+
+    fn load_sound_again(&mut self, id: Id, path: &Path) -> Result<(), String> {
         let mut sounds = self.doc.session.map().sounds.iter();
         let Some(old) = sounds.find(|s| s.id == id).cloned() else {
-            return;
+            return Ok(());
         };
-        match load(&path) {
-            Ok(data) => {
-                let op = Op::SetSound(Box::new(Sound { data, ..old }));
-                self.doc.session.edit("Re-import sound", op);
-            }
-            Err(e) => self.notify(format!("Could not load the sound: {e}")),
-        }
+        let data = load(path).map_err(|e| format!("could not be loaded: {e}"))?;
+        let op = Op::SetSound(Box::new(Sound { data, ..old }));
+        self.doc.session.edit("Re-import sound", op);
+        Ok(())
     }
 
     /// Asks for a sound whose name no other than `except` has.
@@ -244,7 +337,7 @@ impl Editor {
         let sound = Box::new(sound);
         let op = Op::InsertSound { index, sound };
         if self.doc.session.edit("Add sound", op) {
-            self.doc.selected_sound = Some(id);
+            self.doc.sounds.select(id);
         }
     }
 
@@ -253,7 +346,7 @@ impl Editor {
         let sounds = &self.doc.session.map().sounds;
         let selected = sounds
             .iter()
-            .find(|s| Some(s.id) == self.doc.selected_sound);
+            .find(|s| Some(s.id) == self.doc.sounds.current());
         let selected = selected.map(|s| s.data.clone());
         // Maps without a selected sound do not cost anything.
         self.player.load(selected.as_ref());
@@ -281,7 +374,7 @@ impl Editor {
     /// Play, stop and the position in the selected sound
     pub fn show_sound_controls(&mut self, ui: &mut Ui, mut bar: Rect) {
         let mut sounds = self.doc.session.map().sounds.iter();
-        if !sounds.any(|s| Some(s.id) == self.doc.selected_sound) {
+        if !sounds.any(|s| Some(s.id) == self.doc.sounds.current()) {
             return;
         }
         let mut button = |icon, tooltip| {
@@ -306,6 +399,8 @@ impl Editor {
         }
         bar.cut_left(3.0);
         const ROUND: f32 = 5.0;
+        let mut rest = bar;
+        rest.cut_left(210.0);
         let bar = bar.cut_left(bar.width().min(200.0)).shrink2(vec2(0.0, 2.5));
         let response = ui.interact(bar, ui.id().with("seek"), Sense::click_and_drag());
         if response.hovered() {
@@ -330,6 +425,25 @@ impl Editor {
         let font = FontId::proportional(bar.height() * 0.6);
         let center = Align2::CENTER_CENTER;
         painter.text(bar.center(), center, text, font, Color32::WHITE);
+
+        let picked = self.sorted_sounds(true);
+        let mut picked: Vec<_> = picked
+            .into_iter()
+            .filter(|s| self.doc.sounds.contains(s.id))
+            .collect();
+        if picked.len() < 2 {
+            let current = self.doc.session.map().sounds.iter();
+            picked = current
+                .filter(|s| Some(s.id) == self.doc.sounds.current())
+                .collect();
+        }
+        let mut text = self.sound_size(&picked);
+        if picked.len() > 1 {
+            text = format!("{},  {text}", count(picked.len(), "sound"));
+        }
+        let font = FontId::proportional(12.0);
+        let left = Align2::LEFT_CENTER;
+        painter.text(rest.left_center(), left, text, font, Color32::WHITE);
     }
 }
 

@@ -43,6 +43,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Ctrl + P | Find an action by typing a part of its name |
 | Ctrl + Space | Keep the tile picker open |
 | Ctrl + F | Search in the list of layers, images or sounds. With a brush of tele, switch or tune tiles: give them numbers that are not used yet |
+| Ctrl + click, Shift + click, Shift + Up or Down | In the list of images or sounds: select several, for example to export or remove them together |
 | Ctrl + Z, Ctrl + Y | Undo, redo |
 | Ctrl + S, Shift + Ctrl + S, Ctrl + O, Ctrl + N | Save, save as, open, new |
 | Shift + Ctrl + Alt + S | Save a copy, and keep working on the old file |

@@ -2,6 +2,7 @@
 
 use crate::app::Editor;
 use crate::camera::Camera;
+use crate::picks::Picks;
 use crate::render::Buffers;
 use ddmap::{Id, Map, TilesKind};
 use eframe::egui::Popup;
@@ -28,8 +29,8 @@ pub struct Document {
     pub selected: Option<Id>,
     /// All selected layers, if several are and the first one is `selected`
     selection: Vec<Id>,
-    pub selected_image: Option<Id>,
-    pub selected_sound: Option<Id>,
+    pub images: Picks,
+    pub sounds: Picks,
     /// Hidden groups and layers, only on this computer
     pub hidden: HashSet<Id>,
     pub collapsed: HashSet<Id>,
@@ -67,8 +68,8 @@ impl Document {
             camera: Camera::default(),
             selected: None,
             selection: vec![],
-            selected_image: None,
-            selected_sound: None,
+            images: Picks::default(),
+            sounds: Picks::default(),
             hidden: HashSet::new(),
             collapsed: HashSet::new(),
             filters: Default::default(),

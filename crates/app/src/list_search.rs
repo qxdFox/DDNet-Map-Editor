@@ -2,6 +2,7 @@
 
 use crate::app::{Editor, Mode};
 use crate::keybinds::Bind;
+use crate::picks::Picks;
 use crate::widgets::{Button, Corners, Cut, Look, icon, set_tooltip};
 use ddmap::*;
 use eframe::egui::text::{CCursor, CCursorRange};
@@ -9,6 +10,7 @@ use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
     Align2, Color32, FontFamily, FontId, Id as WidgetId, Key, Margin, Modifiers, Rect, TextEdit, Ui,
 };
+use std::sync::mpsc::TryRecvError;
 
 /// Whether a text contains all words of a search, in any order and case
 pub fn matches(text: &str, search: &str) -> bool {
@@ -72,10 +74,69 @@ impl Editor {
                     self.doc.select_layers(vec![next]);
                 }
             }
-            Mode::Images => self.step_image(step),
-            Mode::Sounds => self.step_sound(step),
+            Mode::Images | Mode::Sounds => {
+                let listed = self.listed();
+                if let Some(picks) = self.picks() {
+                    if let Some(next) = picks.next(step, &listed) {
+                        picks.select(next);
+                    }
+                }
+            }
         }
         self.reveal_selected = true;
+    }
+
+    /// Also selects the next image or sound.
+    pub fn extend_in_list(&mut self, step: i32) {
+        let listed = self.listed();
+        if let Some(picks) = self.picks() {
+            if let Some(next) = picks.next(step, &listed) {
+                picks.extend_to(next, &listed);
+            }
+        }
+        self.reveal_selected = true;
+    }
+
+    fn picks(&mut self) -> Option<&mut Picks> {
+        match self.mode {
+            Mode::Layers => None,
+            Mode::Images => Some(&mut self.doc.images),
+            Mode::Sounds => Some(&mut self.doc.sounds),
+        }
+    }
+
+    /// The images or sounds that the list shows
+    fn listed(&self) -> Vec<Id> {
+        match self.mode {
+            Mode::Layers => vec![],
+            Mode::Images => self.sorted_images(true).iter().map(|i| i.id).collect(),
+            Mode::Sounds => self.sorted_sounds(true).iter().map(|s| s.id).collect(),
+        }
+    }
+
+    /// Selects the first image or sound if none is, also after others removed it.
+    pub fn update_lists(&mut self) {
+        match self.mode {
+            Mode::Layers => {}
+            Mode::Images => {
+                let ids: Vec<Id> = self.sorted_images(false).iter().map(|i| i.id).collect();
+                self.doc.images.update(&ids);
+            }
+            Mode::Sounds => {
+                let ids: Vec<Id> = self.sorted_sounds(false).iter().map(|s| s.id).collect();
+                self.doc.sounds.update(&ids);
+            }
+        }
+        for i in (0..self.exports.len()).rev() {
+            match self.exports[i].try_recv() {
+                Ok(text) => {
+                    self.exports.remove(i);
+                    self.notify(text);
+                }
+                Err(TryRecvError::Disconnected) => drop(self.exports.remove(i)),
+                Err(TryRecvError::Empty) => {}
+            }
+        }
     }
 
     pub fn show_search(&mut self, ui: &mut Ui, mut rect: Rect) {

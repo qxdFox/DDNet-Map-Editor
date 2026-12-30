@@ -25,12 +25,35 @@ pub struct Item {
 pub struct Datafile {
     items: BTreeMap<u16, Vec<Item>>,
     pub data: Vec<Vec<u8>>,
+    /// The compressed size of all data, if only that is of interest
+    measured: Option<usize>,
 }
 
 fn uuid_to_ints(uuid: &Uuid) -> Vec<i32> {
     uuid.chunks_exact(4)
         .map(|c| i32::from_be_bytes(c.try_into().unwrap()))
         .collect()
+}
+
+fn compress<W: Write>(data: &[u8], out: W) -> std::io::Result<W> {
+    let mut encoder = flate2::write::ZlibEncoder::new(out, flate2::Compression::default());
+    encoder.write_all(data)?;
+    encoder.finish()
+}
+
+/// How much space data takes up in a file
+pub fn compressed_size(data: &[u8]) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+            self.0 += part.len();
+            Ok(part.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    compress(data, Count(0)).map_or(0, |count| count.0)
 }
 
 impl Datafile {
@@ -67,9 +90,52 @@ impl Datafile {
         self.add_item(item_type, id, data);
     }
 
+    /// Only for its size: keeps nothing of the data but how much space it takes up.
+    pub fn measuring() -> Self {
+        Self {
+            measured: Some(0),
+            ..Self::default()
+        }
+    }
+
     pub fn add_data(&mut self, data: Vec<u8>) -> i32 {
+        if self.measured.is_some() {
+            return self.add_measured(compressed_size(&data));
+        }
         self.data.push(data);
         self.data.len() as i32 - 1
+    }
+
+    pub fn add_measured(&mut self, size: usize) -> i32 {
+        *self.measured.get_or_insert(0) += size;
+        self.data.push(vec![]);
+        self.data.len() as i32 - 1
+    }
+
+    /// Adds the data of another file that is measured.
+    pub fn append_measured(&mut self, other: Self) {
+        *self.measured.get_or_insert(0) += other.measured.unwrap_or(0);
+        self.data.extend(other.data);
+    }
+
+    fn num_items(&self) -> usize {
+        self.items.values().map(Vec::len).sum()
+    }
+
+    fn item_size(&self) -> usize {
+        let items = self.items.values().flatten();
+        items.map(|i| 8 + i.data.len() * 4).sum()
+    }
+
+    /// The size of everything before the data
+    fn head_size(&self) -> usize {
+        let tables = self.items.len() * 12 + self.num_items() * 4 + self.data.len() * 8;
+        HEADER_SIZE + tables + self.item_size()
+    }
+
+    /// The size of the whole file, if it is measured
+    pub fn measured_size(&self) -> usize {
+        self.head_size() + self.measured.unwrap_or(0)
     }
 
     pub fn parse(file: &[u8]) -> Result<Self, Error> {
@@ -164,31 +230,24 @@ impl Datafile {
                 Ok(out)
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        Ok(Self { items, data })
+        Ok(Self {
+            items,
+            data,
+            measured: None,
+        })
     }
 
     pub fn write(&self) -> Result<Vec<u8>, Error> {
         let compressed: Vec<Vec<u8>> = self
             .data
             .par_iter()
-            .map(|data| {
-                let mut encoder =
-                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-                encoder.write_all(data).and_then(|_| encoder.finish())
-            })
+            .map(|data| compress(data, Vec::new()))
             .collect::<Result<_, _>>()
             .map_err(|e| Error(format!("Compression failed: {e}")))?;
 
-        let num_items: usize = self.items.values().map(Vec::len).sum();
-        let item_size: usize = self
-            .items
-            .values()
-            .flatten()
-            .map(|i| 8 + i.data.len() * 4)
-            .sum();
+        let (num_items, item_size) = (self.num_items(), self.item_size());
         let data_size: usize = compressed.iter().map(Vec::len).sum();
-        let swap_len =
-            HEADER_SIZE + self.items.len() * 12 + num_items * 4 + self.data.len() * 8 + item_size;
+        let swap_len = self.head_size();
         let file_size = swap_len + data_size;
         if file_size > i32::MAX as usize {
             return err("Map is too large to be saved");

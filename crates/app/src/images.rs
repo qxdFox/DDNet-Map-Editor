@@ -2,17 +2,20 @@
 
 use crate::app::{Editor, Mode};
 use crate::assets::{self, Pixels};
+use crate::canvas::checker_colors;
 use crate::envelope_panel::checker;
 use crate::list_search::matches;
+use crate::map_sizes::format_size;
 use crate::panels::popup;
+use crate::picks;
 use crate::tools::{Dialog, cut};
 use crate::widgets::*;
 use ddmap::*;
 use eframe::egui::{
-    Align2, Color32, ColorImage, Id as UiId, Rect, TextEdit, TextureHandle, Ui, pos2, vec2,
+    Align2, Color32, ColorImage, FontId, Id as UiId, Rect, TextEdit, TextureHandle, Ui, pos2, vec2,
 };
 use session::Op;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Images that every client has, also very old ones, so maps only contain their names
@@ -60,17 +63,6 @@ pub fn is_standard(name: &str) -> bool {
 
 pub fn fits_tiles(image: &Image) -> bool {
     image.width % TILES == 0 && image.height % TILES == 0
-}
-
-/// How something in the list looks, with the colors of DDNet
-pub fn list_look(selected: bool, used: bool, should_be_embedded: bool) -> Look {
-    match (selected, used) {
-        (true, true) => Look::Selected,
-        (false, true) if should_be_embedded => Look::Color(Color32::from_rgb(220, 0, 0)),
-        (false, true) => Look::Normal,
-        (true, false) => Look::Color(Color32::from_rgb(170, 0, 170)),
-        (false, false) => Look::Color(Color32::from_rgb(30, 30, 170)),
-    }
 }
 
 /// Gives invisible pixels next to visible ones the same color, as they are blended with each
@@ -133,6 +125,24 @@ enum Action {
     Replace,
     Remove,
     Export,
+    SelectAll,
+}
+
+/// What was chosen for several images
+enum BatchAction {
+    External(bool),
+    Import,
+    Remove,
+    Export,
+    SelectAll,
+}
+
+/// How many there are of something
+pub fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        _ => format!("{number} {what}s"),
+    }
 }
 
 /// A button over the whole width that closes the popup
@@ -190,7 +200,69 @@ fn options(ui: &mut Ui, image: &Image) -> Option<Action> {
         let tooltip = "Export the image to a separate file.";
         item("Export", tooltip, Action::Export);
     }
+    item("Select all", SELECT_ALL, Action::SelectAll);
     action
+}
+
+pub const SELECT_ALL: &str =
+    "Select everything in this list. Ctrl + click selects single ones, shift + click a range.";
+
+fn batch_options(ui: &mut Ui, images: &[&Image]) -> Option<BatchAction> {
+    ui.label(format!("{} selected", count(images.len(), "image")));
+    let number = |wanted: fn(&Image) -> bool| images.iter().filter(|i| wanted(i)).count();
+    let mut action = None;
+    let mut item = |number: usize, text: &str, tooltip, then| {
+        // Tells when it is not for all of them.
+        let text = match number == images.len() {
+            true => text.to_owned(),
+            false => format!("{text} ({number})"),
+        };
+        if number > 0 && menu_item(ui, &text, tooltip) {
+            action = Some(then);
+        }
+    };
+    let tooltip = "Embed the images into the map file.";
+    let external = number(can_embed);
+    item(external, "Embed", tooltip, BatchAction::External(false));
+    let tooltip = "Remove the images that every client has from the map file.";
+    let standard = number(can_be_external);
+    item(
+        standard,
+        "Make external",
+        tooltip,
+        BatchAction::External(true),
+    );
+    let tooltip = "Re-import the images from the mapres folder.";
+    item(images.len(), "Re-import", tooltip, BatchAction::Import);
+    let tooltip = "Remove the images from the map.";
+    item(images.len(), "Remove", tooltip, BatchAction::Remove);
+    let tooltip = "Export the images to separate files in a folder.";
+    let embedded = number(|i| !i.external && i.pixels.is_some());
+    item(embedded, "Export", tooltip, BatchAction::Export);
+    item(
+        images.len(),
+        "Select all",
+        SELECT_ALL,
+        BatchAction::SelectAll,
+    );
+    action
+}
+
+fn can_embed(image: &Image) -> bool {
+    image.external && image.pixels.is_some()
+}
+
+fn can_be_external(image: &Image) -> bool {
+    !image.external && is_standard(&image.name)
+}
+
+fn encode((width, height, pixels): (u32, u32, Arc<Vec<u8>>)) -> Result<Vec<u8>, String> {
+    let mut file = std::io::Cursor::new(vec![]);
+    let color = image::ColorType::Rgba8;
+    let format = image::ImageFormat::Png;
+    image::write_buffer_with_format(&mut file, &pixels, width, height, color, format)
+        .map_err(|e| e.to_string())?;
+    Ok(file.into_inner())
 }
 
 impl Editor {
@@ -203,71 +275,72 @@ impl Editor {
         layers.any(|l| l.props.image == Some(id))
     }
 
-    /// The images in the order of the list: embedded ones first, then by name. Only those that
-    /// the search finds.
-    fn sorted_images(&self) -> Vec<&Image> {
+    /// The images in the order of the list: embedded ones first, then by name. All of them, or
+    /// only those that the search finds.
+    pub fn sorted_images(&self, found: bool) -> Vec<&Image> {
         let filter = &self.doc.filters[Mode::Images as usize];
         let mut images: Vec<_> = self.doc.session.map().images.iter().collect();
-        images.retain(|i| matches(&i.name, filter));
+        images.retain(|i| !found || matches(&i.name, filter));
         images.sort_by(|a, b| (a.external, &a.name).cmp(&(b.external, &b.name)));
         images
     }
 
-    /// Selects another image of the list.
-    pub fn step_image(&mut self, step: i32) {
-        let ids: Vec<Id> = self.sorted_images().iter().map(|i| i.id).collect();
-        if let Some(next) = crate::images::step(&ids, self.doc.selected_image, step) {
-            self.doc.selected_image = Some(next);
-        }
-    }
-
     pub fn show_images(&mut self, ui: &mut Ui) {
         const ROW: f32 = 12.0;
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
         // Without copying any pixels
-        let images: Vec<Image> = self.sorted_images().into_iter().cloned().collect();
-        let mut action = None;
+        let images: Vec<Image> = self.sorted_images(true).into_iter().cloned().collect();
+        let ids: Vec<Id> = images.iter().map(|i| i.id).collect();
+        let (mut action, mut batch) = (None, None);
         let searching = !self.list_filter().is_empty();
         if searching && images.is_empty() {
-            ui.vertical_centered(|ui| ui.label("Nothing found"));
+            list_title(ui, "Nothing found");
         }
         for external in [false, true] {
             if searching && !images.iter().any(|i| i.external == external) {
                 continue;
             }
-            ui.vertical_centered(|ui| ui.label(if external { "External" } else { "Embedded" }));
+            list_title(ui, if external { "External" } else { "Embedded" });
             for image in images.iter().filter(|i| i.external == external) {
-                let rect = ui.allocate_space(vec2(width, ROW)).1;
+                let mut rect = ui.allocate_space(vec2(width, ROW + 2.0)).1;
+                rect.set_height(ROW);
                 if !self.reveal_selected && !is_row_needed(ui, rect) {
                     continue;
                 }
                 let used = self.is_image_used(image.id);
                 let missing = external && !is_standard(&image.name);
-                let selected = self.doc.selected_image == Some(image.id);
-                let look = list_look(selected, used, missing);
-                let tooltip = match (used, missing) {
-                    (false, _) => "Select image. No layer uses it.",
-                    (_, true) => "Select image. It should be embedded, as not everybody has it.",
-                    _ => "Select image.",
-                };
-                if selected && self.reveal_selected {
+                let selected = self.doc.images.contains(image.id);
+                if self.reveal_selected && self.doc.images.current() == Some(image.id) {
                     ui.scroll_to_rect(rect, None);
                 }
-                let button = Button::new(&image.name, look, tooltip).margin(5.0);
+                let look = picks::look(selected, used, missing);
+                let button = Button::new(&image.name, look, "").margin(1.0);
                 let response = button.show(ui, rect, ("image", image.id));
-                if response.clicked() || response.secondary_clicked() {
-                    self.doc.selected_image = Some(image.id);
+                if response.hovered() {
+                    let problem = match (used, missing) {
+                        (false, _) => " No layer uses it.",
+                        (_, true) => " It should be embedded, as not everybody has it.",
+                        _ => "",
+                    };
+                    let size = self.size_in_file(&[image]);
+                    let text = format!("Select image. {} ({size}).{problem}", image.name);
+                    set_tooltip(ui.ctx(), &text);
                 }
+                self.doc.images.click(ui, &response, image.id, &ids);
                 popup(&response, true, 130.0, |ui| {
-                    if let Some(chosen) = options(ui, image) {
+                    let picked = images.iter().filter(|i| self.doc.images.contains(i.id));
+                    let picked: Vec<&Image> = picked.collect();
+                    if picked.len() > 1 {
+                        batch = batch_options(ui, &picked);
+                    } else if let Some(chosen) = options(ui, image) {
                         action = Some((image, chosen));
                     }
                 });
-                response.on_hover_ui(|ui| preview(ui, image));
             }
-            ui.add_space(4.0);
+            list_separator(ui);
         }
+        ui.add_space(5.0);
         let rect = ui.allocate_space(vec2(width, ROW)).1;
         let button = Button::new("Add image", Look::Normal, "Load a PNG image into the map.");
         if button.show(ui, rect, "add").clicked() {
@@ -277,6 +350,109 @@ impl Editor {
         if let Some((image, action)) = action {
             self.change_image(image, action);
         }
+        if let Some(action) = batch {
+            let picked: Vec<Image> = images
+                .into_iter()
+                .filter(|i| self.doc.images.contains(i.id))
+                .collect();
+            self.change_images(&picked, action);
+        }
+    }
+
+    /// The size of an image and how much of the map file it takes up, in the toolbar
+    pub fn show_image_size(&self, ui: &Ui, bar: Rect) {
+        let images = self.sorted_images(true);
+        let mut images: Vec<_> = images
+            .into_iter()
+            .filter(|i| self.doc.images.contains(i.id))
+            .collect();
+        if images.len() < 2 {
+            let current = self.doc.images.current().and_then(|id| self.image(id));
+            images = current.into_iter().collect();
+        }
+        let size = match images[..] {
+            [] => return,
+            [image] => format!("Size: {} × {}", image.width, image.height),
+            _ => count(images.len(), "image"),
+        };
+        let text = format!("{size},  {}", self.size_in_file(&images));
+        let font = FontId::proportional(12.0);
+        let left = Align2::LEFT_CENTER;
+        ui.painter()
+            .text(bar.left_center(), left, text, font, Color32::WHITE);
+    }
+
+    fn size_in_file(&self, images: &[&Image]) -> String {
+        let embedded = images.iter().filter(|i| !i.external);
+        let embedded: Vec<_> = embedded.filter_map(|i| i.pixels.as_ref()).collect();
+        if embedded.is_empty() {
+            return "not in the map file".into();
+        }
+        let sizes: Option<usize> = embedded.iter().map(|p| self.map_sizes.get(p)).sum();
+        match sizes {
+            Some(size) => format!("{} in the map file", format_size(size)),
+            None => "measuring...".into(),
+        }
+    }
+
+    fn change_images(&mut self, images: &[Image], action: BatchAction) {
+        match action {
+            BatchAction::External(external) => {
+                let wanted = if external { can_be_external } else { can_embed };
+                self.doc.session.begin_group(match external {
+                    true => "Make images external",
+                    false => "Embed images",
+                });
+                for image in images.iter().filter(|i| wanted(i)) {
+                    let op = Op::SetImageProps {
+                        image: image.id,
+                        name: image.name.clone(),
+                        external,
+                    };
+                    self.doc.session.edit("Change image", op);
+                }
+                self.doc.session.end_group();
+            }
+            BatchAction::Import => {
+                self.doc.session.begin_group("Re-import images");
+                let mut problems = vec![];
+                for image in images {
+                    let mut files = assets::find_mapres(&format!("{}.png", image.name));
+                    let result = match files.len() {
+                        0 => Err("is not in the mapres folder".into()),
+                        1 => self.load_image_again(image.id, &files.remove(0)),
+                        _ => Err("is there several times, so choose one for it alone".into()),
+                    };
+                    problems.extend(result.err().map(|e| format!("'{}' {e}", image.name)));
+                }
+                self.doc.session.end_group();
+                self.notify(import_result(images.len(), "image", &problems));
+            }
+            BatchAction::Remove => {
+                let ids: Vec<Id> = images.iter().map(|i| i.id).collect();
+                match ids.iter().any(|id| self.is_image_used(*id)) {
+                    true => self.dialog = Some(Dialog::RemoveImages(ids)),
+                    false => self.remove_images(&ids),
+                }
+            }
+            BatchAction::Export => {
+                let Some(folder) = assets::choose_target_folder() else {
+                    return;
+                };
+                let files = images.iter().filter(|i| !i.external).filter_map(|i| {
+                    let content = (i.width, i.height, i.pixels.clone()?);
+                    Some((i.name.clone(), content))
+                });
+                let export = assets::export(&self.ctx, folder, "png", files.collect(), encode);
+                self.exports.push(export);
+            }
+            BatchAction::SelectAll => self.select_all_images(),
+        }
+    }
+
+    fn select_all_images(&mut self) {
+        let ids: Vec<Id> = self.sorted_images(true).iter().map(|i| i.id).collect();
+        self.doc.images.select_all(&ids);
     }
 
     fn change_image(&mut self, image: &Image, action: Action) {
@@ -316,7 +492,11 @@ impl Editor {
             Action::Replace => {
                 if let Some((name, pixels)) = self.choose_image(Some(image.id)) {
                     let new = create(image.id, name, pixels);
-                    self.set_image("Replace image", new);
+                    if !self.can_replace_image(&new) {
+                        return self.notify_unsuitable();
+                    }
+                    let op = Op::SetImage(Box::new(new));
+                    self.doc.session.edit("Replace image", op);
                 }
             }
             Action::Remove => {
@@ -326,6 +506,7 @@ impl Editor {
                     false => self.remove_images(&images),
                 }
             }
+            Action::SelectAll => self.select_all_images(),
             Action::Export => {
                 let Some(pixels) = &image.pixels else {
                     return self.notify("The image has no data that could be saved.".into());
@@ -348,24 +529,29 @@ impl Editor {
 
     /// Loads the file of an image again. It stays embedded or external.
     pub fn import_image(&mut self, id: Id, path: PathBuf) {
-        let Some(old) = self.image(id) else { return };
-        let (name, external) = (old.name.clone(), old.external);
-        match assets::load_pixels(&path) {
-            Ok(pixels) => {
-                let new = create(id, name, pixels);
-                self.set_image("Re-import image", Image { external, ..new });
-            }
-            Err(e) => self.notify(format!("Could not load the image: {e}")),
+        if let Err(e) = self.load_image_again(id, &path) {
+            self.notify(format!("The image {e}"));
         }
     }
 
-    fn set_image(&mut self, label: &str, image: Image) {
-        let on_tiles = |l: &Layer| l.props.image == Some(image.id) && l.tiles().is_some();
-        let on_tiles = self.doc.session.map().layers().any(on_tiles);
-        if on_tiles && !fits_tiles(&image) {
-            return self.notify_unsuitable();
+    fn load_image_again(&mut self, id: Id, path: &Path) -> Result<(), String> {
+        let Some(old) = self.image(id) else {
+            return Ok(());
+        };
+        let (name, external) = (old.name.clone(), old.external);
+        let pixels = assets::load_pixels(path).map_err(|e| format!("could not be loaded: {e}"))?;
+        let new = create(id, name, pixels);
+        if !self.can_replace_image(&new) {
+            return Err("has a size that does not fit its tile layers".into());
         }
-        self.doc.session.edit(label, Op::SetImage(Box::new(image)));
+        let op = Op::SetImage(Box::new(Image { external, ..new }));
+        self.doc.session.edit("Re-import image", op);
+        Ok(())
+    }
+
+    fn can_replace_image(&self, image: &Image) -> bool {
+        let on_tiles = |l: &Layer| l.props.image == Some(image.id) && l.tiles().is_some();
+        fits_tiles(image) || !self.doc.session.map().layers().any(on_tiles)
     }
 
     pub fn notify_unsuitable(&mut self) {
@@ -376,7 +562,7 @@ impl Editor {
     pub fn remove_images(&mut self, images: &[Id]) {
         self.doc.session.begin_group(match images.len() {
             1 => "Remove image",
-            _ => "Remove unused images",
+            _ => "Remove images",
         });
         for id in images {
             self.doc.session.edit("Remove image", Op::RemoveImage(*id));
@@ -415,38 +601,40 @@ impl Editor {
         let (id, index) = (image.id, self.doc.session.map().images.len() as u32);
         let op = Op::InsertImage { index, image };
         match self.doc.session.edit("Add image", op) {
-            true => self.doc.selected_image = Some(id),
+            true => self.doc.images.select(id),
             false => self.notify(format!("A map can have at most {MAX_IMAGES} images")),
         }
     }
 
-    /// Shows the selected image in the place of the map. Returns whether there is one.
-    pub fn show_selected_image(&mut self, ui: &mut Ui, area: Rect) -> bool {
-        let selected = self.doc.selected_image.and_then(|id| self.image(id));
-        // Edits that are still going on, such as rotating, need the map.
-        if self.doc.session.is_editing() {
-            return false;
+    /// Shows the selected image in the place of the map, or only the background without one.
+    pub fn show_selected_image(&mut self, ui: &mut Ui, area: Rect) {
+        let shades = checker_colors(self.settings.dark_mode).map(|c| c.r());
+        checker(&ui.painter_at(area), area, 16.0, shades);
+        if self.mode != Mode::Images {
+            return;
         }
-        let Some(image) = selected else { return false };
-        checker(&ui.painter_at(area), area, 16.0, [150, 180]);
+        let current = self.doc.images.current();
+        let Some(image) = current.and_then(|id| self.image(id)) else {
+            return;
+        };
         match texture(ui, image, "shown") {
             Ok(texture) => {
+                // As big as a square with the shorter side of the area
                 let area = area.shrink(10.0);
                 let size = texture.size_vec2();
-                let size = size * (area.size() / size).min_elem();
+                let size = size * (area.size().min_elem() / size.max_elem());
                 let rect = Rect::from_min_size(area.min, size);
                 let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 ui.painter()
                     .image(texture.id(), rect, whole, Color32::WHITE);
             }
             Err(text) => {
-                let font = eframe::egui::FontId::proportional(10.0);
+                let font = FontId::proportional(10.0);
                 let color = Color32::WHITE;
                 ui.painter()
                     .text(area.center(), Align2::CENTER_CENTER, text, font, color);
             }
         }
-        true
     }
 }
 
@@ -473,14 +661,16 @@ fn texture(ui: &Ui, image: &Image, purpose: &str) -> Result<TextureHandle, &'sta
     Ok(texture)
 }
 
-fn preview(ui: &mut Ui, image: &Image) {
-    ui.label(format!("{}x{}", image.width, image.height));
-    match texture(ui, image, "preview") {
-        Ok(texture) => {
-            let shown = eframe::egui::Image::new(&texture);
-            ui.add(shown.max_size(vec2(256.0, 256.0)));
+/// What to tell after loading several files again
+pub fn import_result(number: usize, what: &str, problems: &[String]) -> String {
+    let loaded = count(number - problems.len(), what);
+    match problems {
+        [] => format!("Re-imported {loaded}."),
+        [problem] => format!("Re-imported {loaded}. {problem}."),
+        [first, ..] => {
+            let others = problems.len() - 1;
+            format!("Re-imported {loaded}. {first}, and {others} more could not be imported.")
         }
-        Err(text) => drop(ui.label(text)),
     }
 }
 

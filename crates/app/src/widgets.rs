@@ -47,6 +47,11 @@ pub enum Look {
     DimSelected,
     Good,
     Disabled,
+    /// Images and sounds that no layer uses
+    Unused,
+    SelectedUnused,
+    /// Images that not everybody has
+    Wrong,
     /// With its own color
     Color(Color32),
 }
@@ -87,6 +92,9 @@ impl Look {
             Self::Dim => ((1, 1, 1), 0.2, 0.4),
             Self::DimSelected => ((1, 0, 0), 0.2, 0.4),
             Self::Good => ((0, 1, 0), 0.5, 0.75),
+            Self::Unused => ((0, 0, 1), 0.5, 0.75),
+            Self::SelectedUnused => ((1, 0, 1), 0.5, 0.75),
+            Self::Wrong => ((1, 0, 0), 0.875, 1.0),
             Self::Disabled | Self::Color(_) => ((0, 0, 0), 0.5, 0.5),
         };
         let alpha = if hovered { hover } else { alpha };
@@ -237,6 +245,30 @@ impl Choice for Ui {
         }
         response
     }
+}
+
+/// The title of a part of a list
+pub fn list_title(ui: &mut Ui, text: &str) {
+    let rect = ui.allocate_space(vec2(ui.available_width(), 15.0)).1;
+    let font = FontId::proportional(12.0);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font,
+        Color32::WHITE,
+    );
+}
+
+/// The line below a part of a list
+pub fn list_separator(ui: &mut Ui) {
+    let rect = ui.allocate_space(vec2(ui.available_width(), 5.0)).1;
+    let scale = ui.ctx().pixels_per_point();
+    let line = Rect::from_min_size(
+        snap(scale, rect.left_center()),
+        vec2(rect.width(), line_width(scale)),
+    );
+    ui.painter().rect_filled(line, 0.0, Color32::WHITE);
 }
 
 /// Whether a row of a list has to be shown. Long lists are mostly scrolled out of view, but a row has

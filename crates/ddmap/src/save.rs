@@ -2,6 +2,7 @@ use crate::datafile::{Datafile, Uuid};
 use crate::*;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) const ITEM_VERSION: u16 = 0;
 pub(crate) const ITEM_INFO: u16 = 1;
@@ -85,7 +86,65 @@ fn c_string(text: &[u8]) -> Vec<u8> {
     [text, &[0]].concat()
 }
 
+/// Adds the item of a layer, which is at `[group, layer in the group, layer in the map]`.
+pub(crate) fn add_layer(
+    layer: &Layer,
+    [group, index, number]: [usize; 3],
+    item: Vec<i32>,
+    file: &mut Datafile,
+) {
+    file.add_item(ITEM_LAYER, number, item);
+    if let Some(a) = layer.props.automapper {
+        let known = file.items_by_uuid(&UUID_AUTOMAPPER).len();
+        let place = [1, group as i32, index as i32];
+        let item = [&place[..], &[a.config, a.seed, a.flags]].concat();
+        file.add_item_by_uuid(&UUID_AUTOMAPPER, known, item);
+    }
+}
+
+impl Group {
+    pub(crate) fn add_to(&self, index: usize, first_layer: usize, file: &mut Datafile) {
+        let p = &self.props;
+        let mut item = vec![3, p.offset[0], p.offset[1], p.parallax[0], p.parallax[1]];
+        item.extend([
+            first_layer as i32,
+            self.layers.len() as i32,
+            p.clipping as i32,
+        ]);
+        item.extend(p.clip);
+        item.extend(pack_name(&p.name, 3));
+        file.add_item(ITEM_GROUP, index, item);
+    }
+}
+
+/// Adds data to a file and returns its index.
+type AddData<'a> = &'a dyn Fn(&mut Datafile, &Arc<Vec<u8>>) -> i32;
+
+impl Sound {
+    pub(crate) fn add_to(&self, index: usize, file: &mut Datafile, add: AddData) {
+        let name = file.add_data(c_string(self.name.as_bytes()));
+        let data = match self.data.is_empty() {
+            true => -1,
+            false => add(file, &self.data),
+        };
+        let external = self.external as i32;
+        let item = vec![1, external, name, data, self.data.len() as i32];
+        file.add_item(ITEM_SOUND, index, item);
+    }
+}
+
 impl Image {
+    pub(crate) fn add_to(&self, index: usize, file: &mut Datafile, add: AddData) {
+        let name = file.add_data(c_string(self.name.as_bytes()));
+        let data = match &self.pixels {
+            Some(pixels) if !self.external => add(file, pixels),
+            _ => -1,
+        };
+        let size = [self.width as i32, self.height as i32];
+        let item = vec![1, size[0], size[1], self.external as i32, name, data];
+        file.add_item(ITEM_IMAGE, index, item);
+    }
+
     /// Which of the 256 tiles have no transparency. The game skips drawing below those.
     fn opaque_tiles(&self) -> [bool; 256] {
         let (tw, th) = (self.width as usize / 16, self.height as usize / 16);
@@ -121,7 +180,28 @@ impl Map {
         }
         let mut file = Datafile::default();
         file.add_item(ITEM_VERSION, 0, vec![1]);
+        self.add_info(&mut file);
+        for (i, image) in self.images.iter().enumerate() {
+            image.add_to(i, &mut file, &|file, pixels| file.add_data(pixels.to_vec()));
+        }
+        for (i, sound) in self.sounds.iter().enumerate() {
+            sound.add_to(i, &mut file, &|file, data| file.add_data(data.to_vec()));
+        }
+        let indices = Indices::new(self);
+        let mut num_layers = 0;
+        for (g, group) in self.groups.iter().enumerate() {
+            group.add_to(g, num_layers, &mut file);
+            for (l, layer) in group.layers.iter().enumerate() {
+                let item = self.layer_item(layer, &indices, &mut file);
+                add_layer(layer, [g, l, num_layers], item, &mut file);
+                num_layers += 1;
+            }
+        }
+        self.add_envelopes(&mut file);
+        file.write()
+    }
 
+    pub(crate) fn add_info(&self, file: &mut Datafile) {
         let info = &self.info;
         let mut item = vec![1];
         for text in [&info.author, &info.version, &info.credits, &info.license] {
@@ -142,70 +222,9 @@ impl Map {
             )
         });
         file.add_item(ITEM_INFO, 0, item);
+    }
 
-        for (i, image) in self.images.iter().enumerate() {
-            let name = file.add_data(c_string(image.name.as_bytes()));
-            let data = match &image.pixels {
-                Some(pixels) if !image.external => file.add_data(pixels.to_vec()),
-                _ => -1,
-            };
-            let item = vec![
-                1,
-                image.width as i32,
-                image.height as i32,
-                image.external as i32,
-                name,
-                data,
-            ];
-            file.add_item(ITEM_IMAGE, i, item);
-        }
-        for (i, sound) in self.sounds.iter().enumerate() {
-            let name = file.add_data(c_string(sound.name.as_bytes()));
-            let data = if sound.data.is_empty() {
-                -1
-            } else {
-                file.add_data(sound.data.to_vec())
-            };
-            let item = vec![
-                1,
-                sound.external as i32,
-                name,
-                data,
-                sound.data.len() as i32,
-            ];
-            file.add_item(ITEM_SOUND, i, item);
-        }
-
-        let index =
-            |id: &dyn Fn(usize) -> Id, count| (0..count).map(|i| (id(i), i as i32)).collect();
-        let indices = Indices {
-            sounds: index(&|i| self.sounds[i].id, self.sounds.len()),
-            envelopes: index(&|i| self.envelopes[i].id, self.envelopes.len()),
-        };
-        let (mut num_layers, mut num_automappers) = (0, 0);
-        for (g, group) in self.groups.iter().enumerate() {
-            let p = &group.props;
-            let mut item = vec![3, p.offset[0], p.offset[1], p.parallax[0], p.parallax[1]];
-            item.extend([
-                num_layers as i32,
-                group.layers.len() as i32,
-                p.clipping as i32,
-            ]);
-            item.extend(p.clip);
-            item.extend(pack_name(&p.name, 3));
-            file.add_item(ITEM_GROUP, g, item);
-            for (l, layer) in group.layers.iter().enumerate() {
-                let item = self.layer_item(layer, &indices, &mut file);
-                file.add_item(ITEM_LAYER, num_layers, item);
-                num_layers += 1;
-                if let Some(a) = layer.props.automapper {
-                    let item = vec![1, g as i32, l as i32, a.config, a.seed, a.flags];
-                    file.add_item_by_uuid(&UUID_AUTOMAPPER, num_automappers, item);
-                    num_automappers += 1;
-                }
-            }
-        }
-
+    pub(crate) fn add_envelopes(&self, file: &mut Datafile) {
         let mut points = vec![];
         let mut beziers = vec![];
         for (i, envelope) in self.envelopes.iter().enumerate() {
@@ -233,10 +252,14 @@ impl Map {
         {
             file.add_item_by_uuid(&UUID_BEZIER, 0, beziers);
         }
-        file.write()
     }
 
-    fn layer_item(&self, layer: &Layer, indices: &Indices, file: &mut Datafile) -> Vec<i32> {
+    pub(crate) fn layer_item(
+        &self,
+        layer: &Layer,
+        indices: &Indices,
+        file: &mut Datafile,
+    ) -> Vec<i32> {
         let p = &layer.props;
         let image = self.images.iter().position(|i| Some(i.id) == p.image);
         let image_index = image.map_or(-1, |i| i as i32);
@@ -352,9 +375,20 @@ fn write_cell(kind: TilesKind, c: Cell, opaque: &[bool; 256], out: &mut [u8]) {
 }
 
 /// Files refer to objects by their index.
-struct Indices {
+pub(crate) struct Indices {
     sounds: HashMap<Id, i32>,
     envelopes: HashMap<Id, i32>,
+}
+
+impl Indices {
+    pub fn new(map: &Map) -> Self {
+        let sounds = map.sounds.iter().map(|s| s.id).zip(0..);
+        let envelopes = map.envelopes.iter().map(|e| e.id).zip(0..);
+        Self {
+            sounds: sounds.collect(),
+            envelopes: envelopes.collect(),
+        }
+    }
 }
 
 fn at(indices: &HashMap<Id, i32>, id: Option<Id>) -> i32 {

@@ -206,6 +206,9 @@ impl Editor {
         {
             self.show_help();
         }
+        let sizes = bar.cut_right(15.0);
+        bar.cut_right(5.0);
+        self.show_map_sizes(ui, sizes);
 
         let [x, y] = mouse.unwrap_or_default().map(|v| v / 32.0);
         let text = format!(
@@ -369,6 +372,12 @@ impl Editor {
         let mut top = bar.cut_top(22.0);
         bar.cut_top(5.0);
         let mut bottom = bar.cut_top(22.0);
+        // The rest is only for the map, which is not shown with these lists.
+        match self.mode {
+            Mode::Layers => {}
+            Mode::Images => return self.show_image_size(ui, bottom),
+            Mode::Sounds => return self.show_sound_controls(ui, bottom),
+        }
 
         // The buttons on the left always need this much space.
         let mut palette = top;
@@ -600,9 +609,6 @@ impl Editor {
             self.doc.camera.refocus(self.doc.proof.focus());
         }
         bottom.cut_left(5.0);
-        if self.mode == Mode::Sounds {
-            return self.show_sound_controls(ui, bottom);
-        }
         let kind = self.selected_layer().and_then(Layer::tiles).map(|t| t.kind);
         let look = match kind {
             Some(_) => selected(self.picker_pinned),
@@ -1324,6 +1330,8 @@ impl Editor {
             message
         } else if let Some(text) = &followed {
             text
+        } else if self.mode != Mode::Layers {
+            "Ctrl+click selects several, shift+click a range. Right click for options."
         } else if self.text_mode.is_some() {
             "Type on your keyboard to insert letters and numbers. Press Escape to end text mode."
         } else if self.quads().is_some() {

@@ -2,8 +2,11 @@
 
 use ddmap::Map;
 use include_dir::{Dir, include_dir};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 
 pub static FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
 pub static ICON_FONT: &[u8] =
@@ -181,6 +184,74 @@ pub fn choose_target(kind: &str, extension: &str, name: &str) -> Option<PathBuf>
     in_ddnet(dialog, "mapres").set_file_name(name).save_file()
 }
 
+/// Asks for a folder to save several files in.
+pub fn choose_target_folder() -> Option<PathBuf> {
+    if cfg!(feature = "script") {
+        return std::env::var_os("DDMAP_TARGET").map(PathBuf::from);
+    }
+    in_ddnet(rfd::FileDialog::new(), "mapres").pick_folder()
+}
+
+/// Turns the name of an image or a sound, which can be anything, into the name of a file.
+fn safe_name(name: &str) -> String {
+    let allowed = |c: char| !c.is_control() && !"<>:\"/\\|?*".contains(c);
+    let name = name.chars().map(|c| if allowed(c) { c } else { '_' });
+    name.collect()
+}
+
+/// Saves files in the background, without replacing any that already exist. Returns what to
+/// tell the user when it is done.
+pub fn export<T: Send + 'static>(
+    ctx: &eframe::egui::Context,
+    folder: PathBuf,
+    extension: &'static str,
+    files: Vec<(String, T)>,
+    encode: impl Fn(T) -> Result<Vec<u8>, String> + Send + 'static,
+) -> Receiver<String> {
+    let (sender, receiver) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(export_files(&folder, extension, files, encode));
+        ctx.request_repaint();
+    });
+    receiver
+}
+
+fn export_files<T>(
+    folder: &Path,
+    extension: &str,
+    files: Vec<(String, T)>,
+    encode: impl Fn(T) -> Result<Vec<u8>, String>,
+) -> String {
+    let (mut saved, mut existing, mut problems) = (0, 0, vec![]);
+    for (name, content) in files {
+        let path = folder.join(format!("{}.{extension}", safe_name(&name)));
+        let written = encode(content).and_then(|bytes| {
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(mut file) => file
+                    .write_all(&bytes)
+                    .map(|_| true)
+                    .map_err(|e| e.to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        match written {
+            Ok(true) => saved += 1,
+            Ok(false) => existing += 1,
+            Err(e) => problems.push(format!("'{name}' could not be saved: {e}")),
+        }
+    }
+    let mut text = format!("Saved {saved} files in '{}'.", folder.display());
+    if existing > 0 {
+        text += &format!(" {existing} already existed and were not replaced.");
+    }
+    if let Some(problem) = problems.first() {
+        text += &format!(" {} failed: {problem}", problems.len());
+    }
+    text
+}
+
 fn in_ddnet(dialog: rfd::FileDialog, folder: &str) -> rfd::FileDialog {
     let folder = ddnet_folder().map(|f| f.join(folder));
     match folder.filter(|f| f.is_dir()) {
@@ -218,4 +289,31 @@ pub fn data_folder() -> Option<PathBuf> {
         variable("XDG_DATA_HOME").or_else(|| variable("HOME").map(|home| home.join(".local/share")))
     };
     Some(base?.join("DDNet Map Editor"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_do_not_replace_files() {
+        let folder = std::env::temp_dir().join(format!("ddmap-export-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.png"), "mine").unwrap();
+        let files = ["old", "new", "../a:b", "broken"].map(|n| (n.to_owned(), n));
+        let encode = |name: &str| match name {
+            "broken" => Err("no data".to_owned()),
+            _ => Ok(name.as_bytes().to_vec()),
+        };
+        let text = export_files(&folder, "png", files.into(), encode);
+        assert!(text.contains("Saved 2 files"), "{text}");
+        assert!(text.contains("1 already existed"), "{text}");
+        assert!(text.contains("1 failed: 'broken'"), "{text}");
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(read("old.png"), "mine");
+        assert_eq!(read("new.png"), "new");
+        assert_eq!(read(".._a_b.png"), "../a:b");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
