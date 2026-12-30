@@ -419,8 +419,27 @@ impl Editor {
             self.doc.animate ^= true;
         }
         let settings = arrow(&mut top, "Change the animation settings.");
-        popup(&settings, false, 90.0, |ui| {
-            ui.horizontal(|ui| {
+        popup(&settings, false, 110.0, |ui| {
+            Grid::new("animation settings").show(ui, |ui| {
+                ui.label("Time");
+                let mut seconds = self.doc.millis / 1000.0;
+                let field = DragValue::new(&mut seconds)
+                    .range(0.0..=1_000_000.0)
+                    .speed(0.02)
+                    .fixed_decimals(2)
+                    .suffix(" s");
+                let field = ui.add(field);
+                if field.changed() {
+                    self.doc.millis = seconds * 1000.0;
+                }
+                self.hold_time = field.has_focus() || field.dragged();
+                if field.hovered() {
+                    set_tooltip(
+                        ui.ctx(),
+                        "The time that is shown. Drag it or click to type.",
+                    );
+                }
+                ui.end_row();
                 ui.label("Speed");
                 let speed = DragValue::new(&mut self.doc.animation_speed);
                 ui.add(speed.range(0.1..=10.0).speed(0.02));

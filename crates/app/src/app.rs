@@ -114,6 +114,8 @@ pub struct Editor {
     pub text_mode: Option<crate::text_mode::TextMode>,
     pub canvas: canvas::State,
     pub picker_pinned: bool,
+    /// The animation waits while its time is being edited.
+    pub hold_time: bool,
 
     pub mode: Mode,
     /// The list has to scroll to what is selected.
@@ -260,6 +262,7 @@ impl Editor {
             text_mode: None,
             canvas: Default::default(),
             picker_pinned: false,
+            hold_time: false,
             mode: Mode::Layers,
             reveal_selected: false,
             focus_search: false,
@@ -900,7 +903,8 @@ impl eframe::App for Editor {
         if self.selected_layer().is_none() {
             self.doc.select_game_layer();
         }
-        if self.doc.animate {
+        let hold_time = std::mem::take(&mut self.hold_time);
+        if self.doc.animate && !hold_time {
             self.doc.millis +=
                 ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.doc.animation_speed;
             ctx.request_repaint();
