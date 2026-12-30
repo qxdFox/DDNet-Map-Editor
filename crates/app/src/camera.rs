@@ -3,6 +3,7 @@
 use ddmap::GroupProps;
 use session::net::View;
 
+#[derive(Clone)]
 pub struct Camera {
     pub position: [f32; 2],
     /// Moves the picture without affecting parallax (shift + pan)

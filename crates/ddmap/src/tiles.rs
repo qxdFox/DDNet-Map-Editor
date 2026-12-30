@@ -104,25 +104,34 @@ impl Tiles {
         }
     }
 
-    /// Takes over the tiles that differ between `old` and `new`, as far as they fit. Returns
-    /// false if these two do not have the same size.
-    pub fn take_changes(&mut self, old: &Self, new: &Self) -> bool {
-        if (old.width, old.height) != (new.width, new.height) {
-            return false;
+    /// The tiles of `new` that are different here, or `None` if it has another size
+    pub fn changes(&self, new: &Self) -> Option<Vec<(u16, u16, Cell)>> {
+        if (self.width, self.height) != (new.width, new.height) {
+            return None;
         }
         let columns = new.width.div_ceil(BLOCK).max(1);
         let mut changed = vec![];
-        for i in (0..new.blocks.len()).filter(|i| !old.same_block(new, *i)) {
+        for i in (0..new.blocks.len()).filter(|i| !self.same_block(new, *i)) {
             let [x0, y0] = [i as u32 % columns * BLOCK, i as u32 / columns * BLOCK];
-            for y in y0..(y0 + BLOCK).min(new.height).min(self.height) {
-                for x in x0..(x0 + BLOCK).min(new.width).min(self.width) {
-                    let cell = new.get(x as i32, y as i32);
-                    if let Some(cell) = cell.filter(|c| old.get(x as i32, y as i32) != Some(*c)) {
+            for y in y0..(y0 + BLOCK).min(new.height) {
+                for x in x0..(x0 + BLOCK).min(new.width) {
+                    let [old, cell] = [self, new].map(|t| t.get(x as i32, y as i32));
+                    if let Some(cell) = cell.filter(|c| old != Some(*c)) {
                         changed.push((x as u16, y as u16, cell));
                     }
                 }
             }
         }
+        Some(changed)
+    }
+
+    /// Takes over the tiles that differ between `old` and `new`, as far as they fit. Returns
+    /// false if these two do not have the same size.
+    pub fn take_changes(&mut self, old: &Self, new: &Self) -> bool {
+        let Some(mut changed) = old.changes(new) else {
+            return false;
+        };
+        changed.retain(|(x, y, _)| (*x as u32) < self.width && (*y as u32) < self.height);
         if !changed.is_empty() {
             self.set_many(&changed);
         }

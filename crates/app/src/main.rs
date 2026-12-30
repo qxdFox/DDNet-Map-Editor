@@ -19,6 +19,7 @@ mod envelopes;
 mod explanations;
 mod held_button;
 mod held_mouse;
+mod history;
 mod images;
 mod ingame;
 mod keybinds;

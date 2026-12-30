@@ -165,6 +165,13 @@ somebody else has painted since.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
 - When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the
   others get those changes afterwards. Where both have changed the same tiles, yours replace theirs.
+- The host's editor records every change. **Session history** in the Coop window lists who has changed what
+  and when. Click a line to see the map as it was then, in a tab of its own. The host can restore the whole
+  map from there, or revert only what one person has done since. Both can be undone. To bring back just one
+  area, copy it from that tab with the brush.
+- The history is also written to a file while you host, so it is still there after a crash. The newest 20 are
+  kept in the folder `history` next to the autosaves. **Open an older session** shows them, but only in the
+  version of the editor that made them, or one that still works together with it.
 
 ## Development
 

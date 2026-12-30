@@ -1,5 +1,7 @@
 use ddmap::*;
 use session::brush::{Brush, Numbers, Rules, add_physics_layer, paint};
+use session::diff::diff;
+use session::history::{History, Recorder};
 use session::{Op, Session};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -1011,4 +1013,144 @@ fn undoing_new_quads_only_removes_unchanged_ones() {
     assert_eq!(quads(a.map()), [first, theirs]);
     a.redo();
     assert_eq!(quads(a.map()), [first, theirs, third]);
+}
+
+/// Hosts a map that two people edit at random, and returns all states with the number of edits.
+fn random_history(seed: u64, file: Option<&std::path::Path>) -> (History, Vec<Map>, Session) {
+    let mut random = Random(seed);
+    let mut session = Session::new(Map::default_map());
+    session.go_online();
+    let mut recorder = Recorder::new(session.map().clone());
+    if let Some(file) = file {
+        recorder.history.write_to(file.into());
+    }
+    recorder.join(1, "a");
+    recorder.join(2, "b");
+    let mut states = vec![session.map().clone()];
+    while states.len() < 1500 {
+        random_edit(&mut session, &mut random, true);
+        let client = 1 + random.below(2) as u32;
+        for (_, op) in session.take_outbox() {
+            if recorder.edit(client, &op) {
+                states.push(recorder.map.clone());
+            }
+        }
+    }
+    (recorder.history, states, session)
+}
+
+#[test]
+fn history_finds_every_state_and_restores_it() {
+    let (history, states, mut session) = random_history(4242, None);
+    assert_eq!(history.steps().last().unwrap().end, states.len() - 1);
+    for (i, state) in states.iter().enumerate().step_by(7) {
+        assert!(history.state(i).run() == *state, "state {i}");
+        session.begin_group("Restore");
+        for op in diff(session.map(), state) {
+            assert!(session.edit("Restore", op), "state {i}");
+        }
+        session.end_group();
+        assert!(session.map() == state, "restoring {i}");
+    }
+    assert!(diff(&states[9], &states[9]).is_empty());
+}
+
+#[test]
+fn restoring_only_touches_what_is_different() {
+    let mut session = Session::new(Map::default_map());
+    let before = session.map().clone();
+    session.edit("", painted(GAME, 3));
+    let ops = diff(session.map(), &before);
+    let one_tile = |op: &Op| matches!(op, Op::SetCells { cells, .. } if cells.len() == 1);
+    assert!(ops.len() == 1 && one_tile(&ops[0]));
+}
+
+#[test]
+fn history_survives_in_its_file_even_if_the_end_is_missing() {
+    let name = format!("ddmap-history-{}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    let file = folder.join("new folder").join("test.history");
+    let (history, states, _) = random_history(99, Some(&file));
+    let (steps, last) = (history.steps().to_vec(), states.len() - 1);
+    assert_eq!(history.problem(), None);
+    drop(history);
+    let read = History::read(&file).unwrap();
+    assert!(read.steps() == steps && read.name(2) == "b");
+    assert!(read.state(last).run() == states[last]);
+
+    let content = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &content[..content.len() - 3]).unwrap();
+    let read = History::read(&file).unwrap();
+    assert!(read.state(last - 1).run() == states[last - 1]);
+    assert_eq!(read.steps().last().unwrap().end, last - 1);
+    std::fs::write(&file, b"something else").unwrap();
+    assert!(History::read(&file).is_err());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn restoring_is_listed_on_its_own() {
+    let mut recorder = Recorder::new(Map::default_map());
+    recorder.join(1, "a");
+    let start = recorder.map.clone();
+    recorder.edit(1, &painted(GAME, 3));
+    let settings = Op::SetInfo(Box::new(Info {
+        author: b"a".to_vec(),
+        ..Default::default()
+    }));
+    recorder.edit(1, &settings);
+    recorder.edit(1, &painted(GAME, 4));
+    let ops = diff(&recorder.map, &start);
+    assert_eq!(ops.len(), 2);
+    let text = "Restored the start";
+    recorder
+        .history
+        .announce(ops[0].clone(), ops.len(), text.into());
+    ops.iter().for_each(|op| assert!(recorder.edit(1, op)));
+    recorder.edit(1, &painted(GAME, 5));
+    let steps = recorder.history.steps();
+    let steps: Vec<_> = steps.iter().map(|s| (s.end, s.text())).collect();
+    assert_eq!(steps.len(), 5);
+    assert_eq!(steps[3], (5, text.into()));
+    assert_eq!(steps[4].0, 6);
+}
+
+#[test]
+fn edits_of_one_person_can_be_reverted() {
+    let mut recorder = Recorder::new(Map::default_map());
+    recorder.join(1, "a");
+    recorder.join(2, "b");
+    let paint = |x, index| {
+        let cell = Cell {
+            index,
+            ..Default::default()
+        };
+        let cells = vec![(x, 0, cell)];
+        Op::SetCells { layer: GAME, cells }
+    };
+    recorder.edit(1, &paint(0, 1));
+    let start = recorder.history.steps()[0].end;
+    for (client, x, index) in [
+        (1, 1, 5),
+        (2, 2, 6),
+        (1, 3, 7),
+        (2, 3, 8),
+        (2, 4, 9),
+        (1, 4, 10),
+    ] {
+        recorder.edit(client, &paint(x, index));
+    }
+    let people = recorder.history.people_since(start);
+    assert_eq!(people, [(1, "a".into()), (2, "b".into())]);
+    let map = recorder
+        .history
+        .since(start)
+        .without(1, recorder.map.clone());
+    let row = |map: &Map| {
+        let tiles = map.layer(GAME).unwrap().tiles().unwrap();
+        [0, 1, 2, 3, 4].map(|x| tiles.get(x, 0).unwrap().index)
+    };
+    let before = row(&Map::default_map());
+    // What was there before, what b has done, and where b has painted over it
+    assert_eq!(row(&map), [1, before[1], 6, 8, 9]);
 }

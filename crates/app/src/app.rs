@@ -152,6 +152,7 @@ pub struct Editor {
 
     pub coop: Option<coop::Coop>,
     pub coop_form: coop::Form,
+    pub history: crate::history::State,
     confirm: Option<Action>,
     pub dialog: Option<crate::tools::Dialog>,
     pub prompt: Option<crate::prompt::Prompt>,
@@ -297,6 +298,7 @@ impl Editor {
             quarter_turns: 1,
             coop: None,
             coop_form: Default::default(),
+            history: Default::default(),
             confirm: None,
             dialog: None,
             prompt: None,
@@ -910,6 +912,7 @@ impl eframe::App for Editor {
         self.update_loading();
         self.update_settings();
         self.update_coop();
+        self.update_history();
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.may_quit;
         if closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -983,6 +986,7 @@ impl eframe::App for Editor {
         self.quad_menu();
         self.source_menu();
         self.coop_window();
+        self.history_window();
         self.show_more_settings();
         self.show_prompt();
         self.show_pipette();

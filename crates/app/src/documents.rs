@@ -17,6 +17,8 @@ pub struct Document {
     pub id: u64,
     pub session: Session,
     pub path: Option<PathBuf>,
+    /// Shown in the tab as long as there is no file
+    pub title: Option<String>,
     pub saved_revision: u64,
     pub autosaved_revision: u64,
     /// Number of times it is being saved right now
@@ -62,6 +64,7 @@ impl Document {
             autosaved_revision: session.revision(),
             session,
             path,
+            title: None,
             saving: 0,
             close_after_save: false,
             blank: false,
@@ -191,13 +194,14 @@ impl Document {
     /// Name of the file without its extension
     pub fn file_name(&self) -> String {
         let name = self.path.as_ref().and_then(|p| p.file_stem());
-        name.map_or("unnamed".into(), |n| n.to_string_lossy().into_owned())
+        let name = name.map(|n| n.to_string_lossy().into_owned());
+        name.or(self.title.clone()).unwrap_or("unnamed".into())
     }
 
     fn name(&self) -> String {
         match &self.path {
             Some(_) => self.file_name(),
-            None => "Unnamed".into(),
+            None => self.title.clone().unwrap_or("Unnamed".into()),
         }
     }
 }

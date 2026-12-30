@@ -64,6 +64,14 @@ the messages change. As the host does not see addresses then, the relay sends a 
 the same within a session, which is enough to keep out those who were removed
 ([relay_host.rs](../crates/session/src/relay_host.rs)).
 
+The server also records all operations in their order, with who made them and when
+([history.rs](../crates/session/src/history.rs)). An earlier state is made by applying them again, starting
+from one of the snapshots in between, which share all unchanged tiles. To restore one,
+[diff.rs](../crates/session/src/diff.rs) compares it to the current map and makes operations out of the
+differences. These are done like any other edit, so the others and undo need nothing special. New things in
+`Map` have to be added to `diff` as well. The files contain operations as they are sent, so they depend on
+the same version number.
+
 To see how all this feels on a slow connection, open **Testing** in the Coop window and set a fake
 ping. It delays both directions, unevenly, and only affects the own connection.
 

@@ -261,6 +261,7 @@ impl Editor {
             Ok(server) => {
                 server.set_guest_access(self.coop_form.guests_can_edit);
                 let address = format!("127.0.0.1:{}", server.port());
+                self.start_history(server.history());
                 // From here on, edits are collected for the server.
                 self.doc.session.go_online();
                 self.connect(address, Some(server));
@@ -274,6 +275,10 @@ impl Editor {
         if let Some(document) = document.and_then(|id| self.document_mut(id)) {
             document.session.go_offline();
         }
+    }
+
+    pub fn shared_document(&self) -> Option<u64> {
+        self.coop.as_ref()?.document
     }
 
     /// Whether a map is the one that is edited together with others
@@ -601,6 +606,8 @@ impl Editor {
                 .clicked();
         });
         ui.small("Connections are encrypted. The password itself is never sent.");
+        ui.separator();
+        self.history.open ^= ui.button("Session history").clicked();
         if settings != self.settings {
             self.change_settings(settings);
         }
@@ -760,6 +767,9 @@ impl Editor {
         } else {
             "Leave"
         };
+        if coop.server.is_some() && ui.button("Session history").clicked() {
+            self.history.open ^= true;
+        }
         if ui.button(text).clicked() {
             self.leave_coop();
         }

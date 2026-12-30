@@ -6,7 +6,9 @@
 pub mod append;
 pub mod automap;
 pub mod brush;
+pub mod diff;
 pub mod game_tiles;
+pub mod history;
 pub mod layers;
 pub mod net;
 pub mod numbers;

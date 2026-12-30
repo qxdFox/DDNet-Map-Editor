@@ -5,6 +5,7 @@
 //! They can also go through a relay, see `relay.rs`.
 
 use crate::Op;
+use crate::history::History;
 use crate::relay::{self, split_invite};
 use crate::relay_host::{RelayHost, RelayLogin, RelayStatus};
 use crate::secure::{Exchange, Opener, Sealer, read_exactly};
@@ -20,11 +21,13 @@ use std::sync::mpsc::{
 };
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 8404;
 /// Has to change whenever messages or the behaviour of operations change.
 const PROTOCOL: u32 = 13;
+/// Files with the history contain the same operations.
+pub(crate) const HISTORY_FORMAT: u32 = PROTOCOL;
 const MAX_CLIENTS: usize = 32;
 /// Also counts connections that have not logged in yet.
 const MAX_CONNECTIONS: usize = 48;
@@ -38,7 +41,7 @@ const FROM_CLIENT: Limit = Limit {
     tiles: 1 << 28,
 };
 /// The same for clients, which receive the whole map
-const FROM_SERVER: Limit = Limit {
+pub(crate) const FROM_SERVER: Limit = Limit {
     bytes: 1 << 30,
     tiles: 1 << 30,
 };
@@ -292,8 +295,9 @@ impl ToClient {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Limit {
-    bytes: usize,
+    pub bytes: usize,
     /// They are stored in a compact way, so few bytes can be many tiles.
     tiles: usize,
 }
@@ -323,7 +327,11 @@ pub(crate) fn read_message<T: DeserializeOwned>(
     opener: &mut Opener,
     limit: Limit,
 ) -> io::Result<T> {
-    let mut content = opener.open(stream, limit.bytes)?;
+    decode(opener.open(stream, limit.bytes)?, limit)
+}
+
+/// The opposite of [`encode`]
+pub(crate) fn decode<T: DeserializeOwned>(mut content: Vec<u8>, limit: Limit) -> io::Result<T> {
     let compressed = *content.first().ok_or_else(|| invalid("message is empty"))? != 0;
     let mut content = &content.split_off(1)[..];
     let mut plain = vec![];
@@ -421,6 +429,7 @@ pub struct Server {
     events: Sender<Event>,
     stopping: Arc<AtomicBool>,
     room: Option<JoinHandle<()>>,
+    history: Arc<Mutex<History>>,
     /// Goes last, as the others hear about the end of the session through it.
     relay: Option<RelayHost>,
 }
@@ -456,9 +465,12 @@ impl Server {
         let stopping = Arc::new(AtomicBool::new(false));
         let host_token = random_token();
         let first_client = (highest_id(&map) >> CLIENT_SHIFT) as u32 + 1;
+        let history = Arc::new(Mutex::new(History::new(map.clone())));
+        let recorded = history.clone();
         let room = std::thread::spawn(move || {
             Room {
                 map,
+                history: recorded,
                 clients: HashMap::new(),
                 departed: HashMap::new(),
                 guests_can_edit: true,
@@ -483,9 +495,15 @@ impl Server {
             events,
             stopping,
             room: Some(room),
+            history,
             relay: None,
         };
         Ok((server, accept))
+    }
+
+    /// Everything that has happened, which stays when the server is gone
+    pub fn history(&self) -> Arc<Mutex<History>> {
+        self.history.clone()
     }
 
     /// If the map is hosted through a relay
@@ -669,6 +687,7 @@ struct Departed {
 /// The thread that owns the map. Handling one event after the other is what orders the edits.
 struct Room {
     map: Map,
+    history: Arc<Mutex<History>>,
     clients: HashMap<u32, Member>,
     departed: HashMap<u32, Departed>,
     guests_can_edit: bool,
@@ -704,7 +723,11 @@ impl Room {
                             }
                             // Impossible operations are passed on as well. They have no effect
                             // anywhere, but the sender has to learn that they are done.
-                            op.apply(&mut self.map);
+                            let time = SystemTime::now().duration_since(UNIX_EPOCH);
+                            let time = time.unwrap_or_default().as_millis() as u64;
+                            let mut history = self.history.lock().unwrap();
+                            history.record(&mut self.map, client, time, &op);
+                            drop(history);
                             self.broadcast(None, &ToClient::Op { client, seq, op });
                         }
                         ToServer::Cursor { time, cursor } if cursor.is_valid() => {
@@ -817,6 +840,10 @@ impl Room {
         } else {
             name
         };
+        let previous = resume.filter(|_| known.is_some()).map(|r| r.client);
+        let mut history = self.history.lock().unwrap();
+        history.join(client, previous, name.clone());
+        drop(history);
         let welcome = ToClient::Welcome {
             client,
             token,
