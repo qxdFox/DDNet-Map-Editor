@@ -196,7 +196,7 @@ impl Play {
         Some(to_egui(old + (new - old) * self.own_progress()?))
     }
 
-    /// The game as early as the own tee, if weapons are predicted
+    /// The game as early as the own tee
     pub(super) fn predicted_game(&self) -> Option<(&Game, f32)> {
         Some((self.antiping.game.as_ref()?, self.own_progress()?))
     }
@@ -386,12 +386,13 @@ impl Play {
             self.set_own_inputs(game, game.tick + 1);
             game.tick();
             self.ahead.push(game.world.cores.clone());
+            self.states.push(super::early::State::all(game));
+            self.expect_events(game);
             if game.tick == smooths_at && self.antiping.smooths {
                 self.smooth(game, options);
             }
         }
-        let weapons = antiping && is_on("cl_antiping_weapons");
-        self.antiping.game = weapons.then(|| game.clone());
+        self.antiping.game = Some(game.clone());
     }
 }
 

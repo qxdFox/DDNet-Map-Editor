@@ -265,14 +265,15 @@ impl Effects {
         self.add(Order::General, slice);
     }
 
-    /// Dust, snowflakes and so on of a tee
-    pub fn tee(&mut self, tee: &Doing) {
+    /// Dust, snowflakes and so on of a tee. Returns whether it skids.
+    pub fn tee(&mut self, tee: &Doing) -> bool {
         if !self.area.contains(tee.at.to_pos2()) {
-            return;
+            return false;
         }
         let turns = tee.speed.x * (tee.direction as f32) < 0.0;
         let speed = tee.speed.length();
-        if self.is_due[DUST] && turns && !tee.in_air && speed > 10.0 {
+        let skids = turns && !tee.in_air && speed > 10.0;
+        if self.is_due[DUST] && skids {
             let back = -tee.direction as f32;
             let gray = Color32::from_gray(191);
             let dust = Particle {
@@ -306,6 +307,7 @@ impl Effects {
             };
             self.add(Order::Extra, flake);
         }
+        skids
     }
 
     /// What ninja pickups, and bullets and grenades that fly leave behind

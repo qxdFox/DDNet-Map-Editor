@@ -175,16 +175,21 @@ impl Canvas<'_> {
         }
     }
 
-    pub fn draw_lasers(&self) {
+    /// Lasers, bullets and grenades for which `is_shown`, given who has shot them with what
+    pub fn draw_shots(&self, is_shown: impl Fn(Option<usize>, Weapon) -> bool) {
         for laser in &self.game.entities.lasers {
-            self.draw_laser(laser);
+            let (owner, weapon) = match &laser.kind {
+                Kind::Shot(shot) => (Some(shot.owner), shot.weapon),
+                _ => (None, Weapon::Laser),
+            };
+            if is_shown(owner, weapon) {
+                self.draw_laser(laser);
+            }
         }
-    }
-
-    pub fn draw_projectiles(&self, grenades: bool) {
-        let projectiles = self.game.entities.projectiles.iter();
-        for projectile in projectiles.filter(|p| (p.weapon == Weapon::Grenade) == grenades) {
-            self.draw_projectile(projectile);
+        for projectile in &self.game.entities.projectiles {
+            if is_shown(projectile.owner, projectile.weapon) {
+                self.draw_projectile(projectile);
+            }
         }
     }
 

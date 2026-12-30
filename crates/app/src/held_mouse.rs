@@ -137,7 +137,7 @@ fn stop_at_limit(ctx: &Context, id: Id, was_at_limit: bool) -> bool {
     true
 }
 
-fn move_mouse(ctx: &Context, pos: Pos2) {
+pub fn move_mouse(ctx: &Context, pos: Pos2) {
     // Scripts have a mouse of their own.
     if cfg!(not(feature = "script")) {
         ctx.send_viewport_cmd(ViewportCommand::CursorPosition(pos));

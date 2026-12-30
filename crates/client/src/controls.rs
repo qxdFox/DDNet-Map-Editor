@@ -25,7 +25,7 @@ pub struct Controls {
     hammer_ticks: i32,
     /// What the other tee did last. It goes on with that while it waits for the next hit.
     sent: Input,
-    active: usize,
+    pub(crate) active: usize,
 }
 
 impl Default for Controls {
@@ -117,6 +117,36 @@ impl Controls {
         self.input[tee] = *last;
         self.left[tee] = false;
         self.right[tee] = false;
+    }
+
+    /// Lets go of everything, while the weapons and where the tees look stay as they are.
+    pub(crate) fn pause(&mut self) {
+        let (active, other) = (self.active, 1 - self.active);
+        if std::mem::take(&mut self.hammer_ticks) != 0 {
+            // The game knows the shots of the hammer.
+            self.dummy.fire = self.hammer.fire;
+        }
+        release(&mut self.dummy.fire);
+        self.dummy.direction = 0;
+        self.dummy.jump = false;
+        self.dummy.hook = false;
+        self.sent = self.dummy;
+        self.reset(active);
+        self.input[active].hook = false;
+        self.input[active].target = target(self.aim[active]);
+        self.last[active] = self.input[active];
+        self.input[other] = self.dummy;
+        self.last[other] = self.dummy;
+        (self.left, self.right) = Default::default();
+        self.shows_hook_line = Default::default();
+        self.aim_of_action = None;
+    }
+
+    /// The input while nobody presses anything
+    pub fn still(&self) -> [Input; TEES] {
+        let mut inputs = [self.sent; TEES];
+        inputs[self.active] = self.input[self.active];
+        inputs
     }
 
     pub fn reset_dummy(&mut self, active: usize) {

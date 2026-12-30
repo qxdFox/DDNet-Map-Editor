@@ -251,7 +251,15 @@ impl Player {
             return Ok(());
         }
         self.voice.lock().unwrap().playing = true;
-        let stream = open(&self.voice);
+        let (playing, failed) = (self.voice.clone(), self.voice.clone());
+        let fill = move |rate: u32, out: &mut [[f32; 2]]| {
+            let step = RATE as f64 / rate.max(1) as f64;
+            let mut voice = playing.lock().unwrap();
+            out.iter_mut().for_each(|out| *out = voice.next(step));
+        };
+        // For example because the headphones were unplugged
+        let fail = move || failed.lock().unwrap().playing = false;
+        let stream = open(fill, fail);
         if stream.is_err() {
             self.pause();
         }
@@ -260,18 +268,22 @@ impl Player {
     }
 }
 
-/// Starts to play on the default device of the system.
-fn open(voice: &Arc<Mutex<Voice>>) -> Result<cpal::Stream, String> {
+/// Starts to play on the default device of the system. `fill` gets the samples per second and has
+/// to write the next samples, and `fail` is called when the device is gone.
+pub fn open(
+    fill: impl FnMut(u32, &mut [[f32; 2]]) + Send + 'static,
+    fail: impl FnMut() + Send + 'static,
+) -> Result<cpal::Stream, String> {
     let device = cpal::default_host().default_output_device();
     let device = device.ok_or("there is no audio device")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let format = config.sample_format();
     let config = config.config();
     let stream = match format {
-        SampleFormat::F32 => stream::<f32>(&device, &config, voice),
-        SampleFormat::I16 => stream::<i16>(&device, &config, voice),
-        SampleFormat::U16 => stream::<u16>(&device, &config, voice),
-        SampleFormat::I32 => stream::<i32>(&device, &config, voice),
+        SampleFormat::F32 => stream::<f32>(&device, &config, fill, fail),
+        SampleFormat::I16 => stream::<i16>(&device, &config, fill, fail),
+        SampleFormat::U16 => stream::<u16>(&device, &config, fill, fail),
+        SampleFormat::I32 => stream::<i32>(&device, &config, fill, fail),
         _ => return Err(format!("the audio device uses the unknown format {format}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -281,17 +293,19 @@ fn open(voice: &Arc<Mutex<Voice>>) -> Result<cpal::Stream, String> {
 fn stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    voice: &Arc<Mutex<Voice>>,
+    mut fill: impl FnMut(u32, &mut [[f32; 2]]) + Send + 'static,
+    mut fail: impl FnMut() + Send + 'static,
 ) -> Result<cpal::Stream, String> {
     let channels = config.channels.max(1) as usize;
-    let step = RATE as f64 / config.sample_rate.0.max(1) as f64;
+    let rate = config.sample_rate.0;
     // Scripted test runs are silent.
     let volume = if cfg!(feature = "script") { 0.0 } else { 1.0 };
-    let (playing, failed) = (voice.clone(), voice.clone());
+    let mut samples = vec![];
     let fill = move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-        let mut voice = playing.lock().unwrap();
-        for frame in out.chunks_mut(channels) {
-            let [left, right] = voice.next(step).map(|v| v * volume);
+        samples.resize(out.len().div_ceil(channels), [0.0; 2]);
+        fill(rate, &mut samples);
+        for (frame, sample) in out.chunks_mut(channels).zip(&samples) {
+            let [left, right] = sample.map(|v| (v * volume).clamp(-1.0, 1.0));
             for (i, out) in frame.iter_mut().enumerate() {
                 *out = T::from_sample(match (channels, i) {
                     (1, _) => (left + right) / 2.0,
@@ -302,9 +316,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
             }
         }
     };
-    // For example because the headphones were unplugged
-    let fail = move |_| failed.lock().unwrap().playing = false;
-    let stream = device.build_output_stream(config, fill, fail, None);
+    let stream = device.build_output_stream(config, fill, move |_| fail(), None);
     stream.map_err(|e| e.to_string())
 }
 

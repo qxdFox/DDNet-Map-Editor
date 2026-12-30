@@ -13,6 +13,7 @@ pub static ICON_FONT: &[u8] =
     include_bytes!("../../../assets/fonts/Font_Awesome_6_Free-Solid-900.otf");
 static EDITOR: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/editor");
 static AUTOMAP: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/automap");
+static AUDIO: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/audio");
 static MAPRES: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../assets/mapres");
 
 pub struct Pixels {
@@ -67,6 +68,16 @@ pub fn editor_image(name: &str) -> Pixels {
         .get_file(format!("{name}.png"))
         .expect("the image is included");
     decode_png(file.contents()).expect("included images are valid")
+}
+
+/// One of the sounds of the game
+pub fn sound(name: &str) -> Option<&'static [u8]> {
+    Some(AUDIO.get_file(name)?.contents())
+}
+
+/// A file of the player, by its path in DDNet's user folder. These are never written.
+pub fn read_ddnet(path: &str) -> Option<Vec<u8>> {
+    std::fs::read(ddnet_folder()?.join(path)).ok()
 }
 
 /// Whether the entities of a game are included

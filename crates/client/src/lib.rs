@@ -15,10 +15,10 @@ pub use binds::{KEYS, Slot};
 pub use color::{color_codes, unpack};
 pub use commands::COMMANDS;
 pub use complete::Completions;
+pub use controls::Controls;
 pub use variables::{Value, Variable, Variables};
 
 use binds::Binds;
-use controls::Controls;
 use physics::Input;
 use std::collections::HashMap;
 
@@ -243,6 +243,23 @@ impl Client {
         self.reset_dummy_settings();
         self.actions.clear();
         self.release_all();
+    }
+
+    /// Stops the game for now, and returns what is needed to go on later. The numbers of shots
+    /// in there have to stay the same, as the game shoots when they change.
+    pub fn pause(&mut self) -> Controls {
+        self.release_all();
+        self.controls.pause();
+        (self.shows_emotes, self.shows_wheel) = (false, false);
+        self.actions.clear();
+        std::mem::take(&mut self.controls)
+    }
+
+    /// Goes on with a game after [`Self::pause`].
+    pub fn resume(&mut self, controls: Controls) {
+        let plays_dummy = controls.active == 1;
+        self.controls = controls;
+        self.variables.set_number("cl_dummy", plays_dummy as i32);
     }
 
     pub fn aim(&self) -> [f32; 2] {

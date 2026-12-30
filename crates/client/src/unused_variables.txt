@@ -220,17 +220,10 @@ int	gh_sort	1	0	2	Sorting column in ghost list
 int	gh_sort_order	0	0	1	Sorting order in ghost list
 int	snd_buffer_size	512	128	32768	Sound buffer size (may cause delay if large)
 int	snd_rate	48000	5512	384000	Sound mixing rate
-int	snd_enable	1	0	1	Sound enable
 int	snd_enable_music	0	0	1	Play background music
-int	snd_volume	30	0	100	Sound volume
 int	snd_chat_volume	30	0	100	Chat sound volume
-int	snd_game_volume	30	0	100	Game sound volume
 int	snd_ambient_volume	30	0	100	Map Sound sound volume
 int	snd_background_music_volume	30	0	100	Background music sound volume
-int	snd_nonactive_mute	0	0	1	Mute sounds when window is not active
-int	snd_game	1	0	1	Enable game sounds
-int	snd_gun	1	0	1	Enable gun sound
-int	snd_long_pain	1	0	1	Enable long pain sound (used when shooting in freeze)
 int	snd_chat	1	0	1	Enable regular chat sound
 int	snd_team_chat	1	0	1	Enable team chat sound
 int	snd_servermessage	1	0	1	Enable server message sound

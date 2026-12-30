@@ -53,6 +53,7 @@ pub const CHAT_COMMANDS: &[ChatCommand] = &[
     command("tpxy", "[x] [y]", "Teleport to a tile"),
     command("undeep", "", "End deep freeze"),
     command("unendless", "", "Lose endless hook"),
+    command("unfreeze", "", "Unfreeze your tee"),
     command("ungrenade", "", "Lose the grenade launcher"),
     command("uninfjump", "", "Lose endless jumps"),
     command("unjetpack", "", "Lose the jetpack"),

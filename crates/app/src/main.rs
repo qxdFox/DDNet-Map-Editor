@@ -61,6 +61,7 @@ mod tee;
 mod text_mode;
 mod tools;
 mod watched;
+mod wavpack;
 mod widgets;
 
 use eframe::egui;

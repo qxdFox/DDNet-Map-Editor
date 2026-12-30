@@ -772,6 +772,7 @@ impl Game {
         self.world.cores[id] = None;
         if let Some(position) = self.tee(id).map(|t| t.position) {
             self.events.push(Event::Gone(id, position));
+            self.events.push(Event::Sound(Sound::Die, position));
         }
         let Some(player) = &mut self.players[id] else {
             return;

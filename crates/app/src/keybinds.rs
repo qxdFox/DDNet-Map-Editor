@@ -156,20 +156,19 @@ binds! {
         DebugInfo debug_info "Show FPS" "Ctrl+Shift+D"
     }
     "Testing the map" {
-        TeleportToCursor teleport_to_cursor "Teleport to cursor or free camera" ""
+        TeleportToCursor teleport_to_cursor "Teleport to cursor" ""
         TeleportDummy teleport_dummy "Teleport dummy to cursor" ""
-        FreeView free_view "Free camera" ""
-        Hitboxes hitboxes "Show pickup hitboxes" ""
+        FreeView free_view "Toggle free view" ""
+        Hitboxes hitboxes "Toggle pickup hitboxes" ""
         Rescue rescue "Back to last safe place" ""
         Respawn respawn "Respawn" ""
-        ConnectDummy connect_dummy "Connect or disconnect dummy" ""
-        Invincible invincible "Invincible" ""
-        EndlessHook endless_hook "Endless hook" ""
-        EndlessJump endless_jump "Endless jumps" ""
-        GiveWeapons give_weapons "Get all weapons" ""
-        TakeWeapons take_weapons "Lose all weapons" ""
-        DeepFreeze deep_freeze "Deep freeze" ""
-        Solo solo "Solo" ""
+        ConnectDummy connect_dummy "Toggle dummy" ""
+        Invincible invincible "Toggle invincible" ""
+        EndlessHook endless_hook "Toggle endless hook" ""
+        EndlessJump endless_jump "Toggle endless jumps" ""
+        ToggleWeapons toggle_weapons "Toggle weapons" ""
+        Unfreeze unfreeze "Unfreeze" ""
+        Solo solo "Toggle solo" ""
     }
     "Brush" {
         PickTiles pick_tiles "Pick tiles or show quad image (hold)" "Space"
@@ -347,6 +346,12 @@ impl Keybinds {
     /// Reads what [`Self::write`] has written. Unknown names and keys are skipped.
     pub fn read(&mut self, text: &str) {
         let (id, keys) = text.split_once(' ').unwrap_or((text, ""));
+        // How it was called before
+        let id = if id == "give_weapons" {
+            "toggle_weapons"
+        } else {
+            id
+        };
         if let Some(info) = BINDS.iter().find(|b| b.id == id) {
             self.0[info.bind as usize] = parse_slots(keys);
         }

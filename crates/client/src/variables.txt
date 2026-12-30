@@ -87,3 +87,10 @@ int	cl_showhud_spectator	1	0	1	Show ingame HUD (Spectator HUD)
 int	cl_spectator_mouseclicks	1	0	1	Enables left-click to toggle between spectating the closest player and free-view
 int	cl_smooth_spectating_time	300	0	5000	Time of smooth camera switch animation when spectating in ms (0 for off)
 int	ec_cursor_opacity_spec	0	0	100	Opacity of your cursor when spectating in freeview
+int	snd_enable	1	0	1	Sound enable
+int	snd_volume	30	0	100	Sound volume
+int	snd_game_volume	30	0	100	Game sound volume
+int	snd_nonactive_mute	0	0	1	Mute sounds when window is not active
+int	snd_game	1	0	1	Enable game sounds
+int	snd_gun	1	0	1	Enable gun sound
+int	snd_long_pain	1	0	1	Enable long pain sound (used when shooting in freeze)

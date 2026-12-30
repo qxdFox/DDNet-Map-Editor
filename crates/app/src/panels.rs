@@ -1378,7 +1378,7 @@ impl Editor {
         } else if !self.brush.is_empty() {
             "Left mouse button paints, with Shift it fills an area. Right click clears the brush."
         } else {
-            "Drag to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer."
+            "Drag to create a brush, or hold Space to pick tiles. Ctrl+right click selects a layer. Hold right click to move your tee."
         };
         let painter = ui.painter().with_clip_rect(bar);
         let lay_out = |size| {

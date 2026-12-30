@@ -6,6 +6,13 @@ pub struct Prng {
     increment: u64,
 }
 
+/// The same numbers every time, for what does not matter
+impl Default for Prng {
+    fn default() -> Self {
+        Self::new([0; 2])
+    }
+}
+
 impl Prng {
     pub fn new(seed: [u64; 2]) -> Self {
         let increment = (seed[1] << 1) | 1;

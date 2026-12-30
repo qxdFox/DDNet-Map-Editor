@@ -373,6 +373,7 @@ impl Game {
                     }
                 }
             }
+            "unfreeze" => self.tee_mut(id)?.unfreeze(),
             "invincible" => {
                 let (tee, _) = self.both(id)?;
                 tee.invincible = number(0).map_or(!tee.invincible, |n| n != 0);
@@ -532,6 +533,9 @@ mod tests {
         }
         assert!(game.command(0, "nonsense").is_some());
         assert_eq!(game.command(0, ""), None);
+        game.tee_mut(0).unwrap().freeze_ticks = 100;
+        game.command(0, "unfreeze");
+        assert_eq!(game.tee(0).unwrap().freeze_ticks, 0);
         assert_eq!(game.command(7, "weapons"), None);
     }
 

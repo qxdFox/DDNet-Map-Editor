@@ -166,6 +166,15 @@ commands and settings that change how you play are there. Fast input works as in
 Under Settings, **More settings**, there are keys for testing without any command, like teleporting yourself or the dummy
 to the cursor, invincibility, and endless hook. You choose the keys, as none are set at first. They come before your DDNet binds.
 
+While you edit, the game goes on without keys. Hold the right mouse button on the map, with nothing in the brush, to
+carry your tee, and let go to drop it. It falls, freezes and reacts to what you change. **Test** continues exactly there,
+with the same weapon and aim. In coop, only the place and the aim stay.
+
+What can be known before the host answers is shown at once: your movement, ninja, weapons, freeze, sounds and effects.
+
+The sounds are those of DDNet, or your own from its `audio` folder, as loud as in your DDNet settings (`snd_enable`,
+`snd_volume`, `snd_game_volume`).
+
 Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
 
 In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
@@ -240,5 +249,6 @@ Every push to `main` and every pull request is built and tested on Windows, macO
 The physics in `crates/physics` are a port of DDNet's code, under the same license as the files in
 `assets`. These are from DDNet, see [LICENSE-ddnet.txt](assets/LICENSE-ddnet.txt); its fonts
 have licenses of their own. The skin `default` is by Magnus Auvinen (zlib license), and `x_ninja` is
-from DDNet's skins ([CC-BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). The behaviour of the editor and the map format follow DDNet's source
+from DDNet's skins ([CC-BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). The sounds in `assets/audio`
+are from DDNet as well, unchanged and under the same CC-BY-SA 3.0. The behaviour of the editor and the map format follow DDNet's source
 code.

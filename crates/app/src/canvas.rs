@@ -267,9 +267,8 @@ impl Editor {
         } else if on_sources {
             self.use_sources(&response, &world, typing);
         }
-        if on_map && !on_proof && !on_path && self.text_mode.is_none() {
-            self.place_tee(&response, &game, was_free, typing);
-        }
+        let was_free = was_free && !on_proof && !on_path && self.text_mode.is_none();
+        self.place_tee(&response, &game, was_free, typing || !on_map);
 
         let writing = self.text_mode.is_some();
         let hovered = response.hovered() && !on_proof && !writing || !self.canvas.is_idle();

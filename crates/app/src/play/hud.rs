@@ -4,12 +4,13 @@
 
 use super::Play;
 use super::bind_wheel::LETTERS;
+use super::early::State;
 use crate::freeze_bar::bar;
 use crate::tee::{Sheet, WEAPONS, fit};
 use client::{Client, HudPlace};
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::*;
-use physics::{Core, SIZE, TICKS_PER_SECOND, Tee, Weapon};
+use physics::{Core, SIZE, TICKS_PER_SECOND, Weapon};
 use std::f32::consts::PI;
 
 /// The height of the window in the units of the HUD
@@ -149,11 +150,11 @@ impl Play {
             pixels,
         };
         let id = self.shown_tee(client);
-        let tee = id.and_then(|id| self.game.tee(id).zip(self.game.core(id)));
-        if let Some((tee, core)) = tee.filter(|_| is_on("cl_showhud_ddrace")) {
+        let tee = id.and_then(|id| self.state(id).zip(self.shown_core(id)));
+        if let Some((state, core)) = tee.filter(|_| is_on("cl_showhud_ddrace")) {
             let place = client.hud("player_state");
             let canvas = canvas(place, window.min, vec2(5.0, 8.5));
-            self.draw_state(&canvas, tee, core, is_on("cl_showhud_jumps_indicator"));
+            self.draw_state(&canvas, &state, core, is_on("cl_showhud_jumps_indicator"));
         }
 
         let corner = pos2(window.right(), window.bottom() - HEIGHT * unit);
@@ -220,7 +221,8 @@ impl Play {
     }
 
     /// The weapons, the jumps and everything that is different about the tee
-    fn draw_state(&self, canvas: &Canvas, tee: &Tee, core: &Core, shows_jumps: bool) {
+    fn draw_state(&self, canvas: &Canvas, state: &State, core: &Core, shows_jumps: bool) {
+        let tee = &state.tee;
         let weapons = &tee.weapons;
         // How wide each of them is, and how far the first one is moved
         let widths = [16.0, 12.0, 12.0, 12.0, 12.0, 12.0];
@@ -247,7 +249,7 @@ impl Play {
             pictures.draw_flat(canvas.painter, sprite, at, size, -PI / 4.0, tint);
             x += widths[i];
         }
-        let ninja = weapons.ninja_ticks(self.game.tick);
+        let ninja = weapons.ninja_ticks(state.tick);
         if weapons.got[Weapon::Ninja as usize] && ninja > 0 {
             let progress = ninja as f32 / (15 * TICKS_PER_SECOND) as f32;
             // The bar has a length of 64 and is filled from the bottom.
@@ -313,7 +315,7 @@ impl Play {
     fn draw_position(&self, canvas: &Canvas, client: &Client) -> f32 {
         let is_on = |name: &str| client.variables.is_on(name);
         let id = self.shown_tee(client).unwrap_or(usize::MAX);
-        let tee = self.game.tee(id);
+        let state = self.state(id);
         let at = self.position(id).unwrap_or(self.position);
         let white = Color32::WHITE;
         let tiles = |v: f32| format!("{:.2}", v / 32.0);
@@ -323,10 +325,9 @@ impl Play {
             lines.push(("X:", tiles(at.x), white));
             lines.push(("Y:", tiles(at.y), white));
         }
-        let cores = self.before.get(id).and_then(Option::as_ref);
-        if let Some((tee, core)) = tee.zip(self.game.core(id)) {
+        if let Some((state, (_, before, core, _))) = state.zip(self.between(id)) {
             if is_on("cl_showhud_player_speed") {
-                let old = cores.map_or([0.0; 2], |c| [c.velocity.x, c.velocity.y]);
+                let old = [before.velocity.x, before.velocity.y];
                 let new = [core.velocity.x, core.velocity.y];
                 let color = |i: usize| match new[i].abs() - old[i].abs() {
                     _ if new[i].abs() < 2.0 / 256.0 => white,
@@ -352,7 +353,7 @@ impl Play {
                 add("Angle:", format!("{angle:.2}"));
             }
             if is_on("ec_showhud_player_checkpoint") && self.game.collision.has_checkpoints() {
-                add("Checkpoint:", tee.tele_checkpoint.to_string());
+                add("Checkpoint:", state.tee.tele_checkpoint.to_string());
             }
         }
         if lines.is_empty() {

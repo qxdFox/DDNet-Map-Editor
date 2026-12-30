@@ -399,3 +399,34 @@ fn parts_of_the_hud_can_be_moved() {
     assert_eq!(c.hud("score").scale, 5.0);
     assert_eq!(c.hud("player_state"), client::HudPlace::default());
 }
+
+#[test]
+fn a_pause_changes_nothing_and_never_shoots() {
+    let here = [Some(physics::vec2(0.0, 0.0)); 2];
+    for shots in 0..5 {
+        for is_held in [false, true] {
+            let mut client = client(&[]);
+            for _ in 0..shots {
+                client.key("mouse1", true);
+                client.key("mouse1", false);
+            }
+            if is_held {
+                client.key("mouse1", true);
+            }
+            client.key("d", true);
+            client.set_aim([-50.0, 20.0]);
+            let before = client.tick(here, true)[0];
+            let controls = client.pause();
+            let still = controls.still()[0];
+            client.resume(controls);
+            let after = client.tick(here, true)[0];
+
+            assert_eq!(client.aim(), [-50.0, 20.0]);
+            assert_eq!(still, after);
+            assert_eq!([after.direction, after.target[0]], [0, -50]);
+            // Letting go is one step to an even number, which does not shoot.
+            assert_eq!(after.fire, before.fire + is_held as u8);
+            assert_eq!(after.fire % 2, 0);
+        }
+    }
+}

@@ -24,6 +24,7 @@ pub enum Sound {
     Switch,
     Pain,
     Jump,
+    Die,
     HookGround,
     HookPlayer,
     HookNothing,
