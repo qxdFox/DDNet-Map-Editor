@@ -9,6 +9,8 @@ use eframe::egui::{DragValue, Response, Ui};
 
 /// The settings on this page
 const NAMES: &[&str] = &[
+    "inp_mousesens",
+    "ui_mousesens",
     "cl_antiping",
     "cl_antiping_players",
     "cl_antiping_weapons",
@@ -118,6 +120,13 @@ impl Page<'_> {
     }
 
     fn show(&mut self, ui: &mut Ui) {
+        ui.strong("Mouse");
+        let text = "How fast the crosshair moves (inp_mousesens).";
+        self.number(ui, "inp_mousesens", "Ingame mouse sens.", "", text);
+        let text = "How fast the cursor of the emote wheel moves (ui_mousesens).";
+        self.number(ui, "ui_mousesens", "UI mouse sens.", "", text);
+        ui.separator();
+
         ui.strong("AntiPing");
         let text = "Show others in coop where they probably are now, instead of where they were when the message was sent.";
         let is_on = self.switch(ui, "cl_antiping", "AntiPing", text);

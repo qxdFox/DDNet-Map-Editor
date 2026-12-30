@@ -13,6 +13,29 @@ use eframe::egui::{
 use session::net::{NAME_BYTES, cut};
 
 const WIDTH: f32 = 420.0;
+/// The columns behind the name of an action: the space for the scroll bar, the button to reset it
+/// with a gap, and its two keys
+const SCROLL_BAR: f32 = 10.0;
+const RESET: f32 = 36.0;
+const GAP: f32 = 4.0;
+const SLOT: f32 = 102.0;
+const INDENT: f32 = 5.0;
+
+fn label_font() -> FontId {
+    FontId::proportional(10.0)
+}
+
+/// Wide enough for the longest name of an action
+fn width(ui: &Ui) -> f32 {
+    let width = |info: &Info| {
+        let label = info.label.to_owned();
+        let galley = ui.fonts(|f| f.layout_no_wrap(label, label_font(), Color32::WHITE));
+        galley.size().x
+    };
+    let longest = BINDS.iter().map(width).fold(0.0, f32::max);
+    let columns = SCROLL_BAR + RESET + GAP + 2.0 * SLOT;
+    WIDTH.max((INDENT + longest + 2.0 * GAP + columns).ceil())
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
@@ -95,7 +118,7 @@ impl Editor {
             .collapsible(false)
             .default_pos([110.0, 80.0])
             .show(&ctx, |ui| {
-                ui.set_width(WIDTH);
+                ui.set_width(width(ui));
                 ui.horizontal(|ui| {
                     let tab = &mut self.more_settings.tab;
                     ui.choice_value(tab, Tab::General, "General");
@@ -346,20 +369,19 @@ impl Editor {
         let bind = info.bind;
         let size = vec2(ui.available_width(), 13.0);
         let (mut row, _) = ui.allocate_exact_size(size, Sense::hover());
-        // Space for the scroll bar
-        row.cut_right(10.0);
-        let reset = row.cut_right(36.0);
+        row.cut_right(SCROLL_BAR);
+        let reset = row.cut_right(RESET);
         if !keys.is_default(bind) {
             let button = Button::new("Reset", Look::Normal, "Go back to the default keys.");
             if button.show(ui, reset, (bind as usize, "reset")).clicked() {
                 keys.reset(bind);
             }
         }
-        row.cut_right(4.0);
-        let mut slots = row.cut_right(204.0);
+        row.cut_right(GAP);
+        let mut slots = row.cut_right(2.0 * SLOT);
         let mut captures = false;
         for slot in 0..2 {
-            let mut rect = slots.cut_left(102.0);
+            let mut rect = slots.cut_left(SLOT);
             rect.cut_right(2.0);
             let chord = keys.get(bind)[slot];
             let waits = self.more_settings.capture.as_ref();
@@ -406,10 +428,10 @@ impl Editor {
             }
         }
         ui.painter_at(row).text(
-            row.left_center() + vec2(5.0, 0.0),
+            row.left_center() + vec2(INDENT, 0.0),
             Align2::LEFT_CENTER,
             info.label,
-            FontId::proportional(10.0),
+            label_font(),
             Color32::WHITE,
         );
         captures
