@@ -904,6 +904,49 @@ fn everybody_computes_the_same_test_of_the_map() {
 }
 
 #[test]
+fn those_who_do_not_play_see_the_tees() {
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();
+    let (a, _, a_session) = join(&server, "a");
+    let (b, _, _) = join(&server, "b");
+    a.send(ToServer::PlayJoin { at: [300.0; 2] });
+    let shoot = physics::Input {
+        target: [100, 0],
+        ..Default::default()
+    };
+    for (tick, fire) in [(3, 0), (12, 1)] {
+        let inputs = [physics::Input { fire, ..shoot }; 2];
+        a.send(ToServer::PlayInput { tick, inputs });
+    }
+    let mut game = physics::Game::new(a_session.map(), [0; 2]).unwrap();
+    follow(&a, &mut game, 20);
+    let mut last = 0;
+    let mut seen_bullet = false;
+    while last < 20 {
+        match next(&b).unwrap() {
+            ToClient::Seen(seen) => {
+                assert!(seen.tick > last);
+                last = seen.tick;
+                seen_bullet |= !seen.bullets.is_empty();
+                assert!(seen.tees.iter().all(|t| t.id == 0));
+                if last == game.tick {
+                    assert_eq!(seen, game.seen());
+                }
+            }
+            ToClient::Step(_) | ToClient::Game { .. } => panic!("not for those who watch"),
+            _ => {}
+        }
+    }
+    assert!(seen_bullet);
+    // Who plays gets the whole game instead.
+    join_test(&b);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(200) {
+        assert!(!matches!(next(&b).unwrap(), ToClient::Seen(_)));
+    }
+}
+
+#[test]
 fn a_test_ends_with_the_last_player_and_can_start_again() {
     let local = std::net::Ipv4Addr::LOCALHOST;
     let server = Server::start(Map::default_map(), local, 0, "secret".into()).unwrap();

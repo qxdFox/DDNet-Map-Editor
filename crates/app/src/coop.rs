@@ -500,6 +500,7 @@ impl Editor {
                 }
                 Ok(ToClient::Game { place, state }) => self.receive_game(place, &state),
                 Ok(ToClient::Step(step)) => self.receive_step(&step),
+                Ok(ToClient::Seen(seen)) => self.receive_seen(seen),
                 Ok(ToClient::Testers(testers)) => self.receive_testers(testers),
                 Ok(ToClient::Chat { client, text }) => {
                     let author = coop.author(client);

@@ -99,8 +99,15 @@ impl Play {
         let Some((picture, start)) = self.game.emotes(id).picture else {
             return;
         };
-        let second = TICKS_PER_SECOND as f32;
         let age = (self.game.tick - 1 - start) as f32 + self.progress();
+        self.pictures.draw_emoticon(painter, t, picture, age, at);
+    }
+}
+
+impl Pictures {
+    /// The picture above a tee, `age` ticks after it was chosen
+    pub fn draw_emoticon(&self, painter: &Painter, t: &Transform, picture: u8, age: f32, at: Vec2) {
+        let second = TICKS_PER_SECOND as f32;
         let left = 2.0 * second - age;
         if age < 0.0 || left <= 0.0 {
             return;
@@ -115,8 +122,7 @@ impl Play {
         let part = (Sheet::Emoticons, [picture % 4, picture / 4, 1, 1]);
         let tint = Color32::WHITE.gamma_multiply(strength);
         let size = vec2(64.0, 64.0 * height);
-        self.pictures
-            .draw(painter, t, part, place, size, PI / 6.0 * wiggle, tint);
+        self.draw(painter, t, part, place, size, PI / 6.0 * wiggle, tint);
     }
 }
 

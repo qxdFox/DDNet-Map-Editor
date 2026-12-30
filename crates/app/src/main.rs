@@ -56,6 +56,7 @@ mod sources;
 mod tee;
 mod text_mode;
 mod tools;
+mod watched;
 mod widgets;
 
 use eframe::egui;

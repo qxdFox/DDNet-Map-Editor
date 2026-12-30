@@ -13,7 +13,7 @@ use crate::relay_host::{RelayHost, RelayLogin, RelayStatus};
 use crate::secure::{Exchange, Opener, Sealer, read_exactly};
 use crate::session::{CLIENT_SHIFT, highest_id};
 use ddmap::{Id, Map, Tiles};
-use physics::{Act, Input, Step};
+use physics::{Act, Input, SEEN_INTERVAL, Seen, Step};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
@@ -321,17 +321,23 @@ pub enum ToClient {
     Step(Step),
     /// Who tests the map, for everybody
     Testers(Players),
+    /// What those see of the test who do not take part
+    Seen(Seen),
 }
 
 impl ToClient {
     /// Whether this is replaced by a newer message soon anyway
     fn is_optional(&self) -> bool {
-        matches!(self, Self::Cursor { .. } | Self::Latency { .. })
+        matches!(
+            self,
+            Self::Cursor { .. } | Self::Latency { .. } | Self::Seen(_)
+        )
     }
 
     fn is_valid(&self) -> bool {
         match self {
             Self::Cursor { cursor, .. } => cursor.is_valid(),
+            Self::Seen(seen) => seen.is_valid(),
             Self::Testers(testers) => testers.iter().all(|(p, _)| *p < 64),
             Self::Held { held, .. } => held.as_ref().is_none_or(Held::is_valid),
             Self::Welcome { peers, .. } => peers.iter().all(|p| {
@@ -1187,6 +1193,18 @@ impl Room {
             self.arena = None;
             return self.send_testers();
         };
+        let is_shown = |s: &Step| s.tick % SEEN_INTERVAL == 0;
+        let watches =
+            |(id, m): (&u32, &Member)| !clients.contains(id) && m.ready.load(Ordering::Relaxed);
+        let has_watchers = self.clients.iter().any(watches);
+        let seen = (has_watchers && steps.iter().any(is_shown)).then(|| arena.seen());
+        if let Some(Ok(frame)) = seen.map(|seen| encode(&ToClient::Seen(seen))) {
+            let frame = Arc::new(frame);
+            for (_, member) in self.clients.iter().filter(|(id, m)| watches((id, m))) {
+                // When it does not fit, there soon is a newer one.
+                let _ = member.queue.try_send(Frame::Encoded(frame.clone()));
+            }
+        }
         let mut lost = vec![];
         for step in steps {
             let Ok(frame) = encode(&ToClient::Step(step)).map(Arc::new) else {

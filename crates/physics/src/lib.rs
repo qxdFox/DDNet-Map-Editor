@@ -15,6 +15,7 @@ mod hook_line;
 mod math;
 mod practice;
 mod prng;
+mod seen;
 mod settings;
 mod shared;
 #[cfg(test)]
@@ -36,6 +37,7 @@ pub use hook_line::{HookLine, Outcome};
 pub use math::{Vec2, vec2};
 pub use practice::{Emotes, Eyes};
 pub use prng::Prng;
+pub use seen::{SEEN_INTERVAL, Seen, SeenBullet, SeenLaser, SeenTee};
 pub use settings::Settings;
 pub use shared::{Act, Step};
 pub use tuning::Tuning;

@@ -3,7 +3,7 @@
 
 use crate::net::ToClient;
 use ddmap::Map;
-use physics::{Act, Game, Input, Step, TICKS_PER_SECOND, vec2};
+use physics::{Act, Game, Input, Seen, Step, TICKS_PER_SECOND, vec2};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -170,6 +170,11 @@ impl Arena {
             }
             self.acts.push((place * 2 + is_dummy as u8, act));
         }
+    }
+
+    /// What those see who do not take part
+    pub fn seen(&self) -> Seen {
+        self.game.seen()
     }
 
     pub fn map_changed(&mut self) {

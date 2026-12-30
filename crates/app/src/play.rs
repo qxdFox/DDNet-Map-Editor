@@ -20,7 +20,7 @@ use crate::widgets::{Button, Corners, Cut, Look};
 use client::{Action, Client, TEES, unpack};
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
-use physics::{Act, Core, Eyes, Game, Input, Race, TICKS_PER_SECOND, Weapon};
+use physics::{Act, Core, Game, Input, Race, TICKS_PER_SECOND, Weapon};
 use session::Session;
 use session::net::{Cursor, ToServer, Tool};
 use std::time::{Duration, Instant};
@@ -342,7 +342,13 @@ impl Play {
                 self.draw_emoticon(painter, t, id, look.position);
                 let name = names.iter().find(|n| n.0 == id && self.own(id).is_none());
                 if let Some((_, name)) = name {
-                    draw_name(painter, t.screen(look.position.into()), t, name);
+                    draw_name(
+                        painter,
+                        t.screen(look.position.into()),
+                        t,
+                        name,
+                        Color32::WHITE,
+                    );
                 }
             }
         }
@@ -372,7 +378,7 @@ impl Play {
 }
 
 /// The name of somebody else above the tee
-fn draw_name(painter: &Painter, tee: Pos2, t: &Transform, name: &str) {
+pub fn draw_name(painter: &Painter, tee: Pos2, t: &Transform, name: &str, color: Color32) {
     let font = FontId::proportional((18.0 / t.scale()).clamp(8.0, 40.0));
     let at = tee - vec2(0.0, 38.0 / t.scale());
     for shift in [
@@ -384,11 +390,11 @@ fn draw_name(painter: &Painter, tee: Pos2, t: &Transform, name: &str) {
         let shade = Color32::from_black_alpha(100);
         painter.text(at + shift, Align2::CENTER_BOTTOM, name, font.clone(), shade);
     }
-    painter.text(at, Align2::CENTER_BOTTOM, name, font, Color32::WHITE);
+    painter.text(at, Align2::CENTER_BOTTOM, name, font, color);
 }
 
 /// What is between two places, unless something was teleported
-fn mix(old: physics::Vec2, new: physics::Vec2, amount: f32, limit: f32) -> Vec2 {
+pub fn mix(old: physics::Vec2, new: physics::Vec2, amount: f32, limit: f32) -> Vec2 {
     let (old, new) = (to_egui(old), to_egui(new));
     match (new - old).length() <= limit {
         true => old + (new - old) * amount,
@@ -1032,21 +1038,6 @@ impl Play {
         let (old, core, progress) = self.between(id)?;
         let info = self.game.tee(id)?;
         let tick = self.game.tick;
-        let since_shot = info.weapons.shot_tick.map_or(i32::MAX / 2, |t| tick - t);
-        // DDNet's server decides about the eyes.
-        let chosen = self.game.emotes(id).eyes.filter(|(_, until)| tick < *until);
-        let eyes = if tick < info.pain_until || info.deep_frozen || info.live_frozen {
-            Eyes::Pain
-        } else if info.freeze_ticks > 0 {
-            Eyes::Blink
-        } else if let Some((eyes, _)) = chosen {
-            eyes
-        } else if since_shot.min(tick) % 250 > 245 {
-            Eyes::Blink
-        } else {
-            Eyes::Normal
-        };
-        let below = physics::vec2(core.position.x, core.position.y + 16.0);
         Some(tee::Look {
             position: self.position(id)?,
             speed: old.velocity.mix(core.velocity, progress).x,
@@ -1054,10 +1045,10 @@ impl Play {
             direction: self.aim(client, id).normalized(),
             frozen: info.freeze_ticks > 0 || info.deep_frozen,
             weapon: info.weapons.active,
-            since_shot: since_shot as f32 - 1.0 + self.progress(),
+            since_shot: self.game.shot_age(id) as f32 - 1.0 + self.progress(),
             random: tick as usize,
-            eyes,
-            in_air: !self.game.collision.is_solid(below),
+            eyes: self.game.eyes(id),
+            in_air: self.game.is_in_air(core),
         })
     }
 

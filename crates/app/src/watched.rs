@@ -1,0 +1,273 @@
+//! Shows the tees of those who test the map to the others, who go on mapping. The host sends what
+//! can be seen of its game, which is shown slightly in the past to move evenly.
+
+use crate::app::Editor;
+use crate::canvas::Transform;
+use crate::coop::peer_color;
+use crate::items::{self, Colors};
+use crate::play::{draw_name, mix};
+use crate::tee::{Look, Pictures};
+use eframe::egui::*;
+use physics::{Core, HookState, SEEN_INTERVAL, Seen, SeenTee, TICKS_PER_SECOND};
+use std::collections::VecDeque;
+use std::time::Instant;
+
+const TICKS: f64 = TICKS_PER_SECOND as f64;
+/// After this many seconds without anything new, the test is over.
+const TIMEOUT: f64 = 1.0;
+/// From which difference on, in seconds, the clock jumps instead of getting closer slowly
+const JUMP: f64 = 0.5;
+/// How many ticks it is shown in the past at most because of an uneven connection
+const MAX_LATE: f64 = 15.0;
+
+pub struct Watched {
+    frames: VecDeque<Seen>,
+    start: Instant,
+    /// When tick 0 would have arrived
+    zero: f64,
+    /// When the last one has arrived
+    last: f64,
+    /// How many ticks later than usual something arrives sometimes
+    late: f64,
+    pictures: Pictures,
+    colors: Colors,
+}
+
+/// What is shown right now: two pictures of the game and the time between them
+struct Moment<'a> {
+    old: &'a Seen,
+    new: &'a Seen,
+    time: f64,
+}
+
+impl Moment<'_> {
+    fn progress(&self) -> f32 {
+        let length = (self.new.tick - self.old.tick).max(1) as f64;
+        ((self.time - self.old.tick as f64) / length).clamp(0.0, 1.0) as f32
+    }
+
+    /// How many ticks ago something happened that is `age` ticks old in the newer picture
+    fn age(&self, age: i32) -> f32 {
+        (age as f64 - (self.new.tick as f64 - self.time).max(0.0)) as f32
+    }
+
+    /// A tee as the drawing needs it, and where its hook is
+    fn tee(&self, new: &SeenTee) -> (Core, Look, Option<Vec2>) {
+        let old = self.old.tees.iter().find(|t| t.id == new.id).unwrap_or(new);
+        let progress = self.progress();
+        let ticks = (self.new.tick - self.old.tick).max(1) as f32;
+        let speed = old.velocity.length().max(new.velocity.length());
+        let position = mix(
+            old.position,
+            new.position,
+            progress,
+            speed * 1.5 * ticks + 32.0,
+        );
+        let mut core = Core::new(new.position);
+        core.velocity = new.velocity;
+        core.direction = new.direction as i32;
+        core.jumped = if new.has_jumps { 0 } else { 2 };
+        if new.hook.is_some() {
+            core.hook_state = HookState::Flying;
+        }
+        let hook = new.hook.map(|hook| {
+            let old = old.hook.unwrap_or(old.position);
+            mix(old, hook, progress, 200.0 * ticks)
+        });
+        let [x, y] = new.target.map(|v| v as f32);
+        let direction = match vec2(x, y) {
+            Vec2::ZERO => vec2(1.0, 0.0),
+            target => target.normalized(),
+        };
+        let since_shot = self.age(new.shot_age);
+        let look = Look {
+            position,
+            speed: old.velocity.mix(new.velocity, progress).x,
+            moved: vec2(
+                new.position.x - old.position.x,
+                new.position.y - old.position.y,
+            ),
+            direction,
+            frozen: new.is_frozen,
+            weapon: new.weapon,
+            // It is only fired after this moment.
+            since_shot: if since_shot < 0.0 { 1000.0 } else { since_shot },
+            random: self.new.tick as usize,
+            eyes: new.eyes,
+            in_air: new.in_air,
+        };
+        (core, look, hook)
+    }
+}
+
+/// The two pictures around a time
+fn moment(frames: &VecDeque<Seen>, time: f64) -> Option<Moment<'_>> {
+    let new = frames.iter().position(|f| f.tick as f64 >= time);
+    let new = new.unwrap_or(frames.len().checked_sub(1)?);
+    let old = new.saturating_sub(1);
+    Some(Moment {
+        old: &frames[old],
+        new: &frames[new],
+        time,
+    })
+}
+
+impl Watched {
+    fn new(pictures: Pictures, colors: Colors) -> Self {
+        Self {
+            frames: VecDeque::new(),
+            start: Instant::now(),
+            zero: 0.0,
+            last: f64::NEG_INFINITY,
+            late: 0.0,
+            pictures,
+            colors,
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    fn push(&mut self, now: f64, seen: Seen) {
+        let zero = now - seen.tick as f64 / TICKS;
+        let is_older = self.frames.back().is_some_and(|f| f.tick >= seen.tick);
+        // Another test has started, or it was interrupted.
+        if is_older || (zero - self.zero).abs() > JUMP || now - self.last > TIMEOUT {
+            self.frames.clear();
+            (self.zero, self.late) = (zero, 0.0);
+        }
+        let late = (zero - self.zero) * TICKS;
+        self.late = late.max(self.late * 0.995).min(MAX_LATE);
+        self.zero += (zero - self.zero) * 0.05;
+        self.last = now;
+        self.frames.push_back(seen);
+        let time = self.time(now);
+        while self.frames.get(1).is_some_and(|f| (f.tick as f64) < time) {
+            self.frames.pop_front();
+        }
+    }
+
+    /// The tick that is shown
+    fn time(&self, now: f64) -> f64 {
+        (now - self.zero) * TICKS - SEEN_INTERVAL as f64 - self.late - 0.5
+    }
+
+    fn moment(&self) -> Option<Moment<'_>> {
+        let now = self.now();
+        let is_over = now - self.last > TIMEOUT;
+        moment(&self.frames, self.time(now)).filter(|_| !is_over)
+    }
+
+    fn draw(&self, painter: &Painter, t: &Transform, names: &[(usize, String, Color32)]) {
+        let Some(moment) = self.moment() else { return };
+        for laser in &moment.new.lasers {
+            let [from, to] = [laser.from, laser.to].map(|v| vec2(v.x, v.y));
+            let age = moment.age(laser.age);
+            if age >= 0.0 {
+                let colors = self.colors.shot(laser.weapon);
+                items::draw_beam(painter, t, from, to, colors, age, items::LASER_TIME);
+                items::draw_splat(painter, t, &self.pictures, to, colors, moment.new.tick);
+            }
+        }
+        for bullet in &moment.new.bullets {
+            let at = mix(bullet.from, bullet.to, moment.progress(), f32::MAX);
+            let way = vec2(bullet.to.x - bullet.from.x, bullet.to.y - bullet.from.y);
+            let seconds = moment.age(bullet.age) / TICKS_PER_SECOND as f32;
+            if seconds >= 0.0 {
+                items::draw_bullet(painter, t, &self.pictures, bullet.weapon, at, way, seconds);
+            }
+        }
+        let tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
+        for (_, (core, look, hook)) in &tees {
+            if let Some(hook) = hook {
+                self.pictures.draw_hook(painter, t, core, look, *hook);
+            }
+        }
+        for (tee, (core, look, _)) in &tees {
+            self.pictures.draw_tee(painter, t, core, look);
+            if let Some((picture, age)) = tee.emote {
+                let age = moment.age(age);
+                self.pictures
+                    .draw_emoticon(painter, t, picture, age, look.position);
+            }
+            if let Some((_, name, color)) = names.iter().find(|n| n.0 == tee.id as usize) {
+                draw_name(painter, t.screen(look.position.into()), t, name, *color);
+            }
+        }
+    }
+}
+
+impl Editor {
+    /// Something new of the game of those who test the map
+    pub fn receive_seen(&mut self, seen: Seen) {
+        if self.watched.is_none() {
+            let pictures = Pictures::new(&self.ctx);
+            let colors = Colors::new(self.ddnet());
+            self.watched = Some(Watched::new(pictures, colors));
+        }
+        if let Some(watched) = &mut self.watched {
+            let now = watched.now();
+            watched.push(now, seen);
+        }
+    }
+
+    /// Whether the tee of somebody is on the map. It is shown instead of the cursor.
+    pub fn has_tee(&self, client: u32) -> bool {
+        let Some(moment) = self.watched.as_ref().and_then(Watched::moment) else {
+            return false;
+        };
+        let mut places = self.testers.iter().filter(|(_, c)| *c == client);
+        places.any(|(place, _)| moment.new.tees.iter().any(|t| t.id / 2 == *place))
+    }
+
+    /// The tees of those who test the shared map, while this editor does not
+    pub fn draw_watched(&self, painter: &Painter, t: &Transform) {
+        let Some(watched) = self.watched.as_ref().filter(|w| w.moment().is_some()) else {
+            return;
+        };
+        if self.shown_coop().is_none() {
+            return;
+        }
+        let names: Vec<_> = self
+            .tee_names()
+            .into_iter()
+            .map(|(id, name)| {
+                let mut testers = self.testers.iter();
+                let client = testers.find(|(place, _)| *place as usize == id / 2);
+                (id, name, peer_color(client.map_or(0, |c| c.1)))
+            })
+            .collect();
+        watched.draw(painter, t, &names);
+        painter.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(tick: i32) -> Seen {
+        Seen {
+            tick,
+            tees: vec![],
+            bullets: vec![],
+            lasers: vec![],
+        }
+    }
+
+    #[test]
+    fn a_moment_is_between_two_pictures() {
+        let frames: VecDeque<_> = [10, 12, 14].map(seen).into();
+        let at = |time| {
+            let m = moment(&frames, time).unwrap();
+            (m.old.tick, m.new.tick, m.progress())
+        };
+        assert_eq!(at(13.0), (12, 14, 0.5));
+        assert_eq!(at(12.0), (10, 12, 1.0));
+        // It stops at the first and the last one.
+        assert_eq!(at(3.0), (10, 10, 0.0));
+        assert_eq!(at(20.0), (12, 14, 1.0));
+        assert!(moment(&VecDeque::new(), 1.0).is_none());
+    }
+}

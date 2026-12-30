@@ -12,7 +12,7 @@ const PULLEY: (Sheet, [u8; 4]) = (Sheet::Extras, [4, 0, 1, 1]);
 const HEXAGON: (Sheet, [u8; 4]) = (Sheet::Extras, [6, 0, 2, 2]);
 const SNOWFLAKE: (Sheet, [u8; 4]) = (Sheet::Extras, [0, 0, 2, 2]);
 /// Milliseconds after which a laser is as thin as nothing, if tunings do not change it
-const LASER_TIME: f32 = 150.0;
+pub const LASER_TIME: f32 = 150.0;
 /// The size of what is drawn at the end of a laser
 const HEAD: f32 = 20.0 * std::f32::consts::FRAC_1_SQRT_2;
 
@@ -42,6 +42,14 @@ impl Colors {
             dragger: pair("dragger"),
         }
     }
+
+    /// Of what somebody has shot
+    pub fn shot(&self, weapon: Weapon) -> [Color32; 2] {
+        match weapon {
+            Weapon::Shotgun => self.shotgun,
+            _ => self.rifle,
+        }
+    }
 }
 
 /// Seconds since a bullet or grenade started
@@ -65,6 +73,69 @@ pub struct Canvas<'a> {
 
 fn egui(v: physics::Vec2) -> Vec2 {
     vec2(v.x, v.y)
+}
+
+/// The two bars of a laser. `ticks` is how long it is there already, which makes it thinner.
+pub fn draw_beam(
+    painter: &Painter,
+    t: &Transform,
+    from: Vec2,
+    to: Vec2,
+    colors: [Color32; 2],
+    ticks: f32,
+    time: f32,
+) {
+    let way = (to - from).normalized();
+    let left = 1.0 - (ticks * 1000.0 / TICKS_PER_SECOND as f32 / time).clamp(0.0, 1.0);
+    let side = way.rot90() * left;
+    if way == Vec2::ZERO || left == 0.0 {
+        return;
+    }
+    for (tint, half, inset) in [(colors[0], 7.0, 0.0), (colors[1], 5.0, 1.0)] {
+        let (from, to) = (from + way * inset, to - way * inset);
+        let corners = [from - side * half, from + side * half, to + side * half];
+        let corners = corners.into_iter().chain([to - side * half]);
+        let points = corners.map(|v| t.screen(v.into())).collect();
+        painter.add(Shape::convex_polygon(points, tint, Stroke::NONE));
+    }
+}
+
+/// What is at the end of a laser
+pub fn draw_splat(
+    painter: &Painter,
+    t: &Transform,
+    pictures: &Pictures,
+    at: Vec2,
+    colors: [Color32; 2],
+    tick: i32,
+) {
+    let part = SPLATS[tick as usize % 3];
+    for (tint, size) in colors.into_iter().zip([24.0, 20.0]) {
+        let size = Vec2::splat(size);
+        pictures.draw(painter, t, part, at, size, tick as f32, tint);
+    }
+}
+
+/// A bullet or grenade that moves along `way` and has started `seconds` ago
+pub fn draw_bullet(
+    painter: &Painter,
+    t: &Transform,
+    pictures: &Pictures,
+    weapon: Weapon,
+    at: Vec2,
+    way: Vec2,
+    seconds: f32,
+) {
+    let (y, angle) = match weapon {
+        // Two turns each second
+        Weapon::Grenade => (8, seconds * 2.0 * TAU),
+        Weapon::Shotgun => (6, way.angle()),
+        _ => (4, way.angle()),
+    };
+    let x = if weapon == Weapon::Gun { 6 } else { 10 };
+    let part = (Sheet::Game, [x, y, 2, 2]);
+    let size = Vec2::splat(32.0);
+    pictures.draw(painter, t, part, at, size, angle, Color32::WHITE);
 }
 
 impl Canvas<'_> {
@@ -127,15 +198,7 @@ impl Canvas<'_> {
             return;
         }
         let way = at - egui(p.position(&self.game.settings, time - 0.001));
-        let (y, angle) = match p.weapon {
-            // Two turns each second
-            Weapon::Grenade => (8, time * 2.0 * TAU),
-            Weapon::Shotgun => (6, way.angle()),
-            _ => (4, way.angle()),
-        };
-        let x = if p.weapon == Weapon::Gun { 6 } else { 10 };
-        let part = (Sheet::Game, [x, y, 2, 2]);
-        self.sprite(part, at, Vec2::splat(32.0), angle, Color32::WHITE);
+        draw_bullet(self.painter, self.t, self.pictures, p.weapon, at, way, time);
     }
 
     fn draw_pickup(&self, p: &physics::Pickup) {
@@ -181,28 +244,10 @@ impl Canvas<'_> {
         self.sprite((Sheet::Game, part), at, size, angle, Color32::WHITE);
     }
 
-    /// The two bars of a laser. `ticks` is how long it is there already, which makes it thinner.
-    fn draw_beam(&self, from: Vec2, to: Vec2, colors: [Color32; 2], ticks: f32, time: f32) {
-        let way = (to - from).normalized();
-        let left = 1.0 - (ticks * 1000.0 / TICKS_PER_SECOND as f32 / time).clamp(0.0, 1.0);
-        let side = way.rot90() * left;
-        if way == Vec2::ZERO || left == 0.0 {
-            return;
-        }
-        for (tint, half, inset) in [(colors[0], 7.0, 0.0), (colors[1], 5.0, 1.0)] {
-            let (from, to) = (from + way * inset, to - way * inset);
-            let corners = [from - side * half, from + side * half, to + side * half];
-            let corners = corners.into_iter().chain([to - side * half]);
-            let points = corners.map(|v| self.t.screen(v.into())).collect();
-            self.painter
-                .add(Shape::convex_polygon(points, tint, Stroke::NONE));
-        }
-    }
-
     fn draw_door(&self, from: Vec2, to: Vec2, is_open: bool) {
         let colors = self.colors.door;
         if !is_open {
-            self.draw_beam(to, from, colors, 1.0, LASER_TIME);
+            draw_beam(self.painter, self.t, to, from, colors, 1.0, LASER_TIME);
         }
         for (tint, half) in [(colors[0], 8.0), (colors[1], 6.0)] {
             let corner = from - Vec2::splat(half);
@@ -240,19 +285,32 @@ impl Canvas<'_> {
         };
         match &laser.kind {
             Kind::Shot(shot) => {
-                let colors = match shot.weapon {
-                    Weapon::Shotgun => self.colors.shotgun,
-                    _ => self.colors.rifle,
-                };
+                let colors = self.colors.shot(shot.weapon);
                 let zone = self.game.collision.tune_zone(shot.from);
                 let time = self.game.settings.tunings[zone as usize].laser_bounce_delay;
-                self.draw_beam(other, at, colors, now - shot.tick as f32, time);
-                self.draw_splat(at, colors);
+                draw_beam(
+                    self.painter,
+                    self.t,
+                    other,
+                    at,
+                    colors,
+                    now - shot.tick as f32,
+                    time,
+                );
+                draw_splat(self.painter, self.t, self.pictures, at, colors, tick);
             }
             Kind::Light(_) => {
                 let start = step.max(tick - 4);
                 let colors = self.colors.freeze;
-                self.draw_beam(other, at, colors, now - start as f32, LASER_TIME);
+                draw_beam(
+                    self.painter,
+                    self.t,
+                    other,
+                    at,
+                    colors,
+                    now - start as f32,
+                    LASER_TIME,
+                );
                 let pulse = HEAD * (1.2 + 0.1 * (now / 2.0).sin());
                 let angle = (at - other).angle();
                 let size = Vec2::splat(pulse);
@@ -266,19 +324,33 @@ impl Canvas<'_> {
                 // Like rubber, it gets thinner when it is long.
                 let thickness = (at - other).length().sqrt() / 5.0;
                 let ticks = thickness.clamp(1.0, 5.0);
-                self.draw_beam(at, other, self.colors.dragger, ticks, LASER_TIME);
+                draw_beam(
+                    self.painter,
+                    self.t,
+                    at,
+                    other,
+                    self.colors.dragger,
+                    ticks,
+                    LASER_TIME,
+                );
                 self.draw_pulley(at, beam.strength, beam.ignores_walls, true);
             }
-            Kind::Turret(turret) => self.draw_splat(at, guns(turret.freezes)),
-            Kind::Plasma(plasma) => self.draw_splat(at, guns(plasma.freezes)),
-        }
-    }
-
-    fn draw_splat(&self, at: Vec2, colors: [Color32; 2]) {
-        let tick = self.game.tick;
-        let part = SPLATS[tick as usize % 3];
-        for (tint, size) in colors.into_iter().zip([24.0, 20.0]) {
-            self.sprite(part, at, Vec2::splat(size), tick as f32, tint);
+            Kind::Turret(turret) => draw_splat(
+                self.painter,
+                self.t,
+                self.pictures,
+                at,
+                guns(turret.freezes),
+                tick,
+            ),
+            Kind::Plasma(plasma) => draw_splat(
+                self.painter,
+                self.t,
+                self.pictures,
+                at,
+                guns(plasma.freezes),
+                tick,
+            ),
         }
     }
 

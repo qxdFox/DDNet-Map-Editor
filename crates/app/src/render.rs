@@ -834,26 +834,41 @@ impl Renderer {
         start..self.calls.len()
     }
 
-    /// Queues all layers of a map. The physics layers come last, as in DDNet's editor.
-    pub fn draw_map(&mut self, scene: &Scene) -> Range<usize> {
+    /// Queues all layers of a map. The physics layers come last, as in DDNet's editor. The players
+    /// are between the two parts, at the place of the game layer.
+    pub fn draw_map(&mut self, scene: &Scene) -> [Range<usize>; 2] {
         let start = self.calls.len();
+        let mut middle = None;
         self.set_envelopes(scene);
         for physics in [false, true] {
-            for group in scene.map.groups.iter().filter(|g| (scene.visible)(g.id)) {
+            for group in &scene.map.groups {
+                if !(scene.visible)(group.id) {
+                    if !physics && scene.map.game_group().is_some_and(|g| g.id == group.id) {
+                        middle.get_or_insert(self.calls.len());
+                    }
+                    continue;
+                }
                 let (view, clip) = scene.place(group);
                 let clip = clip.filter(|_| !physics);
                 let is_game = scene.map.game_group().is_some_and(|g| g.id == group.id);
                 if scene.show_ingame && is_game && !physics {
                     self.draw_ingame(view, clip);
                 }
-                for layer in group.layers.iter().filter(|l| (scene.visible)(l.id)) {
+                for layer in &group.layers {
+                    if layer.tiles().is_some_and(|t| t.kind == TilesKind::Game) {
+                        middle.get_or_insert(self.calls.len());
+                    }
+                    if !(scene.visible)(layer.id) {
+                        continue;
+                    }
                     if is_physics(layer) == physics && scene.shows_detail(layer) {
                         self.draw_layer(scene, layer, view, clip, 1.0);
                     }
                 }
             }
         }
-        start..self.calls.len()
+        let middle = middle.unwrap_or(self.calls.len());
+        [start..middle, middle..self.calls.len()]
     }
 
     /// Queues the map in the order of the game: what is behind the players, and what is in front of

@@ -120,6 +120,10 @@ Inputs are sent for a tick in the future, early enough to arrive in time. Until 
 happen with them, so the own tee reacts at once ([together.rs](../crates/app/src/play/together.rs)). Fast input
 does the same for a few ticks more.
 
+Everybody else in the session only gets what can be seen of the game ([seen.rs](../crates/physics/src/seen.rs)), 25
+times per second, so that mapping stays fast. [watched.rs](../crates/app/src/watched.rs) draws the tees from that, a
+moment later to move evenly, at the place of the game layer in the map.
+
 With antiping, others are shown in the tick of the own tee as well, although their keys are not known yet
 ([together.rs](../crates/app/src/play/together.rs) decides who). The smoothing
 ([smoothing.rs](../crates/app/src/play/smoothing.rs)) is the one of Entity Client: the last prediction is continued with

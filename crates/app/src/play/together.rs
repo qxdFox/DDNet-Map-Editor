@@ -544,7 +544,7 @@ impl Editor {
     }
 
     /// The names of the others in the test, by the ids of their tees
-    pub(super) fn tee_names(&self) -> Vec<(usize, String)> {
+    pub fn tee_names(&self) -> Vec<(usize, String)> {
         let testers = self.testers.iter();
         let names = testers.filter_map(|(place, client)| {
             let name = self.peer_name(*client)?;

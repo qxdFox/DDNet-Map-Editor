@@ -169,8 +169,8 @@ to the cursor, invincibility, and endless hook. You choose the keys, as none are
 Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
 
 In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
-chat. Others can go on mapping meanwhile, and what they change gets into the test. It uses the same connection as
-mapping, so nobody has to forward another port. If the connection is lost, your test goes on alone.
+chat. Others can go on mapping meanwhile, and what they change gets into the test. Those who go on mapping see the
+tees of those who test, with their hooks and shots. It uses the same connection as mapping, so nobody has to forward another port. If the connection is lost, your test goes on alone.
 
 **Settings** in that menu, or **More settings > Testing**, has antiping, its smoothing, and fast input. They start with
 the values from your DDNet settings. What you change there is only used in the editor, and your DDNet files are never

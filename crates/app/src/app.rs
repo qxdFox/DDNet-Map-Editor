@@ -152,6 +152,8 @@ pub struct Editor {
     pub quarter_turns: usize,
 
     pub play: Option<crate::play::Play>,
+    /// The test of others, as seen from the editor
+    pub watched: Option<crate::watched::Watched>,
     /// The game of the others is on its way or already played.
     pub wants_test: bool,
     /// Who tests the map in coop, by their place in the game
@@ -311,6 +313,7 @@ impl Editor {
             grid_factor: 1,
             quarter_turns: 1,
             play: None,
+            watched: None,
             wants_test: false,
             testers: vec![],
             ddnet: None,

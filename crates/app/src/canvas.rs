@@ -307,7 +307,7 @@ impl Editor {
             show(renderer.draw_quads(QUAD_IMAGE, image, view, None));
         } else {
             let pixels = window.size() * ctx.pixels_per_point();
-            show(renderer.draw_map(&Scene {
+            let [behind, in_front] = renderer.draw_map(&Scene {
                 map: self.doc.session.map(),
                 view: &|group| self.doc.camera.view(group, aspect),
                 visible: &|id| !self.doc.hidden.contains(&id),
@@ -315,7 +315,10 @@ impl Editor {
                 show_ingame: self.settings.show_ingame,
                 millis: self.doc.millis,
                 window: pixels.into(),
-            }));
+            });
+            show(behind);
+            self.draw_watched(&painter, &game);
+            show(in_front);
             self.draw_overlays(&painter, &world, &game, &selected_group);
             self.draw_text_cursor(&painter, &world);
             self.draw_paths(&mut renderer, &painter, &world, hovered, &mut show);
@@ -886,7 +889,9 @@ impl Editor {
 
     fn draw_peers(&self, painter: &Painter, game: &Transform, window: Rect) {
         for (id, peer) in self.other_peers() {
-            let Some(cursor) = peer.cursor else { continue };
+            let Some(cursor) = peer.cursor.filter(|_| !self.has_tee(id)) else {
+                continue;
+            };
             // Points at the tiles that it changes, even if their group moves differently.
             let on_layer = cursor.layer.and_then(|l| self.layer_transform(l, window));
             let at = match on_layer {
