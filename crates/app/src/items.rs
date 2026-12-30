@@ -13,6 +13,7 @@ const HEXAGON: (Sheet, [u8; 4]) = (Sheet::Extras, [6, 0, 2, 2]);
 const SNOWFLAKE: (Sheet, [u8; 4]) = (Sheet::Extras, [0, 0, 2, 2]);
 /// Milliseconds after which a laser is as thin as nothing, if tunings do not change it
 pub const LASER_TIME: f32 = 150.0;
+const RANGE_COLOR: Color32 = Color32::from_rgb(255, 215, 70);
 /// The size of what is drawn at the end of a laser
 const HEAD: f32 = 20.0 * std::f32::consts::FRAC_1_SQRT_2;
 
@@ -187,14 +188,22 @@ impl Canvas<'_> {
         }
     }
 
-    /// Where the bullets or grenades are, and their radius
-    pub fn bullets(&self, grenades: bool) -> impl Iterator<Item = (Vec2, f32)> {
-        let projectiles = self.game.entities.projectiles.iter();
-        let wanted = projectiles.filter(move |p| (p.weapon == Weapon::Grenade) == grenades);
-        wanted.map(|p| {
-            let time = flight_time(self.game, p, self.progress);
-            (egui(p.position(&self.game.settings, time)), p.radius())
-        })
+    /// Around each pickup, how close the middle of a tee has to be to get it
+    pub fn draw_pickup_ranges(&self) {
+        for pickup in &self.game.entities.pickups {
+            let (at, range) = (egui(pickup.position), physics::Pickup::RANGE);
+            let radius = range / self.t.scale();
+            let place = self.t.screen(at.into());
+            let is_near = self.painter.clip_rect().expand(radius).contains(place);
+            if is_near && !self.is_off(pickup.switch) {
+                let line = Stroke::new(
+                    (2.0 / self.t.scale()).max(1.0),
+                    RANGE_COLOR.gamma_multiply(0.8),
+                );
+                self.painter
+                    .circle(place, radius, RANGE_COLOR.gamma_multiply(0.1), line);
+            }
+        }
     }
 
     fn draw_projectile(&self, p: &Projectile) {

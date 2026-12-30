@@ -12,7 +12,7 @@ use crate::{Collision, Game, SIZE, Settings, TICKS_PER_SECOND, Vec2, Weapon, til
 
 /// How often entities move, in ticks
 const STEP: i32 = 7;
-pub const PICKUP_REACH: f32 = 14.0 + 6.0;
+const PICKUP_REACH: f32 = 14.0 + 6.0;
 
 /// Something to draw for a moment
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,11 +93,6 @@ impl Projectile {
             origin: None,
             gone: false,
         }
-    }
-
-    /// How close it has to get to a tee to hit it
-    pub fn radius(&self) -> f32 {
-        if self.freezes { 1.0 } else { 6.0 }
     }
 
     /// Where it is some seconds after the start
@@ -230,6 +225,11 @@ pub struct Pickup {
     pub flags: u8,
     speed: Vec2,
     origin: Option<Origin>,
+}
+
+impl Pickup {
+    /// The middle of a tee has to be closer than that to get it.
+    pub const RANGE: f32 = PICKUP_REACH + SIZE;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -726,7 +726,7 @@ impl Game {
         };
         let mut target = None;
         if hits {
-            let radius = p.radius();
+            let radius = if p.freezes { 1.0 } else { 6.0 };
             let not_owner = |id| Some(id) != owner;
             target = self.tee_on_line(previous, hit_at, radius, p.owner, not_owner);
             if let Some((_, at)) = target {

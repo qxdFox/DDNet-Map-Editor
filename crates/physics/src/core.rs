@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 /// Width and height of a tee
 pub const SIZE: f32 = 28.0;
-/// How close the end of a hook has to get to a tee
-pub const HOOK_RADIUS: f32 = 2.0;
 const BOX: Vec2 = vec2(SIZE, SIZE);
 /// The team of tees that are in every team at once
 pub const TEAM_SUPER: usize = MAX_PLAYERS;
@@ -281,7 +279,7 @@ impl Core {
                 let Some(point) = other.position.closest_on_line(self.hook_position, new) else {
                     continue;
                 };
-                if other.position.distance(point) < SIZE + HOOK_RADIUS {
+                if other.position.distance(point) < SIZE + 2.0 {
                     let distance = self.hook_position.distance(other.position);
                     if self.hooked_player.is_none() || distance < closest {
                         self.triggered.hook_attach_player = true;

@@ -3,7 +3,6 @@
 //! time, and draws the tees.
 
 mod emotes;
-mod hitboxes;
 mod hook_lines;
 mod smoothing;
 mod together;
@@ -322,8 +321,7 @@ impl Play {
         early.draw_lasers();
         early.draw_projectiles(false);
         let grenades = client.variables.is_on("cl_antiping_grenade");
-        let grenades = if grenades { early } else { &now };
-        grenades.draw_projectiles(true);
+        if grenades { early } else { &now }.draw_projectiles(true);
         let tees = self.tees(client);
         let count = self.game.world.cores.len();
         let positions = (0..count).map(|id| self.position(id));
@@ -356,7 +354,7 @@ impl Play {
             }
         }
         if self.shows_hitboxes {
-            self.draw_hitboxes(painter, t, early, grenades);
+            now.draw_pickup_ranges();
         }
     }
 

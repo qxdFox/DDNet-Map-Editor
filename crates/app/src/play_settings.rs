@@ -36,8 +36,9 @@ fn tip(response: Response, text: &str) {
 impl Editor {
     pub fn play_settings(&mut self, ui: &mut Ui, settings: &mut Settings) {
         ui.strong("View");
-        let response = checkbox(ui, &mut settings.show_hitboxes, "Show hitboxes");
-        let text = "[{hitboxes}] Show the size of tees and entities. Hooks reach a tee up to the outer circle.";
+        let response = checkbox(ui, &mut settings.show_hitboxes, "Show pickup hitboxes");
+        let text =
+            "[{hitboxes}] A tee gets a pickup when the middle of the tee is inside its circle.";
         tip(response, text);
         ui.separator();
         let variables = &mut self.ddnet().variables;
