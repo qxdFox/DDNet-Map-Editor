@@ -132,28 +132,12 @@ pub fn outline(painter: &Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(rect, 0.0, Stroke::new(pixel, color), StrokeKind::Inside);
 }
 
-/// An outline that is visible on every tileset
-fn clear_outline(painter: &Painter, rect: Rect) {
-    let pixel = 1.0 / painter.pixels_per_point();
-    outline(painter, rect.expand(pixel), Color32::BLACK);
-    outline(painter, rect, Color32::WHITE);
-    outline(painter, rect.shrink(pixel), Color32::BLACK);
-}
-
 /// Text on tiles, with a shadow
 fn tile_text(painter: &Painter, at: Pos2, text: &str, size: f32) {
-    let pixel = 1.0 / painter.pixels_per_point();
-    let write = |at, color| {
-        let font = FontId::proportional(size);
-        painter.text(at, Align2::LEFT_TOP, text, font, color);
-    };
-    for shadow in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
-        write(
-            at + Vec2::from(shadow) * pixel,
-            Color32::from_black_alpha(160),
-        );
-    }
-    write(at, Color32::WHITE);
+    let font = FontId::proportional(size);
+    let shadow = at + vec2(0.7, 0.7);
+    painter.text(shadow, Align2::LEFT_TOP, text, font.clone(), Color32::BLACK);
+    painter.text(at, Align2::LEFT_TOP, text, font, Color32::WHITE);
 }
 
 fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
@@ -313,6 +297,9 @@ impl Editor {
         show(renderer.draw_checker(window.size().into(), checker));
         if picking {
             self.draw_picker(&mut renderer, &picker, &mut show);
+            if let Some(palette) = Brush::pick(self.tile_look().0, &self.numbers, 0, 0, 16, 16) {
+                self.draw_tile_info(&painter, &picker, &palette.tiles);
+            }
         } else if on_image {
             let image = self.selected_layer().and_then(|l| l.props.image);
             renderer.upload_quads(QUAD_IMAGE, &[whole_image(area)]);
@@ -659,6 +646,20 @@ impl Editor {
         show(renderer.draw_tiles(BRUSH, kind, image, color, t.view, [0.0; 2], None));
     }
 
+    /// The index of each tile, if this is turned on
+    fn draw_tile_info(&self, painter: &Painter, t: &Transform, tiles: &Tiles) {
+        if self.tile_info == TileInfo::Off {
+            return;
+        }
+        each_visible(painter, t, tiles, [0, 0], |rect, cell| {
+            let text = match self.tile_info {
+                TileInfo::Hex => format!("{:02X}", cell.index),
+                _ => cell.index.to_string(),
+            };
+            tile_text(painter, rect.min, &text, rect.height() * 0.3);
+        });
+    }
+
     /// The color of a layer, which is never transparent for the brush
     fn brush_color(&self, layer: Option<&Layer>) -> [f32; 4] {
         match layer.filter(|_| self.settings.brush_colors) {
@@ -702,10 +703,6 @@ impl Editor {
         if let Drag::Grab(start) | Drag::Fill(start) = self.canvas.drag {
             let area = tiles_between(start, mouse);
             show_selection(painter, t, area);
-            if picking {
-                // The tint cannot be seen on white tiles.
-                clear_outline(painter, t.tiles(area));
-            }
             return;
         }
         if picking {
@@ -715,10 +712,6 @@ impl Editor {
                 if let Some(text) = explain(&self.entities.name, kind, index) {
                     set_tooltip(painter.ctx(), text);
                 }
-                let rect = t.tiles([x, y, 1, 1]);
-                clear_outline(painter, rect);
-                let at = rect.min + vec2(2.0, 1.0);
-                tile_text(painter, at, &format!("{}", y * 16 + x), 8.0);
             }
             return;
         }
@@ -803,16 +796,7 @@ impl Editor {
         if let Some(LayerContent::Tiles(tiles)) = self.selected_layer().map(|l| &l.content) {
             let size = [0, 0, tiles.width as i32, tiles.height as i32];
             outline(painter, world.tiles(size), Color32::WHITE);
-            if self.tile_info != TileInfo::Off {
-                each_visible(painter, world, tiles, [0, 0], |rect, cell| {
-                    let font = FontId::proportional(rect.height() * 0.3);
-                    let text = match self.tile_info {
-                        TileInfo::Hex => format!("{:02X}", cell.index),
-                        _ => cell.index.to_string(),
-                    };
-                    painter.text(rect.min, Align2::LEFT_TOP, text, font, Color32::WHITE);
-                });
-            }
+            self.draw_tile_info(painter, world, tiles);
         }
         if group.clipping {
             outline(
