@@ -293,6 +293,7 @@ impl Coop {
             text(ui, rect, Align2::LEFT_CENTER, state, white);
             return;
         }
+        let weak = ui.visuals().weak_text_color();
         let mut rect = row(ui);
         let relayed = self.server.as_ref().and_then(Server::relay_status);
         if let (Some(status), Some(relay)) = (&relayed, &self.relay) {
@@ -310,6 +311,8 @@ impl Coop {
             if copy.show(ui, rect.cut_right(65.0), "copy").clicked() {
                 ui.ctx().copy_text(format!("{relay}/{code}"));
             }
+            rect.cut_right(6.0);
+            text(ui, rect, Align2::RIGHT_CENTER, &self.count(), weak);
             text(ui, rect, Align2::LEFT_CENTER, &code, white);
             if let Some(reason) = &status.problem {
                 problem(ui, reason);
@@ -319,12 +322,29 @@ impl Coop {
         let state = match &self.server {
             Some(server) => format!("Hosting on port {}", server.port()),
             None if self.can_edit => "Connected".into(),
-            None => "Connected, only watching".into(),
+            None => "Only watching".into(),
         };
         text(ui, rect, Align2::LEFT_CENTER, &state, white);
-        if let Some(ping) = self.client.latency().filter(|_| self.server.is_none()) {
-            let weak = ui.visuals().weak_text_color();
-            text(ui, rect, Align2::RIGHT_CENTER, &format!("{ping} ms"), weak);
+        if let Some(latency) = self.client.latency().filter(|_| self.server.is_none()) {
+            let ping = rect.cut_right(40.0);
+            text(
+                ui,
+                ping,
+                Align2::RIGHT_CENTER,
+                &format!("{latency} ms"),
+                weak,
+            );
+        }
+        text(ui, rect, Align2::RIGHT_CENTER, &self.count(), weak);
+    }
+
+    /// How many are here, and how many can be
+    fn count(&self) -> String {
+        let count = self.peers.len() + 1;
+        match self.server.as_ref().map_or(self.places, Server::places) {
+            // Relays that are not up to date do not say it.
+            0 => count.to_string(),
+            places => format!("{count}/{places}"),
         }
     }
 

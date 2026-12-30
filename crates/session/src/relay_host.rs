@@ -152,7 +152,14 @@ impl Shared {
         let create = encode(&FromHost::Create { previous }).map_err(lost)?;
         stream.write_all(&sealer.seal(&create)).map_err(lost)?;
         match read_message(&mut stream, &mut opener, HELLO) {
-            Ok(ToHost::Created { code, token }) => *session = Some((code, token)),
+            Ok(ToHost::Created {
+                code,
+                token,
+                max_guests,
+            }) => {
+                *session = Some((code, token));
+                self.accept.set_max_guests(max_guests.0);
+            }
             Ok(ToHost::Unavailable(reason)) => return Err(Ended::Lost(reason)),
             Ok(_) => return Err(Ended::Lost("The relay does not make sense.".into())),
             Err(e) if opener.is_unproven() && e.kind() == std::io::ErrorKind::Other => {

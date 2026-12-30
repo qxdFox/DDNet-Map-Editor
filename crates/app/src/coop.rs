@@ -114,6 +114,8 @@ pub struct Coop {
     pub requests: Vec<(u32, String)>,
     /// How many people were removed by this host
     removed: usize,
+    /// How many can be in the session, or 0 if that is not known
+    places: u32,
     pub peers: BTreeMap<u32, Peer>,
     pub highlights: Vec<Highlight>,
     /// Edits that wait until the cursors are where they were made, with the time for each. They
@@ -248,6 +250,7 @@ impl Editor {
             waiting: false,
             requests: vec![],
             removed: 0,
+            places: 0,
             peers: BTreeMap::new(),
             highlights: vec![],
             delayed: VecDeque::new(),
@@ -483,8 +486,10 @@ impl Editor {
                     map,
                     number,
                     ids,
+                    places,
                     peers,
                 }) => {
+                    coop.places = places;
                     coop.id = Some(client);
                     coop.waiting = false;
                     let returned = coop.resume.replace(Resume { client, token }).is_some();

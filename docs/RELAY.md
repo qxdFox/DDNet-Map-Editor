@@ -78,3 +78,6 @@ a minute.
 
 The editors in a session need the same version, but the relay rarely has to be updated. If it does, the
 editor says so.
+
+Relays from before 30 December 2026 do not tell the editor how many guests they allow. Everything works with
+them, but the Coop window shows `2` instead of `2/8`.

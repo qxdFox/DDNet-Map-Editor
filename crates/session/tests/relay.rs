@@ -12,6 +12,7 @@ fn relay(port: u16) -> Relay {
         port,
         password: "relay password".into(),
         max_sessions: 1,
+        max_guests: 7,
         ..Default::default()
     };
     Relay::start(config, |_| {}).unwrap()
@@ -74,6 +75,8 @@ fn guests_edit_together_through_the_relay() {
     let relay = relay(0);
     let (server, status) = host(&relay, "relay password");
     let code = status.code.unwrap();
+    // Together with the host
+    assert_eq!(server.places(), 8);
     let a = join(&relay, &code, "secret", None);
     let (_, map) = welcome(&a);
     assert!(map == Map::default_map());

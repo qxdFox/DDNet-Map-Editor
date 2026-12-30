@@ -9,7 +9,7 @@
 
 use crate::net::*;
 use crate::secure::{Exchange, Opener, Sealer};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
@@ -89,6 +89,7 @@ pub(crate) enum ToHost {
     Created {
         code: String,
         token: u64,
+        max_guests: Added,
     },
     Unavailable(String),
     /// `origin` is the same for everybody with the same address, without giving it away.
@@ -97,6 +98,23 @@ pub(crate) enum ToHost {
         origin: u64,
     },
     Ping,
+}
+
+/// A number at the end of a message that older versions do not send, and ignore when they get it.
+/// This way, it does not need another [`VERSION`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Added(pub Option<u32>);
+
+impl Serialize for Added {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.0.unwrap_or_default().serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Added {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(Self(u32::deserialize(from).ok()))
+    }
 }
 
 pub(crate) fn send_request(stream: &mut TcpStream, request: Request) -> io::Result<()> {
@@ -598,6 +616,7 @@ impl Shared {
         number: u64,
         control: (Sender<ToHost>, TcpStream),
     ) -> Result<String, &'static str> {
+        let max_guests = Added(Some(self.config.max_guests as u32));
         let mut sessions = lock(&self.sessions);
         if self.stopping.load(Ordering::Relaxed) {
             return Err("The relay is stopping.");
@@ -608,6 +627,7 @@ impl Shared {
                 let created = ToHost::Created {
                     code: code.clone(),
                     token: *token,
+                    max_guests,
                 };
                 let _ = control.0.send(created);
                 session.number = number;
@@ -630,6 +650,7 @@ impl Shared {
         let created = ToHost::Created {
             code: code.clone(),
             token,
+            max_guests,
         };
         let _ = control.0.send(created);
         let session = Hosted {
@@ -675,6 +696,36 @@ fn write_control(mut stream: TcpStream, mut sealer: Sealer, messages: Receiver<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_and_relays_of_different_versions_fit_together() {
+        #[derive(Serialize, Deserialize)]
+        enum Old {
+            Created { code: String, token: u64 },
+        }
+        let (code, token) = ("BCDFGH".to_owned(), 300);
+        let old = Old::Created { code, token };
+        let read = decode(encode(&old).unwrap(), HELLO).unwrap();
+        let ToHost::Created {
+            code, max_guests, ..
+        } = read
+        else {
+            panic!("another message");
+        };
+        assert_eq!((code.as_str(), max_guests), ("BCDFGH", Added(None)));
+
+        let max_guests = Added(Some(7));
+        let new = encode(&ToHost::Created {
+            code,
+            token,
+            max_guests,
+        });
+        let new = new.unwrap();
+        let Old::Created { code, token } = decode(new.clone(), HELLO).unwrap();
+        assert_eq!((code.as_str(), token), ("BCDFGH", 300));
+        let read = decode(new, HELLO).unwrap();
+        assert!(matches!(read, ToHost::Created { max_guests: n, .. } if n == max_guests));
+    }
 
     #[test]
     fn invites_are_read_however_they_are_typed() {

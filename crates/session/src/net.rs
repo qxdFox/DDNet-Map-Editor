@@ -32,7 +32,7 @@ pub const NAME_BYTES: usize = 15;
 /// The most bytes of a chat message, also as in DDNet
 pub const CHAT_BYTES: usize = 255;
 /// Has to change whenever messages or the behaviour of operations change.
-const PROTOCOL: u32 = 17;
+const PROTOCOL: u32 = 18;
 /// Has to become the same as `PROTOCOL` whenever maps or operations change, as files with the
 /// history contain both.
 pub(crate) const HISTORY_FORMAT: u32 = 13;
@@ -279,6 +279,8 @@ pub enum ToClient {
         number: u32,
         /// For [`Session::set_client`](crate::Session::set_client)
         ids: u32,
+        /// How many can be in the session, or 0 if that is not known
+        places: u32,
         peers: Vec<PeerInfo>,
     },
     /// The host shares another map from here on. The fields are those of the welcome.
@@ -534,6 +536,7 @@ pub struct Server {
     history: Arc<Mutex<History>>,
     next_client: Arc<AtomicU32>,
     /// Goes last, as the others hear about the end of the session through it.
+    places: Arc<AtomicU32>,
     relay: Option<RelayHost>,
 }
 
@@ -558,6 +561,8 @@ impl Server {
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let (mut server, accept) = Self::open(map, listener, password)?;
+        // The relay has a limit as well.
+        server.places.store(0, Ordering::Relaxed);
         server.relay = Some(RelayHost::start(login, accept, wake));
         Ok(server)
     }
@@ -569,6 +574,8 @@ impl Server {
         let host_token = random_token();
         let next_client = Arc::new(AtomicU32::new(first_client(&map)));
         let ids = next_client.clone();
+        let places = Arc::new(AtomicU32::new(MAX_CLIENTS as u32));
+        let room_places = places.clone();
         let history = Arc::new(Mutex::new(History::new(map.clone())));
         let recorded = history.clone();
         let ticks = events.clone();
@@ -577,6 +584,7 @@ impl Server {
                 map,
                 number: 0,
                 ids,
+                places: room_places,
                 history: recorded,
                 clients: HashMap::new(),
                 departed: HashMap::new(),
@@ -597,6 +605,7 @@ impl Server {
             password,
             connections: AtomicUsize::new(0),
             next_client: next_client.clone(),
+            places: places.clone(),
         });
         let accepting = accept.clone();
         std::thread::spawn(move || accepting.run(listener));
@@ -608,6 +617,7 @@ impl Server {
             room: Some(room),
             history,
             next_client,
+            places,
             relay: None,
         };
         Ok((server, accept))
@@ -631,6 +641,11 @@ impl Server {
     /// If the map is hosted through a relay
     pub fn relay_status(&self) -> Option<RelayStatus> {
         self.relay.as_ref().map(RelayHost::status)
+    }
+
+    /// How many can be in the session together with the host, or 0 if that is not known
+    pub fn places(&self) -> u32 {
+        self.places.load(Ordering::Relaxed)
     }
 
     pub fn port(&self) -> u16 {
@@ -695,9 +710,16 @@ pub(crate) struct Accept {
     password: String,
     connections: AtomicUsize,
     next_client: Arc<AtomicU32>,
+    places: Arc<AtomicU32>,
 }
 
 impl Accept {
+    /// Tells how many guests the relay lets in, if it says so. The host is not one of them.
+    pub fn set_max_guests(&self, guests: Option<u32>) {
+        let places = guests.map_or(0, |n| n.saturating_add(1).min(MAX_CLIENTS as u32));
+        self.places.store(places, Ordering::Relaxed);
+    }
+
     fn run(self: Arc<Self>, listener: TcpListener) {
         for stream in listener.incoming() {
             if self.stopping.load(Ordering::Relaxed) {
@@ -866,6 +888,8 @@ struct Room {
     number: u32,
     /// The next number of a client, which are also used for the ids of what they make
     ids: Arc<AtomicU32>,
+    /// See [`ToClient::Welcome`]
+    places: Arc<AtomicU32>,
     history: Arc<Mutex<History>>,
     clients: HashMap<u32, Member>,
     departed: HashMap<u32, Departed>,
@@ -1141,6 +1165,7 @@ impl Room {
             map: (!is_host || previous.is_some()).then(|| Box::new(self.map.clone())),
             number: self.number,
             ids: self.ids.fetch_add(1, Ordering::Relaxed),
+            places: self.places.load(Ordering::Relaxed),
             peers: self
                 .clients
                 .iter()
