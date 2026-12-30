@@ -7,6 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+const FREED_AFTER: Duration = Duration::from_secs(1);
+
 /// A changed version of the map that is read in the background
 #[derive(Debug, Clone)]
 pub struct NextMap {
@@ -26,6 +28,13 @@ impl NextMap {
             let _ = result.set((new.ok().flatten(), start.elapsed()));
         });
         Self { game }
+    }
+
+    /// The game without any players, for which this waits. The seeds are for its random numbers.
+    pub fn game(&self, seed: [u64; 2]) -> Option<Game> {
+        let mut game = self.game.wait().0.clone()?;
+        game.world.prng = crate::Prng::new(seed);
+        Some(game)
     }
 
     /// How long it took, once it is done
@@ -62,7 +71,14 @@ impl Game {
         }
         if let Some((_, map)) = self.next_map.take() {
             if let (Some(new), _) = map.game.wait() {
+                let old = self.collision.clone();
                 self.continue_in(new.clone());
+                // Freeing a huge map takes longer than a frame. Copies of the game that were
+                // tried out still use it for a moment.
+                std::thread::spawn(move || {
+                    std::thread::sleep(FREED_AFTER);
+                    drop(old);
+                });
             }
         }
     }

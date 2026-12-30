@@ -36,6 +36,8 @@ const UNIFORM_STRIDE: u64 = 256;
 /// How long new images and layers may take in each frame, so that opening a map does not block the
 /// window
 const LOADING_TIME: Duration = Duration::from_millis(4);
+/// The same for the first frame of a map that was open before
+const RETURN_TIME: Duration = Duration::from_millis(150);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -154,6 +156,8 @@ pub struct Buffers {
     free_slots: Vec<u32>,
     /// Whether some images or layers may still be missing
     incomplete: bool,
+    /// The map is shown now, so its layers must not appear one after the other.
+    is_urgent: bool,
     preparing: Preparing,
 }
 
@@ -177,6 +181,19 @@ impl Default for Preparing {
 }
 
 impl Buffers {
+    /// Nothing of a map, so that everything is uploaded once it is shown again
+    pub fn released() -> Self {
+        Self {
+            incomplete: true,
+            is_urgent: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.tiles.is_empty() && self.quads.is_empty()
+    }
+
     /// Removes the brushes, which are uploaded again when they are needed.
     pub fn forget_tools(&mut self) {
         self.tiles
@@ -635,7 +652,11 @@ impl Renderer {
         }
         if self.map.incomplete {
             let start = Instant::now();
-            self.map.incomplete = !self.add_new(map, || start.elapsed() < LOADING_TIME);
+            let limit = match std::mem::take(&mut self.map.is_urgent) {
+                true => RETURN_TIME,
+                false => LOADING_TIME,
+            };
+            self.map.incomplete = !self.add_new(map, || start.elapsed() < limit);
         }
     }
 

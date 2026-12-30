@@ -10,6 +10,10 @@ use session::{Change, Session};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long a map that is not shown stays on the graphics card, for looking at another one shortly
+const KEPT: Duration = Duration::from_secs(5);
 
 /// An open map and how it is shown
 pub struct Document {
@@ -54,6 +58,8 @@ pub struct Document {
     pub rest: crate::play::rest::Rest,
     /// What the renderer needs for this map, while it is not shown
     buffers: Buffers,
+    /// Since when it is not shown
+    hidden_since: Instant,
 }
 
 impl Document {
@@ -89,6 +95,7 @@ impl Document {
             server_settings: Default::default(),
             rest: Default::default(),
             buffers: Default::default(),
+            hidden_since: Instant::now(),
         };
         document.select_game_layer();
         document
@@ -265,6 +272,7 @@ impl Editor {
         old.buffers = std::mem::replace(&mut renderer.map, std::mem::take(&mut self.doc.buffers));
         drop(renderer);
         old.buffers.forget_tools();
+        old.hidden_since = Instant::now();
         // The brush stays, to copy from one map to another. Envelopes are not the same there.
         for quad in self.quad_brush.iter_mut().flatten() {
             (quad.pos_env, quad.color_env) = (None, None);
@@ -334,7 +342,11 @@ impl Editor {
         let mut renderer = self.renderer.lock().unwrap();
         for document in &mut self.other_docs {
             let changes = document.session.take_changes();
-            if !changes.is_empty() {
+            // A full graphics card makes everything slower, and big maps need a gigabyte.
+            if document.hidden_since.elapsed() > KEPT && !document.buffers.is_empty() {
+                document.buffers = Buffers::released();
+            }
+            if !changes.is_empty() && !document.buffers.is_empty() {
                 std::mem::swap(&mut renderer.map, &mut document.buffers);
                 renderer.update(document.session.map(), &changes);
                 std::mem::swap(&mut renderer.map, &mut document.buffers);

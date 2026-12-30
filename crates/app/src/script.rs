@@ -9,14 +9,33 @@ use eframe::egui::*;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+/// Opens the window where the file `position` of the script folder says, and without taking the
+/// focus, so that it is not in the way of whoever uses the computer.
+pub fn place_window(viewport: &mut ViewportBuilder) {
+    let file = crate::assets::data_folder().map(|f| f.join("position"));
+    let text = file.and_then(|f| std::fs::read_to_string(f).ok());
+    let place: Vec<f32> = text
+        .iter()
+        .flat_map(|t| t.split_whitespace())
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    let mut new = viewport.clone().with_active(false);
+    if let [x, y] = place[..] {
+        new = new.with_position([x, y]);
+    }
+    *viewport = new;
+}
+
 pub struct Script {
     lines: VecDeque<String>,
     wait: u32,
     shot: Option<String>,
     fps: Option<(u32, u32, Instant)>,
-    /// Until when, number of frames and longest time between two of them in ms
-    idle: Option<(Instant, u32, f64)>,
+    /// Until when, and the times between the frames in ms
+    idle: Option<(Instant, Vec<f64>)>,
     last_frame: Instant,
+    /// When the last frame began, so that what it did counts as well
+    previous: Instant,
     longest: f64,
     mouse: Pos2,
     /// Held down since the last `hold`
@@ -39,6 +58,7 @@ impl Script {
             fps: None,
             idle: None,
             last_frame: Instant::now(),
+            previous: Instant::now(),
             longest: 0.0,
             mouse: Pos2::ZERO,
             modifiers: Modifiers::NONE,
@@ -46,22 +66,29 @@ impl Script {
     }
 
     pub fn step(&mut self, ctx: &Context, input: &mut RawInput) {
+        let previous = std::mem::replace(&mut self.previous, Instant::now());
         // The real mouse must not interfere, and neither must other windows.
         input
             .events
             .retain(|e| matches!(e, Event::Screenshot { .. }));
         input.focused = true;
         input.modifiers = self.modifiers;
-        if let Some((end, count, longest)) = &mut self.idle {
+        if let Some((end, times)) = &mut self.idle {
             let now = Instant::now();
-            *longest = longest.max((now - self.last_frame).as_secs_f64() * 1000.0);
-            *count += 1;
+            times.push((now - self.last_frame).as_secs_f64() * 1000.0);
             self.last_frame = now;
             if now < *end {
                 ctx.request_repaint_after(*end - now);
                 return;
             }
-            println!("{count} frames, longest gap {longest:.1} ms");
+            times.sort_by(f64::total_cmp);
+            let slowest = &times[times.len() - times.len().div_ceil(100)..];
+            let low = 1000.0 * slowest.len() as f64 / slowest.iter().sum::<f64>();
+            println!(
+                "{} frames, longest gap {:.1} ms, 1% low {low:.0}",
+                times.len(),
+                times[times.len() - 1]
+            );
             self.idle = None;
         }
         ctx.request_repaint();
@@ -183,8 +210,8 @@ impl Script {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
             "idle" => {
-                self.last_frame = Instant::now();
-                self.idle = Some((self.last_frame + Duration::from_secs_f32(number(0)), 0, 0.0));
+                self.last_frame = previous;
+                self.idle = Some((Instant::now() + Duration::from_secs_f32(number(0)), vec![]));
             }
             "quit" => std::process::exit(0),
             _ => panic!("unknown script command '{line}'"),
