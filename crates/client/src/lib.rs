@@ -215,6 +215,25 @@ impl Client {
         used
     }
 
+    /// A key went up while something was written or a menu was open. Its command is not run, so that
+    /// the tee goes on as if it was still held.
+    pub fn forget_key(&mut self, name: &str) {
+        self.binds.key(name, false);
+        self.close_wheels();
+    }
+
+    /// The same for all keys, as the window is in the background
+    pub fn forget_all(&mut self) {
+        self.binds.release_all();
+        self.close_wheels();
+    }
+
+    /// Whether the active tee goes on with what it does now, as its player looks around
+    pub fn hold(&mut self, holds: bool) {
+        let active = self.active();
+        self.controls.held[active] = holds;
+    }
+
     /// The command of a key, for the ones that also have to work in a menu
     pub fn bind(&self, name: &str) -> Option<&str> {
         self.binds.get(Slot::parse(name)?)
@@ -292,12 +311,6 @@ impl Client {
     /// Whether the line of the hook is wanted for a tee
     pub fn shows_hook_line(&self, tee: usize) -> bool {
         self.controls.shows_hook_line[tee]
-    }
-
-    /// Stops walking, shooting and so on while the menu or the console is open.
-    pub fn rest(&mut self) {
-        let active = self.active();
-        self.controls.reset(active);
     }
 
     /// The input for the next tick. `positions` has the tees that are alive, and `has_dummy` is

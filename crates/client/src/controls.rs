@@ -26,6 +26,8 @@ pub struct Controls {
     /// What the other tee did last. It goes on with that while it waits for the next hit.
     sent: Input,
     pub(crate) active: usize,
+    /// Tees that go on with what they did last, as their player looks around
+    pub(crate) held: [bool; TEES],
 }
 
 impl Default for Controls {
@@ -43,6 +45,7 @@ impl Default for Controls {
             hammer_ticks: 0,
             sent: Input::default(),
             active: 0,
+            held: Default::default(),
         }
     }
 }
@@ -66,6 +69,18 @@ fn release(counter: &mut u8) {
 impl Controls {
     /// Whether a command was one that controls the tee
     pub fn stroke(&mut self, tee: usize, command: &str, down: bool, instant: bool) -> bool {
+        if self.held[tee] {
+            // Like in DDNet, letting go of a key does not count either.
+            let input = &mut self.input[tee];
+            let weapon = command.strip_prefix("+weapon").and_then(|n| n.parse().ok());
+            match (command, weapon) {
+                ("+nextweapon" | "+prevweapon", _) => input.wanted_weapon = 0,
+                ("+left" | "+right" | "+jump" | "+hook" | "+fire" | "+showhookcoll", _) => {}
+                (_, Some(number)) if down => input.wanted_weapon = number,
+                (_, weapon) => return weapon.is_some(),
+            }
+            return true;
+        }
         if instant && down && ["+fire", "+hook"].contains(&command) {
             self.aim_of_action = Some(self.aim[tee]);
         }
@@ -176,6 +191,7 @@ impl Controls {
         (self.left[0], self.right[0]) = (old.left[0], old.right[0]);
         self.shows_hook_line[0] = old.shows_hook_line[0];
         self.aim[0] = old.aim[0];
+        self.held[0] = old.held[0];
     }
 
     fn swap(&mut self, active: usize, reset: i64) {
@@ -204,8 +220,10 @@ impl Controls {
         }
         let input = &mut self.input[active];
         let aim = self.aim_of_action.take();
-        input.target = target(aim.unwrap_or(self.aim[active]));
-        input.direction = self.right[active] as i32 - self.left[active] as i32;
+        if !self.held[active] {
+            input.target = target(aim.unwrap_or(self.aim[active]));
+            input.direction = self.right[active] as i32 - self.left[active] as i32;
+        }
         if has_dummy {
             let (new, last) = (*input, self.last[active]);
             let controls = variables.is_on("cl_dummy_control");
@@ -235,9 +253,11 @@ impl Controls {
             }
             self.tick_other(variables, positions[active], positions[other]);
         }
-        self.last[active] = self.input[active];
+        if !self.held[active] {
+            self.last[active] = self.input[active];
+        }
         let mut inputs = [self.sent; TEES];
-        inputs[active] = self.input[active];
+        inputs[active] = self.last[active];
         inputs
     }
 

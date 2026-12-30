@@ -2,7 +2,7 @@
 
 use crate::game::Race;
 use crate::{
-    Core, Game, HookState, PickupKind, SIZE, TICKS_PER_SECOND, Tee, Vec2, Weapon, tile, vec2,
+    Core, Game, HookState, Pause, PickupKind, SIZE, TICKS_PER_SECOND, Tee, Vec2, Weapon, tile, vec2,
 };
 use serde::{Deserialize, Serialize};
 
@@ -237,8 +237,33 @@ impl Game {
         }
     }
 
-    /// Runs what a player writes after the slash in the chat. Some commands have an answer.
+    /// Runs what a player writes after the slash in the chat. Some commands have an answer. Those of
+    /// the free camera come with a number: 0 to play again, 1 to sit down and 2 to leave the game.
     pub fn command(&mut self, id: usize, text: &str) -> Option<String> {
+        let mut words = text.split_whitespace();
+        let name = words.next()?.to_ascii_lowercase();
+        if name == "pause" {
+            let pause = match words.next() {
+                Some("1") => Pause::Sits,
+                Some("2") => Pause::Leaves,
+                _ => Pause::Plays,
+            };
+            self.set_pause(id, pause);
+            return None;
+        }
+        if name == "kill" && self.pause(id) != Pause::Plays {
+            return None;
+        }
+        // Who spectates can still be moved.
+        let left = self.bring_back(id);
+        let answer = self.run_command(id, text);
+        if let Some(tick) = left {
+            self.send_away(id, tick);
+        }
+        answer
+    }
+
+    fn run_command(&mut self, id: usize, text: &str) -> Option<String> {
         let mut words = text.split_whitespace();
         let name = words.next()?.to_ascii_lowercase();
         let words: Vec<_> = words.collect();

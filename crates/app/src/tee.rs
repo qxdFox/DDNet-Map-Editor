@@ -19,6 +19,16 @@ type Animation = [&'static [Frame]; 3];
 const BASE: [[f32; 3]; 3] = [[0.0, -4.0, 0.0], [0.0, 10.0, 0.0], [0.0, 10.0, 0.0]];
 const NONE: Animation = [&[], &[], &[]];
 const IDLE: Animation = [&[], &[[0.0, -7.0, 0.0, 0.0]], &[[0.0, 7.0, 0.0, 0.0]]];
+const SIT_LEFT: Animation = [
+    &[[0.0, 0.0, 3.0, 0.0]],
+    &[[0.0, -12.0, 0.0, 0.1]],
+    &[[0.0, -8.0, 0.0, 0.1]],
+];
+const SIT_RIGHT: Animation = [
+    &[[0.0, 0.0, 3.0, 0.0]],
+    &[[0.0, 12.0, 0.0, -0.1]],
+    &[[0.0, 8.0, 0.0, -0.1]],
+];
 const IN_AIR: Animation = [&[], &[[0.0, -3.0, 0.0, -0.1]], &[[0.0, 3.0, 0.0, -0.1]]];
 const WALK: Animation = [
     &[
@@ -123,6 +133,8 @@ pub struct Look {
     pub frozen: bool,
     /// Whether the player only looks around at the moment
     pub spectates: bool,
+    /// The same, while its tee is still in the game and sits
+    pub sits: bool,
     pub weapon: Weapon,
     /// Ticks since the last shot
     pub since_shot: f32,
@@ -266,6 +278,10 @@ fn evaluate(frames: &[Frame], time: f32) -> [f32; 3] {
     std::array::from_fn(|i| from[i + 1] + (to[i + 1] - from[i + 1]) * amount)
 }
 
+fn stands(core: &Core, look: &Look) -> bool {
+    !look.in_air && core.velocity.x.abs() <= 1.0 / 256.0
+}
+
 /// Which animation a tee has, and the time in it
 fn animation(core: &Core, look: &Look) -> (Animation, f32) {
     let speed = core.velocity.x;
@@ -274,8 +290,12 @@ fn animation(core: &Core, look: &Look) -> (Animation, f32) {
     let time = |length: f32| look.position.x.rem_euclid(length) / length;
     if look.in_air {
         (IN_AIR, 0.0)
-    } else if speed.abs() <= 1.0 / 256.0 {
-        (IDLE, 0.0)
+    } else if stands(core, look) {
+        match (look.sits, look.direction.x < 0.0) {
+            (false, _) => (IDLE, 0.0),
+            (true, true) => (SIT_LEFT, 0.0),
+            (true, false) => (SIT_RIGHT, 0.0),
+        }
     } else if turns {
         (NONE, 0.0)
     } else if speed <= -RUNNING {
@@ -494,6 +514,7 @@ impl Pictures {
             direction,
             frozen: false,
             spectates: false,
+            sits: false,
             weapon: Weapon::Hammer,
             since_shot: 1000.0,
             random: 0,
@@ -509,7 +530,7 @@ impl Pictures {
     }
 
     /// Belongs behind the tee that holds it.
-    fn draw_weapon(&self, painter: &Painter, t: &Transform, look: &Look) {
+    fn draw_weapon(&self, painter: &Painter, t: &Transform, core: &Core, look: &Look) {
         let weapon = &WEAPONS[look.weapon as usize];
         let direction = look.direction;
         let mirrored = direction.x < 0.0;
@@ -521,6 +542,11 @@ impl Pictures {
             let part = (Sheet::Game, part);
             self.draw(painter, t, part, at, size, angle, Color32::WHITE);
         };
+        let lower = if look.sits && stands(core, look) {
+            3.0
+        } else {
+            0.0
+        };
         let seconds = look.since_shot / physics::TICKS_PER_SECOND as f32;
         let swing = match look.weapon {
             Weapon::Hammer => Some(evaluate(HAMMER_SWING, (seconds * 5.0).clamp(0.0, 1.0))),
@@ -530,8 +556,14 @@ impl Pictures {
         if let Some([_, _, turn]) = swing {
             let turn = if mirrored { -turn } else { turn } * TAU;
             let x = if mirrored { -weapon.offset.x } else { 0.0 };
-            let at = look.position + vec2(x, weapon.offset.y);
-            draw(weapon.part, at, size, turn - FRAC_PI_2);
+            let at = look.position + vec2(x, weapon.offset.y + lower);
+            let angle = match look.weapon == Weapon::Hammer && look.sits && seconds * 5.0 >= 1.0 {
+                // DDNet lays it down with these angles.
+                true if mirrored => 100.0,
+                true => 500.0,
+                false => turn - FRAC_PI_2,
+            };
+            draw(weapon.part, at, size, angle);
             if look.weapon == Weapon::Ninja && seconds <= 1.0 / 6.0 {
                 let part = [25, look.random as u8 % 3 * 4, 7, 4];
                 let way = match look.moved == Vec2::ZERO {
@@ -548,7 +580,7 @@ impl Pictures {
             _ => 0.0,
         };
         let mut at = look.position + direction * (weapon.offset.x - recoil);
-        at.y += weapon.offset.y;
+        at.y += weapon.offset.y + lower;
         draw(weapon.part, at, size, direction.angle());
         if let Some((mut part, offset)) = weapon.muzzle.filter(|_| look.since_shot < 5.0) {
             part[0] += look.random as u8 % 3 * 4;
@@ -644,9 +676,29 @@ impl Pictures {
 
     pub fn draw_tee(&self, painter: &Painter, t: &Transform, core: &Core, look: &Look) {
         if !look.frozen && !look.spectates {
-            self.draw_weapon(painter, t, look);
+            self.draw_weapon(painter, t, core, look);
         }
         self.draw_body(painter, t, core, look);
+    }
+
+    /// What shows where somebody spectates whose tee has left the game
+    pub fn draw_spectator(&self, painter: &Painter, t: &Transform, at: Vec2) {
+        let look = Look {
+            position: at,
+            speed: 0.0,
+            moved: Vec2::ZERO,
+            direction: vec2(1.0, 0.0),
+            frozen: false,
+            spectates: true,
+            sits: false,
+            weapon: Weapon::Gun,
+            since_shot: 1000.0,
+            random: 0,
+            eyes: Eyes::Blink,
+            in_air: false,
+        };
+        let core = Core::new(physics::vec2(at.x, at.y));
+        self.draw_body(painter, t, &core, &look);
     }
 
     fn draw_body(&self, painter: &Painter, t: &Transform, core: &Core, look: &Look) {
@@ -667,7 +719,9 @@ impl Pictures {
         };
         // First all outlines, then what is inside of them
         for (pass, tint) in [Color32::WHITE, feet].into_iter().enumerate() {
-            let foot = vec2(SIZE, SIZE / 2.0);
+            let is_flipped = look.sits && look.direction.x < 0.0 && stands(core, look);
+            let width = if is_flipped { -SIZE } else { SIZE };
+            let foot = vec2(width, SIZE / 2.0);
             draw(FOOT[pass], back.0, foot, back.1, tint);
             draw(
                 BODY[pass],
@@ -719,15 +773,16 @@ mod tests {
 
     #[test]
     fn tees_walk_run_and_turn() {
-        let chosen = |speed: f32, direction, in_air| {
+        let choose = |speed: f32, direction, in_air, sits, looks: f32| {
             let mut core = Core::new(physics::vec2(0.0, 0.0));
             (core.velocity.x, core.direction) = (speed, direction);
             let look = Look {
                 position: vec2(-25.0, 0.0),
                 speed,
-                direction: vec2(1.0, 0.0),
+                direction: vec2(looks, 0.0),
                 frozen: false,
                 spectates: false,
+                sits,
                 weapon: Weapon::Gun,
                 since_shot: 100.0,
                 random: 0,
@@ -737,6 +792,11 @@ mod tests {
             };
             animation(&core, &look)
         };
+        let chosen = |speed, direction, in_air| choose(speed, direction, in_air, false, 1.0);
+        assert!(choose(0.0, 0, false, true, 1.0) == (SIT_RIGHT, 0.0));
+        assert!(choose(0.0, 0, false, true, -1.0) == (SIT_LEFT, 0.0));
+        assert!(choose(0.0, 0, true, true, 1.0) == (IN_AIR, 0.0));
+        assert!(choose(10.0, 1, false, true, 1.0) == (WALK, 0.75));
         assert!(chosen(0.0, 0, false) == (IDLE, 0.0));
         assert!(chosen(10.0, 1, false) == (WALK, 0.75));
         assert!(chosen(-20.0, -1, false) == (RUN_LEFT, 0.875));

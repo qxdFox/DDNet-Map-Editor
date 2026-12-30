@@ -1,7 +1,9 @@
 //! What somebody sees of a game who does not take part in it. This is much less than the whole game,
 //! and nothing has to be computed to show it.
 
-use crate::{Core, Event, Eyes, Game, HookState, Kind, TICKS_PER_SECOND, Vec2, Weapon, tile};
+use crate::{
+    Core, Event, Eyes, Game, HookState, Kind, Pause, TICKS_PER_SECOND, Vec2, Weapon, tile,
+};
 use serde::{Deserialize, Serialize};
 
 /// Ticks between two of them
@@ -13,6 +15,8 @@ const LONG_AGO: i32 = 1000;
 pub struct Seen {
     pub tick: i32,
     pub tees: Vec<SeenTee>,
+    /// Who has left the game to look around, and where
+    pub spectators: Vec<(u8, Vec2)>,
     pub bullets: Vec<SeenBullet>,
     pub lasers: Vec<SeenLaser>,
     /// What happened since the last one
@@ -48,6 +52,8 @@ pub struct SeenTee {
     pub is_frozen: bool,
     pub is_live_frozen: bool,
     pub is_invincible: bool,
+    /// Whether the player only looks around
+    pub sits: bool,
     /// Unless it is only in deep freeze, which does not end
     pub freeze: Option<Freeze>,
     pub weapon: Weapon,
@@ -91,6 +97,7 @@ impl Seen {
         let bullets = self.bullets.iter().map(|b| [b.from, b.to]);
         let lasers = self.lasers.iter().map(|l| [l.from, l.to]);
         self.tees.iter().all(tee)
+            && self.spectators.iter().all(|(_, at)| finite(at))
             && events.into_iter().all(|at| finite(&at))
             && bullets.chain(lasers).all(|v| v.iter().all(finite))
     }
@@ -103,6 +110,12 @@ impl Game {
             return Eyes::Normal;
         };
         let tick = self.tick;
+        if self.pause(id) != Pause::Plays {
+            return match tee.deep_frozen || tee.freeze_ticks > 0 {
+                true => Eyes::Normal,
+                false => Eyes::Blink,
+            };
+        }
         let chosen = self.emotes(id).eyes.filter(|(_, until)| tick < *until);
         if tick < tee.pain_until || tee.deep_frozen || tee.live_frozen {
             Eyes::Pain
@@ -179,6 +192,7 @@ impl Game {
             is_frozen: tee.freeze_ticks > 0 || tee.deep_frozen,
             is_live_frozen: tee.live_frozen,
             is_invincible: tee.invincible,
+            sits: self.pause(id) == Pause::Sits,
             freeze: self.frozen_for(id),
             weapon: tee.weapons.active,
             shot_age: self.shot_age(id).min(LONG_AGO),
@@ -218,6 +232,9 @@ impl Game {
             tick: self.tick,
             tees: (0..self.world.cores.len())
                 .filter_map(|id| self.seen_tee(id))
+                .collect(),
+            spectators: (0..self.world.cores.len())
+                .filter_map(|id| Some((id as u8, self.spectator(id)?)))
                 .collect(),
             bullets: bullets.collect(),
             lasers: lasers.collect(),

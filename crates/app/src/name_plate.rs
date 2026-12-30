@@ -107,6 +107,26 @@ impl Plates {
         ]
     }
 
+    /// Above what shows where somebody spectates
+    pub fn draw_spectator(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        pictures: &Pictures,
+        at: Vec2,
+        name: Option<&TeeName>,
+    ) {
+        let mut painter = painter.clone();
+        painter.multiply_opacity(0.4);
+        let plate = Plate {
+            name,
+            keys: Default::default(),
+            is_own: false,
+            hook: None,
+        };
+        self.draw(&painter, t, pictures, at, plate);
+    }
+
     pub fn draw(
         &self,
         painter: &Painter,

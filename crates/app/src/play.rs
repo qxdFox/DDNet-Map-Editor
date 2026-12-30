@@ -34,7 +34,7 @@ use crate::widgets::{Button, Corners, Cut, Look};
 use client::{Action, Client, TEES, unpack};
 use eframe::egui::*;
 use eframe::egui_wgpu::Callback;
-use physics::{Act, Core, Game, Input, NextMap, Race, TICKS_PER_SECOND, Weapon, playable};
+use physics::{Act, Core, Game, Input, NextMap, Pause, Race, TICKS_PER_SECOND, Weapon, playable};
 use session::Session;
 use session::net::{Cursor, ToServer, Tool};
 use std::rc::Rc;
@@ -98,6 +98,10 @@ pub struct Play {
     start: Option<physics::Vec2>,
     /// Looks around without the tee.
     is_free: bool,
+    /// Which of the own tees sit or have left the game, while the player looks around
+    spectating: [bool; TEES],
+    /// The one that was played in the last frame
+    active: usize,
     /// The tee that the free camera follows
     follows: Option<usize>,
     /// Where the free camera was when that has changed, and when
@@ -177,16 +181,13 @@ fn camera_offset(client: &Client) -> Vec2 {
 
 impl Play {
     /// Runs all ticks that are due.
-    fn advance(&mut self, client: &mut Client, rests: bool) {
+    fn advance(&mut self, client: &mut Client) {
         let now = Instant::now();
         if now > self.next + TICK * MAX_TICKS {
             self.next = now;
         }
         while self.next <= now {
             self.next += TICK;
-            if rests {
-                client.rest();
-            }
             let inputs = client.tick(self.own_positions(), self.has_dummy);
             self.tick(client, inputs);
             self.go_to_start();
@@ -437,15 +438,16 @@ impl Play {
         for id in tees.iter().filter(|_| !in_editor) {
             self.draw_hook_line(painter_of(*id), t, client, *id, &positions);
         }
-        let look = |id| {
-            let mut look = self.look(client, id)?;
-            presence.change_look(id, &mut look);
-            Some((self.shown_core(id)?, look))
-        };
+        let look = |id| Some((self.shown_core(id)?, self.look(client, id)?));
         for id in &tees {
             if let (Some((core, look)), Some(hook)) = (look(*id), self.hook(*id)) {
                 self.pictures
                     .draw_hook(painter_of(*id), t, core, &look, hook);
+            }
+        }
+        for id in 0..count {
+            if let Some(at) = self.game.spectator(id) {
+                self.pictures.draw_spectator(painter_of(id), t, to_egui(at));
             }
         }
         for id in &tees {
@@ -488,6 +490,13 @@ impl Play {
                 plates.draw(&painter, t, &self.pictures, at, plate);
             }
         }
+        for id in 0..self.game.world.cores.len() {
+            let is_other = self.own(id).is_none();
+            if let Some(at) = self.game.spectator(id) {
+                let name = names.iter().find(|n| n.id == id && is_other);
+                plates.draw_spectator(&painter_of(id), t, &self.pictures, to_egui(at), name);
+            }
+        }
         for order in Order::FRONT {
             self.effects.draw(painter, t, &self.pictures, order);
         }
@@ -512,6 +521,7 @@ impl Play {
 
     fn dummy_changed(&mut self, client: &mut Client, connected: bool) {
         (self.has_dummy, self.is_outdated) = (connected, true);
+        self.spectating[1] = false;
         client.has_dummy = connected;
         client.new_dummy();
         if !connected {
@@ -642,6 +652,8 @@ impl Editor {
             position: self.doc.camera.position.into(),
             start: None,
             is_free: false,
+            spectating: Default::default(),
+            active: 0,
             follows: None,
             glide: None,
             stillness: Default::default(),
@@ -698,6 +710,10 @@ impl Editor {
     }
 
     pub fn stop_playing(&mut self) {
+        let spectating = self.play.as_ref().map(|p| p.spectating);
+        for (tee, _) in spectating.iter().flatten().enumerate().filter(|(_, s)| **s) {
+            self.player_command(tee, "pause 0");
+        }
         if let Some(play) = self.play.take() {
             let mouse = play.editor_mouse.filter(|_| play.grabbed);
             let mut docs = std::iter::once(&mut self.doc).chain(&mut self.other_docs);
@@ -736,6 +752,26 @@ impl Editor {
         self.ddnet().print(answer);
     }
 
+    /// Looks around, or goes on playing. The tee sits down meanwhile, or leaves the game with `/spec`
+    /// if that is allowed.
+    fn toggle_spectating(&mut self, may_leave: bool) {
+        let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
+            return;
+        };
+        let active = client.active();
+        let starts = !play.is_free;
+        play.set_free(starts);
+        play.spectating[active] = starts;
+        client.hold(starts);
+        let is_allowed = play.game.settings.pauseable || client.variables.is_on("sv_pauseable");
+        let pause = match (starts, may_leave && is_allowed) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        self.player_command(active, &format!("pause {pause}"));
+    }
+
     /// A command of the server, for the tee that is played
     pub fn play_command(&mut self, text: &str) {
         let names = self.tee_names();
@@ -748,7 +784,7 @@ impl Editor {
         let active = client.active();
         let mut text = text.to_owned();
         match name.as_str() {
-            "spec" | "pause" => return play.set_free(!play.is_free),
+            "spec" | "pause" => return self.toggle_spectating(name == "spec"),
             // Only the client knows where that is.
             "tc" | "telecursor" | "tp" | "teleport" => {
                 let to = play.cursor(client);
@@ -916,6 +952,7 @@ impl Editor {
             };
             let aims = focused && !writes && !play.menu;
             match raw {
+                Raw::Away if writes || play.menu => client.forget_all(),
                 Raw::Away => client.release_all(),
                 Raw::Mouse(delta) if aims => {
                     let number = |name| client.variables.number(name) as f32 / 100.0;
@@ -958,6 +995,7 @@ impl Editor {
                 #[cfg(feature = "script")]
                 Raw::Position(_) => {}
                 Raw::Mouse(_) => {}
+                Raw::Key(name, false) if writes || play.menu => client.forget_key(name),
                 Raw::Key(name, false) => {
                     client.key(name, false);
                 }
@@ -1105,15 +1143,14 @@ impl Editor {
         if let (Some(place), true) = (play.menu_mouse, opens) {
             move_mouse(&ctx, place);
         }
-        let rests = play.menu || play.is_free || self.chat.is_open();
         let mut messages = vec![];
         match play.together {
             Some(_) => {
                 let latency = self.coop.as_ref().and_then(|c| c.client.latency());
-                messages = play.control(client, rests, latency);
+                messages = play.control(client, latency);
                 play.is_outdated |= !messages.is_empty();
             }
-            None => play.advance(client, rests),
+            None => play.advance(client),
         }
         if play.is_outdated || play.is_short() || before != client.buttons() {
             play.look_ahead(client);
@@ -1122,6 +1159,14 @@ impl Editor {
             }
         }
         play.correct(before != client.buttons());
+        let active = client.active();
+        if active != std::mem::replace(&mut play.active, active) {
+            // The other one may spectate while this one plays.
+            play.set_free(play.spectating[active]);
+            let id = play.ids[active];
+            let spectator = play.game.spectator(id).map(to_egui);
+            play.position = play.position(id).or(spectator).unwrap_or(play.position);
+        }
         let mut camera = play.position;
         if !play.is_free {
             if let Some(tee) = play.position(play.ids[client.active()]) {
@@ -1225,7 +1270,11 @@ impl Editor {
         let presence = self.presence();
         let followed = self.play.as_ref().and_then(|p| p.follows);
         // Those who look around themselves aim at nothing.
-        let followed = followed.filter(|id| !presence.spectates(*id));
+        let is_playing = |id: &usize| {
+            let play = self.play.as_ref();
+            play.is_some_and(|p| p.game.pause(*id) == Pause::Plays)
+        };
+        let followed = followed.filter(is_playing);
         let followed_zoom = followed.map(|id| self.zoom_of(id));
         let (Some(play), Some(client)) = (&mut self.play, &self.ddnet) else {
             return;
@@ -1431,13 +1480,18 @@ impl Editor {
 }
 
 impl Play {
+    fn moves_with_mouse(&self, tee: usize, active: usize, copies: bool) -> bool {
+        let moves = self.resting.is_none() && !self.spectating[active];
+        moves && (tee == active || copies)
+    }
+
     /// Where a tee looks, seen from it
     fn aim(&self, client: &Client, id: usize) -> Vec2 {
         let active = client.active();
         let copies = client.variables.is_on("cl_dummy_copy_moves");
         // The mouse is newer than what the game knows.
         let aim: Vec2 = match self.own(id) {
-            Some(tee) if self.resting.is_none() && (tee == active || copies) => client.aim().into(),
+            Some(tee) if self.moves_with_mouse(tee, active, copies) => client.aim().into(),
             _ => {
                 let target = self.shown_core(id).map(|c| c.input.target);
                 target.unwrap_or_default().map(|v| v as f32).into()
@@ -1462,6 +1516,7 @@ impl Play {
             direction: self.aim(client, id).normalized(),
             frozen: info.freeze_ticks > 0 || info.deep_frozen,
             spectates: false,
+            sits: self.game.pause(id) == Pause::Sits,
             weapon: info.weapons.active,
             since_shot: state.shot_age as f32 - 1.0 + progress,
             random: state.tick as usize,

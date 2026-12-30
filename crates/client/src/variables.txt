@@ -92,6 +92,7 @@ int	cl_spec_cursor	1	0	1	Enable the cursor of spectating player if available
 int	cl_spectator_mouseclicks	1	0	1	Enables left-click to toggle between spectating the closest player and free-view
 int	cl_smooth_spectating_time	300	0	5000	Time of smooth camera switch animation when spectating in ms (0 for off)
 int	ec_cursor_opacity_spec	0	0	100	Opacity of your cursor when spectating in freeview
+int	sv_pauseable	0	0	1	Whether your tee leaves the game with /spec instead of sitting down
 int	snd_enable	1	0	1	Sound enable
 int	snd_volume	30	0	100	Sound volume
 int	snd_game_volume	30	0	100	Game sound volume

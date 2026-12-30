@@ -23,6 +23,8 @@ pub struct Settings {
     pub deep_fly: bool,
     pub destroy_bullets: bool,
     pub destroy_lasers: bool,
+    /// Whether tees leave the game while their player spectates
+    pub pauseable: bool,
     /// The start takes the weapons.
     pub reset_pickups: bool,
     pub lose_weapons_when_teleported: bool,
@@ -59,6 +61,7 @@ impl Default for Settings {
             deep_fly: true,
             destroy_bullets: true,
             destroy_lasers: false,
+            pauseable: false,
             reset_pickups: false,
             lose_weapons_when_teleported: false,
             dragger_range: 700,
@@ -119,6 +122,7 @@ impl Settings {
             "sv_deepfly" => self.deep_fly = flag()?,
             "sv_destroy_bullets_on_death" => self.destroy_bullets = flag()?,
             "sv_destroy_lasers_on_death" => self.destroy_lasers = flag()?,
+            "sv_pauseable" => self.pauseable = flag()?,
             "sv_reset_pickups" => self.reset_pickups = flag()?,
             "sv_teleport_lose_weapons" => self.lose_weapons_when_teleported = flag()?,
             "sv_dragger_range" => self.dragger_range = int(0)?.clamp(1, 99999),

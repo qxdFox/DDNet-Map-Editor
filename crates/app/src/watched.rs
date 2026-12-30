@@ -105,6 +105,7 @@ impl Moment<'_> {
             direction,
             frozen: new.is_frozen,
             spectates: false,
+            sits: new.sits,
             weapon: new.weapon,
             // It is only fired after this moment.
             since_shot: if since_shot < 0.0 { 1000.0 } else { since_shot },
@@ -242,14 +243,14 @@ impl Watched {
                 items::draw_bullet(painter, t, &self.pictures, bullet.weapon, at, way, seconds);
             }
         }
-        let mut tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
-        for (tee, (_, look, _)) in &mut tees {
-            presence.change_look(tee.id as usize, look);
-        }
+        let tees: Vec<_> = moment.new.tees.iter().map(|t| (t, moment.tee(t))).collect();
         for (_, (core, look, hook)) in &tees {
             if let Some(hook) = hook {
                 self.pictures.draw_hook(painter, t, core, look, *hook);
             }
+        }
+        for (_, at) in &moment.new.spectators {
+            self.pictures.draw_spectator(painter, t, vec2(at.x, at.y));
         }
         for (tee, (core, look, _)) in &tees {
             self.pictures.draw_tee(painter, t, core, look);
@@ -277,6 +278,10 @@ impl Watched {
             };
             let pictures = &self.pictures;
             plates.draw(painter, t, pictures, look.position, plate);
+        }
+        for (id, at) in &moment.new.spectators {
+            let name = names.iter().find(|n| n.id == *id as usize);
+            plates.draw_spectator(painter, t, &self.pictures, vec2(at.x, at.y), name);
         }
         let effects = &self.effects.borrow().effects;
         for order in Order::FRONT {
@@ -341,6 +346,7 @@ mod tests {
             tees: vec![],
             bullets: vec![],
             lasers: vec![],
+            spectators: vec![],
             events: vec![],
         }
     }

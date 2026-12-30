@@ -88,6 +88,7 @@ impl Play {
         self.is_outdated = true;
         self.next = Instant::now() + TICK;
         self.set_free(false);
+        self.spectating = Default::default();
         Rest {
             game: Some(Box::new(self)),
             ..Rest::default()

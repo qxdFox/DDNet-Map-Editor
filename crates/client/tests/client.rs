@@ -247,15 +247,37 @@ fn a_prediction_changes_nothing() {
 }
 
 #[test]
-fn resting_lets_go() {
+fn keys_that_go_up_in_a_menu_stay_held() {
     let mut c = client(&[]);
-    for key in ["a", "mouse1"] {
-        c.key(key, true);
-    }
+    c.key("a", true);
+    c.forget_key("a");
     assert_eq!(tick(&mut c)[0].direction, -1);
-    c.rest();
+    press(&mut c, "a");
+    assert_eq!(tick(&mut c)[0].direction, 0);
+    c.key("a", true);
+    c.forget_all();
+    assert_eq!(tick(&mut c)[0].direction, -1);
+}
+
+#[test]
+fn keys_do_nothing_while_spectating() {
+    let mut c = client(&[]);
+    c.set_aim([50.0, 60.0]);
+    c.key("d", true);
+    let before = tick(&mut c)[0];
+    assert_eq!(before.direction, 1);
+    c.hold(true);
+    c.key("d", false);
+    c.key("a", true);
+    press(&mut c, "mouse1");
+    press(&mut c, "2");
+    c.set_aim([5.0, 6.0]);
+    assert_eq!(tick(&mut c)[0], before);
+    // DDNet does not notice either that the key is not held any more.
+    c.hold(false);
     let input = tick(&mut c)[0];
-    assert_eq!((input.direction, input.fire & 1), (0, 0));
+    assert_eq!((input.direction, input.fire), (1, before.fire));
+    assert_eq!((input.target, input.wanted_weapon), ([5, 6], 2));
 }
 
 #[test]

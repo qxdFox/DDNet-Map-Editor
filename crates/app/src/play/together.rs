@@ -335,12 +335,7 @@ impl Play {
     }
 
     /// The own keys for the ticks until now. Returns what has to be sent.
-    pub(super) fn control(
-        &mut self,
-        client: &mut Client,
-        rests: bool,
-        latency: Option<u32>,
-    ) -> Vec<ToServer> {
+    pub(super) fn control(&mut self, client: &mut Client, latency: Option<u32>) -> Vec<ToServer> {
         let Some(together) = &mut self.together else {
             return vec![];
         };
@@ -363,12 +358,7 @@ impl Play {
         for tick in from..=until {
             let inputs = match &self.resting {
                 Some(controls) => controls.still(),
-                None => {
-                    if rests {
-                        client.rest();
-                    }
-                    client.tick(positions, self.has_dummy)
-                }
+                None => client.tick(positions, self.has_dummy),
             };
             // The host goes on with the last one.
             if together.inputs.back().map(|(_, last)| *last) != Some(inputs) {
@@ -467,7 +457,7 @@ impl Play {
         latency: Option<u32>,
         act: Option<Act>,
     ) -> Vec<ToServer> {
-        let mut messages = self.control(client, true, latency);
+        let mut messages = self.control(client, latency);
         self.is_outdated |= !messages.is_empty();
         if let Some(act) = act {
             self.expect_act(self.ids[0], &act);

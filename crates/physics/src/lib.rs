@@ -20,6 +20,7 @@ mod prng;
 mod seen;
 mod settings;
 mod shared;
+mod spectate;
 #[cfg(test)]
 mod test_map;
 pub mod tile;
@@ -44,6 +45,7 @@ pub use prng::Prng;
 pub use seen::{Freeze, SEEN_INTERVAL, Seen, SeenBullet, SeenLaser, SeenTee};
 pub use settings::Settings;
 pub use shared::{Act, Step};
+pub use spectate::Pause;
 pub use tuning::Tuning;
 pub use weapons::{Ninja, Weapon, Weapons};
 

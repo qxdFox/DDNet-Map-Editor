@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 use crate::entities::{Entities, Event, Sound};
 use crate::math::{atan, cos, ln, round, sin};
 use crate::practice::{Emotes, Rescue};
+use crate::spectate::{Away, Pause};
 use crate::{
     Collision, Core, HookState, Input, Restrictions, SIZE, Settings, SwitchTile, TEAMS,
     TICKS_PER_SECOND, Vec2, Weapon, Weapons, World, tile, vec2,
@@ -67,6 +68,8 @@ pub(crate) struct Player {
     pub(crate) spawning: bool,
     pub(crate) emotes: Emotes,
     pub(crate) rescue: Rescue,
+    pub(crate) pause: Pause,
+    pub(crate) away: Option<Box<Away>>,
 }
 
 /// What a switch with a timer changes to when the time is over
@@ -189,6 +192,8 @@ impl Game {
             spawning: true,
             emotes: Emotes::default(),
             rescue: Rescue::default(),
+            pause: Pause::default(),
+            away: None,
         });
     }
 
@@ -349,6 +354,7 @@ impl Game {
                 self.events.push(event);
             }
         }
+        self.send_spectators_away();
         for id in 0..self.players.len() {
             self.save_safe_place(id);
         }
@@ -814,6 +820,9 @@ impl Game {
         let Some(player) = &mut self.players[id] else {
             return;
         };
+        if player.away.is_some() {
+            return;
+        }
         // Dying over and over again has to wait. Who died in this tick is not gone yet.
         let [before, last] = player.died;
         let earliest = last.max(before + 3 * TICKS_PER_SECOND) + 2;
