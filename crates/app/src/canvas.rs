@@ -935,7 +935,8 @@ impl Editor {
         }
     }
 
-    fn draw_peers(&self, painter: &Painter, game: &Transform) {
+    /// The cursors of the others, and while testing nothing else about them
+    pub fn draw_peers(&self, painter: &Painter, game: &Transform) {
         for (id, peer) in self.other_peers() {
             // Those who test the map have a tee instead.
             let Some(cursor) = peer.cursor.filter(|c| !c.tool.is_test()) else {
@@ -949,6 +950,9 @@ impl Editor {
             let scale = painter.pixels_per_point();
             let at = snap(scale, at);
             self.mouse_cursor.draw_peer(painter, at, color);
+            if self.play.is_some() {
+                continue;
+            }
             let layer = cursor.layer.and_then(|l| self.doc.session.map().layer(l));
             let text = match layer {
                 Some(layer) => format!("{} ({})", peer.name, self.layer_label(layer)),

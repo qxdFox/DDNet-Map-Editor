@@ -184,7 +184,7 @@ in DDNet, which are only read. The sounds are those of DDNet, or your own from i
 Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
 
 In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
-chat. Others can go on mapping meanwhile, and what they change gets into the test. Those who go on mapping see the
+chat. Others can go on mapping meanwhile: you see their cursors, and what they change gets into the test. Those who go on mapping see the
 tees of those who test, with their hooks and shots. Changes of the ground count a moment later, at the same time for
 all testers, so that no tee jumps because of ping. It uses the same connection as mapping, so nobody has to forward
 another port. If the connection is lost, your test goes on alone.

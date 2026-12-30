@@ -1242,6 +1242,7 @@ impl Editor {
             .map(|(id, name)| (*id, name.clone(), Color32::WHITE));
         let colored: Vec<TeeName> = white.collect();
         play.draw_front(&painter, &t, client, &colored);
+        self.draw_peers(&painter, &t);
         self.draw_edge_marks(&painter, window, &t);
         // Like in DDNet, the crosshair keeps its size and distance when zooming.
         let points = window.width() / crate::camera::screen_size(aspect)[0];
