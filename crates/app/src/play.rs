@@ -948,7 +948,7 @@ impl Editor {
             let (Some(play), Some(client)) = (&mut self.play, &mut self.ddnet) else {
                 return used;
             };
-            if client.shows_emotes() && !play.wheel.is_open && !play.is_free && aims {
+            if client.shows_emotes() && !play.wheel.is_open && aims {
                 play.wheel.is_open = true;
             } else if !client.shows_emotes() {
                 if let Some(command) = play.choose_emote(client) {
