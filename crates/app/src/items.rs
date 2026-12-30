@@ -90,7 +90,8 @@ impl Canvas<'_> {
         self.pictures.draw(painter, t, what, at, size, angle, tint);
     }
 
-    pub fn draw_items(&self) {
+    /// What stays where it is
+    pub fn draw_placed(&self) {
         for pickup in &self.game.entities.pickups {
             self.draw_pickup(pickup);
         }
@@ -100,10 +101,17 @@ impl Canvas<'_> {
                 self.draw_door(from, to, self.is_off(Some(door.number)));
             }
         }
+    }
+
+    pub fn draw_lasers(&self) {
         for laser in &self.game.entities.lasers {
             self.draw_laser(laser);
         }
-        for projectile in &self.game.entities.projectiles {
+    }
+
+    pub fn draw_projectiles(&self, grenades: bool) {
+        let projectiles = self.game.entities.projectiles.iter();
+        for projectile in projectiles.filter(|p| (p.weapon == Weapon::Grenade) == grenades) {
             self.draw_projectile(projectile);
         }
     }

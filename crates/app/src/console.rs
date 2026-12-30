@@ -44,18 +44,27 @@ fn find(folder: &Path, name: &str) -> Option<PathBuf> {
     is_inside.then(|| folder.join(name))
 }
 
+/// DDNet's client as it starts
+pub fn read_client() -> Client {
+    let folder = assets::ddnet_folder();
+    let read = move |name: &str| {
+        let bytes = std::fs::read(find(folder.as_deref()?, name)?).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    Client::new(Box::new(read))
+}
+
 impl Editor {
     /// DDNet's client with the settings of the player. They are only read.
     pub fn ddnet(&mut self) -> &mut Client {
-        let console = &mut self.console;
+        let (console, changed) = (&mut self.console, &self.settings.ddnet);
         self.ddnet.get_or_insert_with(|| {
-            let folder = assets::ddnet_folder();
-            console.stamps = stamps(folder.as_deref());
-            let read = move |name: &str| {
-                let bytes = std::fs::read(find(folder.as_deref()?, name)?).ok()?;
-                Some(String::from_utf8_lossy(&bytes).into_owned())
-            };
-            Client::new(Box::new(read))
+            console.stamps = stamps(assets::ddnet_folder().as_deref());
+            let mut client = read_client();
+            for (name, value) in changed {
+                client.variables.set_number(name, *value);
+            }
+            client
         })
     }
 

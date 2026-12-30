@@ -15,7 +15,7 @@ pub use binds::{KEYS, Slot};
 pub use color::unpack;
 pub use commands::COMMANDS;
 pub use complete::Completions;
-pub use variables::{Variable, Variables};
+pub use variables::{Value, Variable, Variables};
 
 use binds::Binds;
 use controls::Controls;

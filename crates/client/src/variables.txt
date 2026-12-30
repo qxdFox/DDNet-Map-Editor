@@ -436,3 +436,7 @@ int	ec_fast_input_others	0	0	1	Apply fast input to other tees
 int	ec_fast_input_mode	0	0	1	Fast input algorithm: 0 = classic, 1 = flux
 int	ec_flux_input_amount	100	0	500	Flux prediction offset, in hundredths of a tick (100 = 1.00 ticks)
 int	ec_flux_input_others_uncapped	0	0	1	Apply the full Flux offset to other tees, instead of one tick at most
+int	ec_antiping_improved	0	0	1	Different antiping smoothing algorithm, not compatible with cl_antiping_smooth
+int	ec_antiping_negative_buffer	0	0	1	Helps in gores. Allows internal certainty value to be negative which causes more conservative prediction
+int	ec_antiping_stable_direction	1	0	1	Predicts optimistically along the tees stable axis to reduce delay in gaining overall stability
+int	ec_antiping_uncertainty_scale	150	25	400	Determines uncertainty duration as a factor of ping, 100 = 1.0

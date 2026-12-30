@@ -2,12 +2,14 @@
 
 use crate::keybinds::Keybinds;
 use session::net::{NAME_BYTES, cut};
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "settings.cfg";
 const LAST_MAPS: &str = "last_maps.txt";
 const BIND: &str = "bind ";
+const DDNET: &str = "ddnet ";
 const NAME: &str = "coop_name";
 pub const ADDRESS_LENGTH: usize = 128;
 pub const SCALES: [u32; 5] = [75, 90, 100, 110, 125];
@@ -53,6 +55,8 @@ pub struct Settings {
     pub use_relay: bool,
     pub relay_address: String,
     pub keys: Keybinds,
+    /// Numbers that are used instead of those from DDNet
+    pub ddnet: BTreeMap<String, i32>,
 }
 
 impl Default for Settings {
@@ -83,6 +87,7 @@ impl Default for Settings {
             use_relay: false,
             relay_address: String::new(),
             keys: Default::default(),
+            ddnet: Default::default(),
         }
     }
 }
@@ -139,6 +144,11 @@ impl Settings {
                 settings.keys.read(bind);
                 continue;
             }
+            if let Some((name, value)) = line.strip_prefix(DDNET).and_then(|l| l.split_once(' ')) {
+                let value = value.trim().parse().ok();
+                settings.ddnet.extend(value.map(|v| (name.to_owned(), v)));
+                continue;
+            }
             let Some((name, new)) = line.split_once(' ') else {
                 continue;
             };
@@ -167,7 +177,9 @@ impl Settings {
             Value::Text(value, _) => format!("{name} {value}\n"),
         });
         let binds = self.keys.write().map(|line| format!("{BIND}{line}\n"));
-        entries.into_iter().chain(binds).collect()
+        let numbers = self.ddnet.iter();
+        let numbers = numbers.map(|(name, value)| format!("{DDNET}{name} {value}\n"));
+        entries.into_iter().chain(binds).chain(numbers).collect()
     }
 
     /// Without a readable file, the defaults are used. The name comes from DDNet at first, whose
@@ -254,6 +266,7 @@ mod tests {
             assert_eq!(Settings::parse(&settings.write()), settings);
         }
         settings.coop_name.clear();
+        settings.ddnet.insert("cl_antiping".into(), 1);
         settings.keys.set(Bind::Save, 0, None);
         assert_eq!(Settings::parse(&settings.write()), settings);
         assert_eq!(

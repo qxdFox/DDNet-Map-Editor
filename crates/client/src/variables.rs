@@ -186,8 +186,11 @@ impl Variables {
     }
 
     pub fn set_number(&mut self, name: &str, new: i32) {
-        if let Some(Value::Int { value, .. }) = self.get_mut(name).map(|v| &mut v.value) {
-            *value = new;
+        if let Some(Value::Int {
+            value, min, max, ..
+        }) = self.get_mut(name).map(|v| &mut v.value)
+        {
+            *value = new.max(*min).min(*max);
         }
     }
 }

@@ -4,6 +4,7 @@
 
 mod emotes;
 mod hook_lines;
+mod smoothing;
 mod together;
 
 use crate::app::Editor;
@@ -47,8 +48,7 @@ pub struct Play {
     before: Cores,
     /// How it will probably be in the next ticks, for fast input
     ahead: Vec<Cores>,
-    /// Shows the others as far ahead as the own tee, as DDNet's antiping does
-    predicts_others: bool,
+    antiping: together::Antiping,
     /// How far the own tees and the others are ahead of the game
     fast_input: [f32; 2],
     corrections: together::Corrections,
@@ -182,8 +182,6 @@ impl Play {
     /// Tries out what happens next with the keys that are held now.
     fn look_ahead(&mut self, client: &Client) {
         self.fast_input = client.fast_input();
-        let is_on = |name| client.variables.is_on(name);
-        self.predicts_others = is_on("cl_antiping") && is_on("cl_antiping_players");
         self.is_outdated = false;
         let ticks = self.fast_input[0].max(self.fast_input[1]).ceil() as usize;
         self.ahead.clear();
@@ -191,7 +189,7 @@ impl Play {
             return;
         }
         let mut game = self.game.clone();
-        self.catch_up(&mut game);
+        self.catch_up(&mut game, client);
         for inputs in client.predict(ticks, self.own_positions(), self.has_dummy) {
             for (id, input) in self.ids.into_iter().zip(inputs) {
                 game.set_input(id, input);
@@ -242,7 +240,14 @@ impl Play {
     fn between(&self, id: usize) -> Option<(&Core, &Core, f32)> {
         let other = self.own(id).is_none() as usize;
         let [others, own] = self.times();
-        let time = [own, if self.predicts_others { own } else { others }][other];
+        let time = [
+            own,
+            if self.predicts(id) {
+                (own - self.antiping.less).max(0.0)
+            } else {
+                others
+            },
+        ][other];
         let time = time + self.fast_input[other];
         let core = |i| self.cores(i)?.get(id)?.as_ref();
         let first = time as usize;
@@ -265,6 +270,9 @@ impl Play {
     }
 
     fn exact_position(&self, id: usize) -> Option<Vec2> {
+        if let Some(smooth) = self.smooth_position(id) {
+            return Some(smooth);
+        }
         let (old, new, progress) = self.between(id)?;
         let speed = new.velocity.length().max(old.velocity.length());
         let limit = speed * 1.5 + 32.0;
@@ -293,16 +301,26 @@ impl Play {
     /// Everything of the game that is between the background and the foreground of the map
     fn draw(&self, painter: &Painter, t: &Transform, client: &Client, names: &[(usize, String)]) {
         self.effects.draw(painter, t, &self.pictures, Order::Trails);
-        let canvas = items::Canvas {
+        let colors = Colors::new(client);
+        let canvas = |game, progress| items::Canvas {
             painter,
             t,
             pictures: &self.pictures,
-            game: &self.game,
-            progress: self.progress(),
+            game,
+            progress,
             team: self.game.team(self.ids[client.active()]),
-            colors: &Colors::new(client),
+            colors: &colors,
         };
-        canvas.draw_items();
+        let now = canvas(&self.game, self.progress());
+        let predicted = self
+            .predicted_game()
+            .map(|(g, progress)| canvas(g, progress));
+        let early = predicted.as_ref().unwrap_or(&now);
+        now.draw_placed();
+        early.draw_lasers();
+        early.draw_projectiles(false);
+        let grenades = client.variables.is_on("cl_antiping_grenade");
+        if grenades { early } else { &now }.draw_projectiles(true);
         let tees = self.tees(client);
         let count = self.game.world.cores.len();
         let positions = (0..count).map(|id| self.position(id));
@@ -418,7 +436,7 @@ impl Editor {
             has_dummy: false,
             before: vec![],
             ahead: vec![],
-            predicts_others: false,
+            antiping: Default::default(),
             fast_input: [0.0; 2],
             corrections: Default::default(),
             is_outdated: true,
@@ -969,6 +987,10 @@ impl Editor {
         }
         if button(ui, bar.cut_right(100.0), "Back to editor") {
             return self.stop_playing();
+        }
+        bar.cut_right(5.0);
+        if button(ui, bar.cut_right(80.0), "Settings") {
+            self.more_settings.show_testing();
         }
         if respawn {
             self.play_command("kill");

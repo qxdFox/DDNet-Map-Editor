@@ -2,18 +2,24 @@
 //! Everybody computes it as well, and shows the own tees as they will be once the own keys have
 //! arrived at the host.
 
+use super::smoothing::{Options, Tee};
+use super::to_egui;
 use super::{Cores, Play};
 use crate::app::Editor;
 use client::{Client, TEES};
 use eframe::egui::Vec2;
-use physics::{Act, Game, Input, Step, TICKS_PER_SECOND};
+use physics::{Act, Game, HookState, Input, Step, TICKS_PER_SECOND};
 use session::net::ToServer;
 use std::collections::VecDeque;
 use std::time::Instant;
 
 const TICKS: f64 = TICKS_PER_SECOND as f64;
-/// How much earlier than needed the keys are sent, in seconds
-const MARGIN: f64 = 0.03;
+/// How much earlier than needed the keys are sent, in seconds, besides the margin from the
+/// settings. A frame of the host and one of this editor can be in between.
+const MARGIN: f64 = 0.01;
+/// How close tees are that can push each other, and for how many ticks they stay predicted then
+const CLOSE: f32 = 48.0;
+const STAYS: i32 = 25;
 /// With a worse connection the own tee does not run further ahead.
 const MAX_LAG: f64 = 0.6;
 /// From which difference on the clock jumps instead of getting closer slowly
@@ -30,6 +36,7 @@ pub struct Together {
     zero: Option<f64>,
     /// How long it takes to the host and back, which changes slowly
     lag: f64,
+    margin: f64,
     updated: f64,
     /// The own keys that were sent, by the tick for which they are
     inputs: VecDeque<(i32, [Input; TEES])>,
@@ -44,6 +51,7 @@ impl Together {
             start: Instant::now(),
             zero: None,
             lag: 0.0,
+            margin: MARGIN,
             updated: 0.0,
             inputs: VecDeque::new(),
             sent: 0,
@@ -79,7 +87,7 @@ impl Together {
 
     /// The tick for which keys have to be sent now
     fn own_clock(&self, now: f64) -> f64 {
-        self.clock(now) + (self.lag + MARGIN) * TICKS
+        self.clock(now) + (self.lag + self.margin) * TICKS
     }
 
     fn input(&self, tick: i32) -> Option<[Input; TEES]> {
@@ -93,8 +101,9 @@ impl Together {
 pub(super) struct Corrections {
     /// How far each tee is drawn from where it is
     offsets: Vec<Vec2>,
-    /// Where they were drawn before something has arrived from the host
-    before: Option<Vec<Option<Vec2>>>,
+    /// Where they were drawn before something has arrived from the host, and whether that was
+    /// predicted
+    before: Option<Vec<Option<(Vec2, bool)>>>,
 }
 
 impl Corrections {
@@ -103,12 +112,151 @@ impl Corrections {
     }
 }
 
+/// Which of the others are shown ahead of what has arrived, and how
+#[derive(Default)]
+pub(super) struct Antiping {
+    /// Until which tick, by the id of the tee
+    until: Vec<i32>,
+    smooths: bool,
+    /// The last tick that was tried out with keys that were really sent
+    known: i32,
+    /// How many ticks later than the own tee they are shown
+    pub(super) less: f32,
+    tees: Vec<Tee>,
+    /// The tick that is smoothed, and the game as it was expected for it
+    tick: i32,
+    expected: Option<Game>,
+    /// The game in the tick of the own tee, to show weapons early
+    game: Option<Game>,
+}
+
+impl Antiping {
+    /// Decides who is predicted. In mode 2 it is who affects the own tees, also through others,
+    /// and in mode 3 also who is frozen.
+    fn choose(&mut self, mode: i64, own: &[usize], game: &Game) {
+        let count = game.world.cores.len();
+        self.until.resize(count, 0);
+        if mode < 2 {
+            let until = if mode == 1 { i32::MAX } else { 0 };
+            return self.until.fill(until);
+        }
+        let mut affects: Vec<_> = (0..count).map(|id| own.contains(&id)).collect();
+        let are_linked = |a: usize, b: usize| {
+            let (Some(x), Some(y)) = (game.core(a), game.core(b)) else {
+                return false;
+            };
+            let hooks = |c: &physics::Core, id| {
+                c.hook_state == HookState::Grabbed && c.hooked_player == Some(id)
+            };
+            let is_close = (x.position - y.position).length() < CLOSE;
+            game.can_collide(a, b) && (is_close || hooks(x, b) || hooks(y, a))
+        };
+        let mut open: Vec<_> = own.to_vec();
+        while let Some(a) = open.pop() {
+            for b in 0..count {
+                if !affects[b] && are_linked(a, b) {
+                    affects[b] = true;
+                    open.push(b);
+                }
+            }
+        }
+        for (id, until) in self.until.iter_mut().enumerate() {
+            let is_frozen = game.tee(id).is_some_and(|t| t.freeze_ticks > 0);
+            *until = (*until).min(game.tick + STAYS);
+            if affects[id] || mode == 3 && is_frozen {
+                *until = game.tick + STAYS;
+            }
+        }
+    }
+}
+
 impl Play {
+    /// Whether one of the others is shown as early as the own tee
+    pub(super) fn predicts(&self, id: usize) -> bool {
+        let until = self.antiping.until.get(id);
+        self.together.is_some() && until.is_some_and(|until| *until > self.game.tick)
+    }
+
+    pub fn settings_changed(&mut self) {
+        self.is_outdated = true;
+    }
+
+    /// How much of the time between the last two ticks of the own tee is over
+    fn own_progress(&self) -> Option<f32> {
+        let together = self.together.as_ref()?;
+        let since = together.own_clock(together.now()) - together.sent as f64;
+        Some(since.clamp(0.0, 1.0) as f32)
+    }
+
+    pub(super) fn smooth_position(&self, id: usize) -> Option<Vec2> {
+        let is_smooth = self.antiping.smooths && self.own(id).is_none() && self.predicts(id);
+        let tee = self.antiping.tees.get(id).filter(|_| is_smooth)?;
+        self.game.core(id)?;
+        let [old, new] = tee.shown?;
+        Some(to_egui(old + (new - old) * self.own_progress()?))
+    }
+
+    /// The game as early as the own tee, if weapons are predicted
+    pub(super) fn predicted_game(&self) -> Option<(&Game, f32)> {
+        Some((self.antiping.game.as_ref()?, self.own_progress()?))
+    }
+
+    fn set_own_inputs(&self, game: &mut Game, tick: i32) {
+        let inputs = self.together.as_ref().and_then(|t| t.input(tick));
+        for (id, input) in self.ids.into_iter().zip(inputs.into_iter().flatten()) {
+            game.set_input(id, input);
+        }
+    }
+
+    /// Moves the smoothed tees to a tick. `predicted` is the game in it.
+    fn smooth(&mut self, predicted: &Game, options: Options) {
+        let tick = predicted.tick;
+        let passed = tick - self.antiping.tick;
+        if passed <= 0 && passed > -TICKS_PER_SECOND {
+            return;
+        }
+        // What the last prediction says about this tick, with the own keys that came since then.
+        // Then only what the others did is a surprise.
+        let mut expected = self.antiping.expected.take();
+        if let Some(game) = expected.as_mut().filter(|_| (1..=5).contains(&passed)) {
+            while game.tick < tick {
+                self.set_own_inputs(game, game.tick + 1);
+                game.tick();
+            }
+        } else {
+            expected = None;
+            self.antiping.tees.iter_mut().for_each(|t| t.shown = None);
+        }
+        let mut tees = std::mem::take(&mut self.antiping.tees);
+        tees.resize_with(self.game.world.cores.len(), Tee::default);
+        for (id, tee) in tees.iter_mut().enumerate() {
+            let place = |cores: &Cores| Some(cores.get(id)?.as_ref()?.position);
+            let own_tick = self.game.tick;
+            let games = [&self.game.world.cores].into_iter().chain(&self.ahead);
+            let path = games.take((tick - own_tick).max(0) as usize + 1);
+            let path: Vec<_> = path.map_while(place).collect();
+            if path.is_empty() {
+                *tee = Tee::default();
+                continue;
+            }
+            let expected = expected.as_ref().and_then(|g| place(&g.world.cores));
+            let collision = &self.game.collision;
+            let size = physics::vec2(physics::SIZE, physics::SIZE);
+            let is_stuck = |at| collision.is_box_stuck(at, size);
+            tee.advance(&path, expected, options, is_stuck);
+        }
+        self.antiping.tees = tees;
+        self.antiping.tick = tick;
+        self.antiping.expected = Some(predicted.clone());
+    }
+
     /// Remembers where the tees are drawn, before that changes.
     fn hold_tees(&mut self) {
         if self.corrections.before.is_none() {
             let count = self.game.world.cores.len();
-            let shown = (0..count).map(|id| self.position(id)).collect();
+            let shown = (0..count)
+                .map(|id| Some((self.position(id)?, self.predicts(id))))
+                .collect();
             self.corrections.before = Some(shown);
         }
     }
@@ -121,10 +269,15 @@ impl Play {
         let Some(before) = self.corrections.before.take() else {
             return;
         };
-        let offset = |(id, old): (usize, Option<Vec2>)| {
+        let offset = |(id, old): (usize, Option<(Vec2, bool)>)| {
             // The own keys have to be visible at once.
             let is_late = !(keys_changed && self.own(id).is_some());
-            let offset = old? - self.exact_position(id)?;
+            let (old, was_predicted) = old?;
+            // Antiping has its own smoothing, or none. Only getting in and out of it glides.
+            if self.own(id).is_none() && self.predicts(id) && was_predicted {
+                return Some(self.corrections.get(id));
+            }
+            let offset = old - self.exact_position(id)?;
             // Further away, it was teleported.
             (is_late && offset.length() < MAX_GLIDE).then_some(offset)
         };
@@ -158,6 +311,8 @@ impl Play {
         };
         let now = together.now();
         together.update_lag(latency, now);
+        let margin = client.variables.number("cl_prediction_margin");
+        together.margin = MARGIN + margin as f64 / 1000.0;
         if together.zero.is_none() {
             return vec![];
         }
@@ -187,23 +342,56 @@ impl Play {
     /// Whether keys were pressed for ticks that were not tried out yet
     pub(super) fn is_short(&self) -> bool {
         let sent = self.together.as_ref().map(|t| t.sent);
-        sent.is_some_and(|sent| self.game.tick + (self.ahead.len() as i32) < sent)
+        sent.is_some_and(|sent| self.antiping.known < sent)
     }
 
     /// Tries out the ticks for which the own keys are already known.
-    pub(super) fn catch_up(&mut self, game: &mut Game) {
-        let Some(together) = &self.together else {
+    pub(super) fn catch_up(&mut self, game: &mut Game, client: &Client) {
+        let Some(sent) = self.together.as_ref().map(|t| t.sent) else {
+            self.antiping = Antiping::default();
             return;
         };
-        for tick in game.tick + 1..=together.sent {
-            if let Some(inputs) = together.input(tick) {
-                for (id, input) in self.ids.into_iter().zip(inputs) {
-                    game.set_input(id, input);
-                }
-            }
+        self.antiping.known = sent;
+        let number = |name| client.variables.number(name);
+        let is_on = |name| client.variables.is_on(name);
+        let antiping = is_on("cl_antiping");
+        let mode = number("cl_antiping_players") * antiping as i64;
+        let own = &self.ids[..if self.has_dummy { TEES } else { 1 }];
+        self.antiping.choose(mode, own, game);
+        let flux = is_on("ec_fast_input") && is_on("ec_fast_input_mode");
+        let uncapped = is_on("ec_fast_input_others") && is_on("ec_flux_input_others_uncapped");
+        self.antiping.smooths = mode > 0
+            && (is_on("ec_antiping_improved") || is_on("cl_antiping_smooth"))
+            && !(flux && uncapped);
+
+        // Others can be predicted for less than the whole ping.
+        let ticks = (sent - game.tick).max(0);
+        let lead = self.together.as_ref().map_or(0.0, |t| t.lag + t.margin) * TICKS;
+        let less = match number("cl_antiping_limit") {
+            0 => lead * (100 - number("cl_antiping_percent")) as f64 / 100.0,
+            limit => limit as f64 * TICKS / 1000.0,
+        };
+        // Between two numbers it must not change all the time.
+        if (less - self.antiping.less as f64).abs() > 0.75 {
+            self.antiping.less = less.round() as f32;
+        }
+        let less = (self.antiping.less as i32).min(ticks - 1).max(0);
+        let options = Options {
+            stable_direction: is_on("ec_antiping_stable_direction"),
+            negative_buffer: is_on("ec_antiping_negative_buffer"),
+            scale: number("ec_antiping_uncertainty_scale") as f32 / 100.0,
+        };
+        let smooths_at = sent - less;
+        while game.tick < sent {
+            self.set_own_inputs(game, game.tick + 1);
             game.tick();
             self.ahead.push(game.world.cores.clone());
+            if game.tick == smooths_at && self.antiping.smooths {
+                self.smooth(game, options);
+            }
         }
+        let weapons = antiping && is_on("cl_antiping_weapons");
+        self.antiping.game = weapons.then(|| game.clone());
     }
 }
 
@@ -283,6 +471,15 @@ impl Editor {
         let own = play.ids;
         let mut answers = vec![];
         play.run_tick(client, |game| answers = game.step(step));
+        play.antiping
+            .tees
+            .resize_with(play.game.world.cores.len(), Tee::default);
+        for (tee, core) in play.antiping.tees.iter_mut().zip(&play.game.world.cores) {
+            match core {
+                Some(core) => tee.record(step.tick, core.position),
+                None => *tee = Tee::default(),
+            }
+        }
         let waits = |t: &Together| t.asked.is_some_and(|a| a.elapsed().as_secs() < 2);
         let mut asks = false;
         if let Some(together) = &mut play.together {
@@ -380,10 +577,42 @@ mod tests {
         assert!((together.clock(now) - 1100.0).abs() < 1.0);
         // The keys for a tick are sent early enough to arrive before it.
         together.update_lag(Some(100), now);
-        assert!(together.own_clock(now) >= together.clock(now) + 5.0 + 1.0);
+        assert!(together.own_clock(now) >= together.clock(now) + 5.0);
         // After a pause it does not take long to be right again.
         together.arrived(1101, now + 2.0);
         assert!((together.clock(now + 2.0) - 1101.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn antiping_can_be_only_for_those_who_affect_the_own_tee() {
+        let mut game = Game::new(&ddmap::Map::default_map(), [1, 2]).unwrap();
+        game.add_spawn(physics::vec2(300.0, 300.0));
+        for id in 0..4 {
+            game.act(id, &Act::Join);
+        }
+        for _ in 0..100 {
+            game.tick();
+        }
+        for id in 0..4 {
+            let core = game.world.cores[id].as_mut().unwrap();
+            // The first three stand next to each other.
+            let x = if id == 3 {
+                900.0
+            } else {
+                300.0 + 40.0 * id as f32
+            };
+            core.position = physics::vec2(x, 300.0);
+        }
+        let mut antiping = Antiping::default();
+        let mut chosen = |mode| {
+            antiping.choose(mode, &[0], &game);
+            let until = antiping.until.iter();
+            until.map(|until| *until > game.tick).collect::<Vec<_>>()
+        };
+        assert_eq!(chosen(0), [false; 4]);
+        assert_eq!(chosen(1), [true; 4]);
+        assert!(!chosen(0)[1]);
+        assert_eq!(chosen(2)[1..], [true, true, false]);
     }
 
     #[test]

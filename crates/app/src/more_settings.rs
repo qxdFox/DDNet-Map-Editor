@@ -19,6 +19,7 @@ enum Tab {
     #[default]
     General,
     Keybinds,
+    Testing,
 }
 
 /// Waits for the new key of an action.
@@ -73,6 +74,12 @@ fn pressed_key(events: &[Event], ctrl: bool) -> Option<Pressed> {
     })
 }
 
+impl State {
+    pub fn show_testing(&mut self) {
+        (self.open, self.tab) = (true, Tab::Testing);
+    }
+}
+
 impl Editor {
     pub fn show_more_settings(&mut self) {
         if !self.more_settings.open {
@@ -93,6 +100,7 @@ impl Editor {
                     let tab = &mut self.more_settings.tab;
                     ui.choice_value(tab, Tab::General, "General");
                     ui.choice_value(tab, Tab::Keybinds, "Keybinds");
+                    ui.choice_value(tab, Tab::Testing, "Testing");
                 });
                 ui.separator();
                 match self.more_settings.tab {
@@ -101,6 +109,10 @@ impl Editor {
                         self.general_settings(ui, &mut settings);
                     }
                     Tab::Keybinds => self.keybind_settings(ui, &mut settings.keys),
+                    Tab::Testing => {
+                        self.more_settings.capture = None;
+                        self.play_settings(ui, &mut settings);
+                    }
                 }
             });
         self.more_settings.open &= open;

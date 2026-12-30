@@ -40,6 +40,7 @@ mod paths;
 mod picks;
 mod pipette;
 mod play;
+mod play_settings;
 mod prompt;
 mod proof;
 mod quad_tools;

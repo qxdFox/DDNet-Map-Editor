@@ -120,6 +120,13 @@ Inputs are sent for a tick in the future, early enough to arrive in time. Until 
 happen with them, so the own tee reacts at once ([together.rs](../crates/app/src/play/together.rs)). Fast input
 does the same for a few ticks more.
 
+With antiping, others are shown in the tick of the own tee as well, although their keys are not known yet
+([together.rs](../crates/app/src/play/together.rs) decides who). The smoothing
+([smoothing.rs](../crates/app/src/play/smoothing.rs)) is the one of Entity Client: the last prediction is continued with
+the own keys and compared to the new one. The more they differ, the closer to its last known place a tee is shown, until
+it gets certain again. Unlike there, tees also glide to the new place, and never through walls. The settings are DDNet's,
+and what was changed in the editor is in `settings.cfg` in lines that start with `ddnet`.
+
 ## Testing the window
 
 With the feature `script`, the editor plays back mouse and keyboard input from a file and saves

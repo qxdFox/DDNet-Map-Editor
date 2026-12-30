@@ -156,7 +156,7 @@ commands and settings that change how you play are there. Fast input works as in
 
 | Input | Action |
 |---|---|
-| Escape | Menu with Continue, Respawn, Connect dummy and Back to editor |
+| Escape | Menu with Continue, Respawn, Connect dummy, Settings and Back to editor |
 | F5 or Ctrl + Shift + E | Back to editing |
 | Page Up | Map design or entities, if the key does nothing in your DDNet |
 | Your key for the console, or Shift + F1 while editing | DDNet's console, where Tab completes names |
@@ -171,6 +171,10 @@ Movement, weapons, and entities like lasers and draggers work exactly like in DD
 In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
 chat. Others can go on mapping meanwhile, and what they change gets into the test. It uses the same connection as
 mapping, so nobody has to forward another port. If the connection is lost, your test goes on alone.
+
+**Settings** in that menu, or **More settings > Testing**, has antiping, its smoothing, and fast input. They start with
+the values from your DDNet settings. What you change there is only used in the editor, and your DDNet files are never
+written.
 
 ## Mapping together
 
