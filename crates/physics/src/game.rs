@@ -33,7 +33,7 @@ pub struct Tee {
     pub race: Race,
     /// Ticks until it can move again
     pub freeze_ticks: i32,
-    freeze_start: i32,
+    pub(crate) freeze_start: i32,
     pub deep_frozen: bool,
     pub live_frozen: bool,
     /// Only by a command: nothing can freeze or kill it.

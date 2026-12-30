@@ -39,8 +39,6 @@ int	cl_showhud_player_angle	0	0	1	Show ingame HUD (Player Aim Angle)
 int	cl_showhud_ddrace	1	0	1	Show ingame HUD (DDRace HUD)
 int	cl_showhud_jumps_indicator	1	0	1	Show ingame HUD (Jumps you have and have used)
 int	cl_showhud_spectator	1	0	1	Show ingame HUD (Spectator HUD)
-int	cl_show_freeze_bars	1	0	1	Whether to show a freeze bar under frozen players to indicate the thaw time
-int	cl_freezebars_alpha_inside_freeze	0	0	100	Opacity of freeze bars inside freeze (0 invisible, 100 fully visible)
 int	cl_showrecord	0	0	1	Show old style DDRace client records
 int	cl_shownotifications	1	0	1	Make the client notify when someone highlights you
 int	cl_showemotes	1	0	1	Show tee emotes

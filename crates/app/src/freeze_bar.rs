@@ -1,0 +1,114 @@
+//! The bar under a frozen tee that shows how long it stays frozen. This follows `freezebars.cpp`.
+
+use crate::canvas::Transform;
+use crate::tee::Pictures;
+use client::Client;
+use eframe::egui::*;
+use physics::Freeze;
+
+const WIDTH: f32 = 64.0;
+const HEIGHT: f32 = 16.0;
+/// Below the middle of the tee
+const DISTANCE: f32 = 32.0;
+/// hud.png has squares of 32 pixels in 16 columns.
+const SQUARES: f32 = 16.0;
+const PIXEL: f32 = 1.0 / 512.0;
+
+pub struct FreezeBars {
+    is_on: bool,
+    /// How visible they are while the tee is inside of freeze
+    inside: f32,
+}
+
+/// A part of the bar: from where to where it goes, and which columns of its square are there
+struct Part {
+    square: f32,
+    x: [f32; 2],
+    u: [f32; 2],
+}
+
+/// The bar is filled from the left to `middle`. The ends of both kinds are mirrored for the other
+/// side, as there is only one of each.
+fn parts(progress: f32) -> Vec<Part> {
+    // Half of each end is only the border.
+    let middle = HEIGHT / 2.0 + (WIDTH - HEIGHT) * progress.clamp(0.0, 1.0);
+    let places = [0.0, HEIGHT, WIDTH - HEIGHT, WIDTH];
+    let full = [(0.0, [0.0, 1.0]), (1.0, [0.0, 1.0]), (0.0, [1.0, 0.0])];
+    let empty = [(3.0, [1.0, 0.0]), (2.0, [0.0, 1.0]), (3.0, [0.0, 1.0])];
+    let mut parts = vec![];
+    for (squares, from, to) in [(full, 0.0, middle), (empty, middle, WIDTH)] {
+        for (i, (square, u)) in squares.into_iter().enumerate() {
+            let [start, end] = [places[i], places[i + 1]];
+            let x = [start.max(from), end.min(to)];
+            if x[0] < x[1] {
+                let at = |x: f32| u[0] + (u[1] - u[0]) * (x - start) / (end - start);
+                let u = x.map(at);
+                parts.push(Part { square, x, u });
+            }
+        }
+    }
+    parts
+}
+
+impl FreezeBars {
+    pub fn new(client: &Client) -> Self {
+        let inside = client.variables.number("cl_freezebars_alpha_inside_freeze");
+        Self {
+            is_on: client.variables.is_on("cl_show_freeze_bars"),
+            inside: inside as f32 / 100.0,
+        }
+    }
+
+    pub fn draw(
+        &self,
+        painter: &Painter,
+        t: &Transform,
+        pictures: &Pictures,
+        tee: Vec2,
+        freeze: Option<Freeze>,
+    ) {
+        let Some(freeze) = freeze.filter(|_| self.is_on) else {
+            return;
+        };
+        let strength = if freeze.is_inside { self.inside } else { 1.0 };
+        if strength == 0.0 || freeze.left == 0 {
+            return;
+        }
+        let tint = Color32::WHITE.gamma_multiply(strength);
+        let mut mesh = Mesh::with_texture(pictures.hud.id());
+        let corner = tee + vec2(-WIDTH / 2.0, DISTANCE);
+        for part in parts(freeze.left as f32 / u8::MAX as f32) {
+            let at = |x: f32, y: f32| t.screen([corner.x + x, corner.y + y]);
+            let rect = Rect::from_min_max(at(part.x[0], 0.0), at(part.x[1], HEIGHT));
+            // The squares next to this one must not shine through at its edges.
+            let u = part.u.map(|u| {
+                let edge = PIXEL / 2.0;
+                ((part.square + u) / SQUARES).clamp(
+                    part.square / SQUARES + edge,
+                    (part.square + 1.0) / SQUARES - edge,
+                )
+            });
+            let v = [2.0 / SQUARES + PIXEL / 2.0, 3.0 / SQUARES - PIXEL / 2.0];
+            let uv = Rect::from_min_max(pos2(u[0], v[0]), pos2(u[1], v[1]));
+            mesh.add_rect_with_uv(rect, uv, tint);
+        }
+        painter.add(mesh);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars_are_filled_from_the_left_without_gaps() {
+        for progress in [0.0, 0.1, 0.5, 0.95, 1.0] {
+            let parts = parts(progress);
+            assert_eq!((parts[0].x[0], parts[parts.len() - 1].x[1]), (0.0, WIDTH));
+            assert!(parts.windows(2).all(|p| p[0].x[1] == p[1].x[0]));
+            let is_full = |p: &&Part| p.square < 2.0;
+            let full: f32 = parts.iter().filter(is_full).map(|p| p.x[1] - p.x[0]).sum();
+            assert!((full - (8.0 + 48.0 * progress)).abs() < 0.001);
+        }
+    }
+}

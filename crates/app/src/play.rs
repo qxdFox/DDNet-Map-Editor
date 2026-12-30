@@ -11,6 +11,7 @@ use crate::app::Editor;
 use crate::camera::Camera;
 use crate::canvas::Transform;
 use crate::effects::{Effects, Order};
+use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
 use crate::keybinds::Bind;
 use crate::keys::Raw;
@@ -338,11 +339,21 @@ impl Play {
                 self.pictures.draw_hook(painter, t, core, &look, hook);
             }
         }
-        let plates = Plates::new(client);
+        for id in &tees {
+            if let Some((core, look)) = look(*id) {
+                self.pictures.draw_tee(painter, t, core, &look);
+                self.draw_emoticon(painter, t, *id, look.position);
+            }
+        }
+        let (bars, plates) = (FreezeBars::new(client), Plates::new(client));
+        for id in &tees {
+            if let Some(at) = self.position(*id) {
+                let freeze = self.game.frozen_for(*id);
+                bars.draw(painter, t, &self.pictures, at, freeze);
+            }
+        }
         for id in tees {
             if let Some((core, look)) = look(id) {
-                self.pictures.draw_tee(painter, t, core, &look);
-                self.draw_emoticon(painter, t, id, look.position);
                 let own = self.own(id);
                 let name = names.iter().find(|n| n.0 == id && own.is_none());
                 let name = name.map(|(_, name)| (name.as_str(), Color32::WHITE));

@@ -440,6 +440,25 @@ mod tests {
     }
 
     #[test]
+    fn it_is_known_how_long_a_tee_stays_frozen() {
+        let mut game = game();
+        assert_eq!(game.frozen_for(0), None);
+        game.freeze(0);
+        let all = game.tee(0).unwrap().freeze_ticks;
+        let left = |game: &Game| game.frozen_for(0).map(|f| (f.left, f.is_inside));
+        assert_eq!(left(&game), Some((255, false)));
+        (0..all / 2).for_each(|_| game.tick());
+        assert!((120..135).contains(&left(&game).unwrap().0));
+        (0..all / 2).for_each(|_| game.tick());
+        assert_eq!(left(&game), None);
+        // Deep freeze does not end.
+        game.command(0, "deep");
+        game.tick();
+        assert!(game.tee(0).unwrap().deep_frozen);
+        assert_eq!(left(&game), None);
+    }
+
+    #[test]
     fn a_rescue_goes_to_the_last_safe_place() {
         let mut game = game();
         let start = game.tee(0).unwrap().position;

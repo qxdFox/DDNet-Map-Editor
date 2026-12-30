@@ -1,7 +1,7 @@
 //! What somebody sees of a game who does not take part in it. This is much less than the whole game,
 //! and nothing has to be computed to show it.
 
-use crate::{Core, Eyes, Game, HookState, Kind, TICKS_PER_SECOND, Vec2, Weapon};
+use crate::{Core, Eyes, Game, HookState, Kind, TICKS_PER_SECOND, Vec2, Weapon, tile};
 use serde::{Deserialize, Serialize};
 
 /// Ticks between two of them
@@ -15,6 +15,15 @@ pub struct Seen {
     pub tees: Vec<SeenTee>,
     pub bullets: Vec<SeenBullet>,
     pub lasers: Vec<SeenLaser>,
+}
+
+/// How long a tee stays frozen
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Freeze {
+    /// What is left of the time, where 255 is all of it
+    pub left: u8,
+    /// Whether it is inside of any kind of freeze
+    pub is_inside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +42,8 @@ pub struct SeenTee {
     pub holds_jump: bool,
     pub in_air: bool,
     pub is_frozen: bool,
+    /// Unless it is only in deep freeze, which does not end
+    pub freeze: Option<Freeze>,
     pub weapon: Weapon,
     /// Ticks since the last shot
     pub shot_age: i32,
@@ -94,6 +105,26 @@ impl Game {
         }
     }
 
+    /// How long a tee stays frozen, unless it is not or it does not end
+    pub fn frozen_for(&self, id: usize) -> Option<Freeze> {
+        let tee = self.tee(id)?;
+        if tee.deep_frozen || tee.freeze_ticks <= 0 {
+            return None;
+        }
+        let all = (self.tick - tee.freeze_start + tee.freeze_ticks).max(1);
+        let i = self.collision.tile_at(tee.position);
+        let tiles = [
+            self.collision.game_tile(i).index,
+            self.collision.front_tile(i).index,
+            self.collision.switch_tile(i).kind,
+        ];
+        let freezes = [tile::FREEZE, tile::DEEP_FREEZE, tile::LIVE_FREEZE];
+        Some(Freeze {
+            left: (tee.freeze_ticks * 255 / all).clamp(0, 255) as u8,
+            is_inside: tiles.iter().any(|t| freezes.contains(t)),
+        })
+    }
+
     /// Ticks since the last shot of a tee
     pub fn shot_age(&self, id: usize) -> i32 {
         let shot = self.tee(id).and_then(|t| t.weapons.shot_tick);
@@ -124,6 +155,7 @@ impl Game {
             holds_jump: core.jumped & 1 != 0,
             in_air: self.is_in_air(core),
             is_frozen: tee.freeze_ticks > 0 || tee.deep_frozen,
+            freeze: self.frozen_for(id),
             weapon: tee.weapons.active,
             shot_age: self.shot_age(id).min(LONG_AGO),
             eyes: self.eyes(id),

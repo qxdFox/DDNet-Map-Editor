@@ -135,6 +135,7 @@ pub struct Pictures {
     extras: TextureHandle,
     emoticons: TextureHandle,
     arrow: TextureHandle,
+    pub hud: TextureHandle,
     pub names: NamePictures,
 }
 
@@ -298,6 +299,7 @@ impl Pictures {
             extras: load("extras"),
             emoticons: load("emoticons"),
             arrow: load("arrow"),
+            hud: load("hud"),
             names: NamePictures::default(),
         }
     }

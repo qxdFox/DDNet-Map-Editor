@@ -39,7 +39,7 @@ pub use math::{Vec2, vec2};
 pub use next_map::{NextMap, playable};
 pub use practice::{Emotes, Eyes};
 pub use prng::Prng;
-pub use seen::{SEEN_INTERVAL, Seen, SeenBullet, SeenLaser, SeenTee};
+pub use seen::{Freeze, SEEN_INTERVAL, Seen, SeenBullet, SeenLaser, SeenTee};
 pub use settings::Settings;
 pub use shared::{Act, Step};
 pub use tuning::Tuning;

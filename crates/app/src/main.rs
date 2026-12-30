@@ -20,6 +20,7 @@ mod entities;
 mod envelope_panel;
 mod envelopes;
 mod explanations;
+mod freeze_bar;
 mod held_button;
 mod held_mouse;
 mod history;

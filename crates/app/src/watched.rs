@@ -4,6 +4,7 @@
 use crate::app::Editor;
 use crate::canvas::Transform;
 use crate::coop::peer_color;
+use crate::freeze_bar::FreezeBars;
 use crate::items::{self, Colors};
 use crate::name_plate::{self, Plates};
 use crate::play::mix;
@@ -165,7 +166,7 @@ impl Watched {
         painter: &Painter,
         t: &Transform,
         names: &[(usize, String, Color32)],
-        plates: Option<&Plates>,
+        settings: Option<(Plates, FreezeBars)>,
     ) {
         let Some(moment) = self.moment() else { return };
         for laser in &moment.new.lasers {
@@ -198,13 +199,19 @@ impl Watched {
                 self.pictures
                     .draw_emoticon(painter, t, picture, age, look.position);
             }
-            if let Some(plates) = plates {
-                let name = names.iter().find(|n| n.0 == tee.id as usize);
-                let name = name.map(|(_, name, color)| (name.as_str(), *color));
-                let keys = name_plate::keys(core.direction, core.jumped & 1 != 0);
-                let pictures = &self.pictures;
-                plates.draw(painter, t, pictures, look.position, name, keys, false);
-            }
+        }
+        let Some((plates, bars)) = settings else {
+            return;
+        };
+        for (tee, (_, look, _)) in &tees {
+            bars.draw(painter, t, &self.pictures, look.position, tee.freeze);
+        }
+        for (tee, (core, look, _)) in &tees {
+            let name = names.iter().find(|n| n.0 == tee.id as usize);
+            let name = name.map(|(_, name, color)| (name.as_str(), *color));
+            let keys = name_plate::keys(core.direction, core.jumped & 1 != 0);
+            let pictures = &self.pictures;
+            plates.draw(painter, t, pictures, look.position, name, keys, false);
         }
     }
 }
@@ -249,8 +256,9 @@ impl Editor {
                 (id, name, peer_color(client.map_or(0, |c| c.1)))
             })
             .collect();
-        let plates = self.ddnet.as_ref().map(Plates::new);
-        watched.draw(painter, t, &names, plates.as_ref());
+        let client = self.ddnet.as_ref();
+        let settings = client.map(|c| (Plates::new(c), FreezeBars::new(c)));
+        watched.draw(painter, t, &names, settings);
         painter.ctx().request_repaint();
     }
 }
