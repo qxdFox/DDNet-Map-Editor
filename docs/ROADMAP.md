@@ -2,10 +2,6 @@
 
 Everything a map contains is loaded, shown and saved again. These parts are still missing.
 
-## Missing compared to DDNet's editor
-
-- Reloading the map of a local DDNet server after saving
-
 ## Coop
 
 - Encryption
