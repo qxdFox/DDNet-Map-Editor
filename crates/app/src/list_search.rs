@@ -96,7 +96,10 @@ impl Editor {
                 step = count(Key::ArrowDown) - count(Key::ArrowUp);
             });
         }
+        let mut corners = Corners::All;
         if !filter.is_empty() {
+            // The button continues the field.
+            corners = Corners::Left;
             let button = Button::new(icon::XMARK, Look::Normal, "Clear the search.");
             let button = button.size(8.0).corners(Corners::Right);
             clear |= button.show(ui, rect.cut_right(14.0), "clear").clicked();
@@ -118,7 +121,20 @@ impl Editor {
                 top: 1,
                 bottom: 1,
             });
-        let response = ui.put(rect, field);
+        let show = |ui: &mut Ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [
+                &mut widgets.noninteractive,
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+            ] {
+                state.corner_radius = corners.into();
+            }
+            ui.put(rect, field)
+        };
+        let response = ui.scope(show).inner;
         // Escape has already taken the focus away.
         clear |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         ui.painter().text(
