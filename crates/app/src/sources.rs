@@ -1,7 +1,7 @@
 //! Placing the sources of sounds in the map, with the same controls as DDNet.
 
 use crate::app::Editor;
-use crate::canvas::{TILE, Transform, outline};
+use crate::canvas::{Transform, outline};
 use crate::keybinds::Bind;
 use crate::quads::choose_envelope;
 use crate::widgets::{checkbox, set_tooltip, snap};
@@ -251,11 +251,7 @@ impl Editor {
             Drag::Move(_) if !down => self.doc.session.end_group(),
             Drag::Move(id) => {
                 if let (true, Some((layer, source))) = (moved, self.source(id)) {
-                    let mut target = at;
-                    if self.show_grid && !modifiers.alt {
-                        let spacing = TILE * self.grid_factor as f32;
-                        target = at.map(|v| (v / spacing).round() * spacing);
-                    }
+                    let target = self.on_grid(at, modifiers.alt);
                     let position = minus(fixed(target), self.source_offset(layer));
                     self.set_source("Move sound source", SoundSource { position, ..source });
                 }

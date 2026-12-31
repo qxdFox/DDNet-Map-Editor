@@ -1,7 +1,7 @@
 //! Editing quads with the mouse and in popups, with the same controls as DDNet.
 
 use crate::app::Editor;
-use crate::canvas::{TILE, Transform, outline};
+use crate::canvas::{Transform, outline};
 use crate::keybinds::Bind;
 use crate::quad_tools::{
     Alignment, Knife, Point, align, is_inside, knife_position, rectangle_points, slice,
@@ -559,12 +559,8 @@ impl Editor {
                 mut snapping,
                 ..
             } => {
-                let mut target = at;
-                let on_grid = self.show_grid && !modifiers.alt;
-                if on_grid {
-                    let spacing = TILE * self.grid_factor as f32;
-                    target = target.map(|v| (v / spacing).round() * spacing);
-                }
+                let target = self.on_grid(at, modifiers.alt);
+                let on_grid = self.doc.grid.is_on && !modifiers.alt;
                 let mut offset = sub(fixed(target), origin);
                 if modifiers.shift {
                     let vertical = offset[0].unsigned_abs() < offset[1].unsigned_abs();
@@ -778,8 +774,8 @@ impl Editor {
         };
         // Everything here happens where the quad is seen in the selected layer.
         let quad = moved_quad(quad, offset);
-        let grid = self.show_grid && !ignore_grid;
-        let grid = grid.then_some((TILE * self.grid_factor as f32) as f64);
+        let grid = self.doc.grid.is_on && !ignore_grid;
+        let grid = grid.then_some(self.grid_distances().map(f64::from));
         let reach = (KNIFE_REACH * t.scale()) as f64;
         self.canvas.quads.knife_at = knife_position(&quad, mouse.map(f64::from), grid, reach);
         if let (true, Some(point)) = (clicked, self.canvas.quads.knife_at) {

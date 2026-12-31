@@ -137,7 +137,6 @@ pub struct Editor {
     pub panel: Panel,
     pub toolbox_width: f32,
     pub panel_height: f32,
-    pub show_grid: bool,
     pub tile_info: TileInfo,
     /// Opens the values of new tiles.
     pub open_numbers: bool,
@@ -149,8 +148,6 @@ pub struct Editor {
     /// The maps that the next start would open
     last_maps: Vec<PathBuf>,
     pub rule_files: crate::automap::RuleFiles,
-    /// Tiles between two lines of the grid
-    pub grid_factor: i32,
     /// How far the brush is rotated at once
     pub quarter_turns: usize,
 
@@ -308,7 +305,6 @@ impl Editor {
             panel: Panel::None,
             toolbox_width: 100.0,
             panel_height: 250.0,
-            show_grid: false,
             tile_info: TileInfo::Off,
             open_numbers: false,
             show_interface: true,
@@ -317,7 +313,6 @@ impl Editor {
             more_settings: Default::default(),
             last_maps: vec![],
             rule_files: Default::default(),
-            grid_factor: 1,
             quarter_turns: 1,
             play: None,
             watched: None,
@@ -808,7 +803,7 @@ impl Editor {
             Bind::Pipette => self.toggle_pipette(),
             Bind::Help => self.show_help(),
             Bind::Refocus => self.doc.camera.refocus(self.doc.proof.focus()),
-            Bind::Grid => self.show_grid ^= true,
+            Bind::Grid => self.doc.grid.is_on ^= true,
             Bind::HighDetail => self.doc.show_detail ^= true,
             Bind::Animate => self.doc.animate ^= true,
             Bind::TileInfo => toggle_info(self, TileInfo::Decimal),

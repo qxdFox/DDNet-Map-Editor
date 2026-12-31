@@ -820,26 +820,7 @@ impl Editor {
                 draw_numbers(painter, game, tiles, [0, 0]);
             }
         }
-        if self.show_grid {
-            let spacing = TILE * self.grid_factor as f32;
-            let step = spacing / world.scale();
-            if step > 4.0 {
-                let pixel = 1.0 / painter.pixels_per_point();
-                let stroke = Stroke::new(pixel, Color32::from_rgba_unmultiplied(255, 0, 0, 77));
-                let area = painter.clip_rect();
-                let start = world.screen(
-                    world
-                        .world(area.min)
-                        .map(|v| (v / spacing).floor() * spacing),
-                );
-                for i in 0..=(area.width() / step) as i32 + 1 {
-                    painter.vline(start.x + i as f32 * step, area.y_range(), stroke);
-                }
-                for i in 0..=(area.height() / step) as i32 + 1 {
-                    painter.hline(area.x_range(), start.y + i as f32 * step, stroke);
-                }
-            }
-        }
+        self.draw_grid(painter, world);
         if let Some(LayerContent::Tiles(tiles)) = self.selected_layer().map(|l| &l.content) {
             let size = [0, 0, tiles.width as i32, tiles.height as i32];
             outline(painter, world.tiles(size), Color32::WHITE);

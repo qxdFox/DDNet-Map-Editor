@@ -89,7 +89,7 @@ impl Editor {
             true,
             "Toggle grid",
             "[{grid}] Toggle grid.",
-            Box::new(|e| e.show_grid ^= true),
+            Box::new(|e| e.doc.grid.is_on ^= true),
         );
         if let Some(id) = layer.map(|l| l.id) {
             let possible = game_tiles::offset(map, id).is_some();

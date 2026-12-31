@@ -124,8 +124,14 @@ pub fn is_inside(quad: &Quad, point: Vector) -> bool {
 }
 
 /// Where the knife goes if the mouse is at a point: with a grid to its next crossing, or to where
-/// its lines meet the edges of the quad. Without one to close corners and edges.
-pub fn knife_position(quad: &Quad, mouse: Vector, grid: Option<f64>, reach: f64) -> Option<Vector> {
+/// its lines meet the edges of the quad. The grid has the distance between crossings, and how far
+/// the edges can be from one. Without one to close corners and edges.
+pub fn knife_position(
+    quad: &Quad,
+    mouse: Vector,
+    grid: Option<[f64; 2]>,
+    reach: f64,
+) -> Option<Vector> {
     let c = corners(quad);
     let edges: [[Vector; 2]; 4] = std::array::from_fn(|i| [c[AROUND[i]], c[AROUND[(i + 1) % 4]]]);
     let nearest = |candidates: Vec<(f64, Vector)>, reach: f64| {
@@ -133,7 +139,7 @@ pub fn knife_position(quad: &Quad, mouse: Vector, grid: Option<f64>, reach: f64)
         near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
     };
     let distance = |p: Vector| (p[0] - mouse[0]).hypot(p[1] - mouse[1]);
-    let point = if let Some(spacing) = grid {
+    let point = if let Some([spacing, reach]) = grid {
         let on_grid = mouse.map(|v| (v / spacing).round() * spacing);
         if is_inside(quad, on_grid) {
             return Some(on_grid);
@@ -150,7 +156,7 @@ pub fn knife_position(quad: &Quad, mouse: Vector, grid: Option<f64>, reach: f64)
                 }
             }
         }
-        nearest(found, spacing)
+        nearest(found, reach)
     } else {
         nearest(c.map(|p| (distance(p), p)).into(), reach).or_else(|| {
             let on_edge = edges.iter().filter_map(|[a, b]| {
@@ -359,9 +365,11 @@ mod tests {
         assert_eq!(at([50.0, 101.0], None), Some([50.0, 100.0]));
         assert_eq!(at([50.0, 45.0], None), Some([50.0, 45.0]));
         assert_eq!(at([50.0, 120.0], None), None);
-        assert_eq!(at([50.0, 45.0], Some(32.0)), Some([64.0, 32.0]));
+        assert_eq!(at([50.0, 45.0], Some([32.0; 2])), Some([64.0, 32.0]));
         // The next crossing is outside, but its line meets the edge.
-        assert_eq!(at([125.0, 32.0], Some(32.0)), Some([100.0, 32.0]));
+        assert_eq!(at([125.0, 32.0], Some([32.0; 2])), Some([100.0, 32.0]));
+        // It is too far away for closer lines.
+        assert_eq!(at([125.0, 32.0], Some([32.0, 16.0])), None);
     }
 
     #[test]

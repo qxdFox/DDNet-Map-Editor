@@ -63,6 +63,7 @@ pub struct Document {
     /// Layers that were written on in text mode
     pub text_layers: HashSet<Id>,
     pub show_detail: bool,
+    pub grid: crate::grid::Grid,
     pub animate: bool,
     pub millis: f64,
     pub animation_speed: f64,
@@ -103,6 +104,7 @@ impl Document {
             game_tiles: HashMap::new(),
             text_layers: HashSet::new(),
             show_detail: true,
+            grid: Default::default(),
             animate: false,
             millis: 0.0,
             animation_speed: 1.0,

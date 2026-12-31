@@ -229,7 +229,7 @@ impl Editor {
             self.doc.camera.zoom * 100.0,
             self.doc.millis / 1000.0,
             self.doc.animation_speed,
-            self.grid_factor,
+            self.doc.grid.factor,
             chrono::Local::now().format("%H:%M"),
         );
         ui.painter().text(
@@ -535,22 +535,29 @@ impl Editor {
             &mut top,
             25.0,
             icon::GRID,
-            selected(self.show_grid),
+            selected(self.doc.grid.is_on),
             Left,
             tooltip,
         ) {
-            self.show_grid ^= true;
+            self.doc.grid.is_on ^= true;
         }
         let settings = arrow(&mut top, "Change the grid settings.");
         popup(&settings, false, 90.0, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Size");
                 ui.add(
-                    DragValue::new(&mut self.grid_factor)
+                    DragValue::new(&mut self.doc.grid.factor)
                         .range(1..=15)
                         .speed(0.05),
                 );
             });
+            let button = ui.button("Default");
+            if button.hovered() {
+                set_tooltip(ui.ctx(), "Reset to normal grid size.");
+            }
+            if button.clicked() {
+                self.doc.grid.factor = 1;
+            }
         });
         top.cut_left(5.0);
 

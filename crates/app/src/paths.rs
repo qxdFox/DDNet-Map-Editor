@@ -2,7 +2,7 @@
 //! can be dragged on the map.
 
 use crate::app::{Editor, Panel};
-use crate::canvas::{TILE, Transform};
+use crate::canvas::Transform;
 use crate::quads::rotate;
 use crate::render::{Renderer, paths};
 use crate::widgets::{is_free, line_width, set_tooltip, snap};
@@ -185,12 +185,7 @@ impl Editor {
             let turn = (turn * ROTATION * 1024.0) as i32;
             point.values[2] = point.values[2].saturating_add(turn);
         } else {
-            let mut at = at;
-            if self.show_grid && !free {
-                let spacing = TILE * self.grid_factor as f32;
-                at = at.map(|v| (v / spacing).round() * spacing);
-            }
-            for (i, at) in at.into_iter().enumerate() {
+            for (i, at) in self.on_grid(at, free).into_iter().enumerate() {
                 point.values[i] = ((at * 1024.0) as i32).saturating_sub(pivot[i]);
             }
         }
