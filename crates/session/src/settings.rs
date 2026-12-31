@@ -69,7 +69,8 @@ const fn command(
     }
 }
 
-/// From `config_variables.h` (those with `CFGFLAG_GAME`) and `editor_server_settings.cpp`
+/// From `config_variables.h` (those with `CFGFLAG_GAME`) and `editor_server_settings.cpp`, and those
+/// of FoxNet for its moving tiles
 pub static COMMANDS: &[Command] = &[
     int!(
         "sv_old_teleport_weapons",
@@ -199,6 +200,42 @@ pub static COMMANDS: &[Command] = &[
         [0, 1],
         "Set server to solo mode (no player interactions, has to be set before loading the map)"
     ),
+    int!(
+        "sv_moving_tiles",
+        0,
+        [0, 1],
+        "FoxNet: quads act like tiles, in layers called QFr, QUnFr, QDeath, QHook, QUnHook, QStopa or QCfrm"
+    ),
+    int!(
+        "sv_kog_qquads_enable",
+        0,
+        [0, 1],
+        "The same as sv_moving_tiles, for KoG"
+    ),
+    int!(
+        "sv_moving_tiles_stop_time",
+        0,
+        [0, 1],
+        "FoxNet: stops every quad"
+    ),
+    int!(
+        "sv_qstopa_gives_dj",
+        0,
+        [0, 1],
+        "FoxNet: whether standing on a QStopa quad gives back double jump"
+    ),
+    int!(
+        "sv_quad_freeze_path",
+        1,
+        [0, 1],
+        "FoxNet: whether QFr and QUnFr act on the whole path of a tick (1) or only where it ended (0)"
+    ),
+    int!(
+        "sv_quad_solid_box",
+        0,
+        [0, 1],
+        "FoxNet: whether QHook and QUnHook are tested against the whole tee (1) or only its corners (0)"
+    ),
     command(
         "tune",
         1,
@@ -309,6 +346,7 @@ const TUNINGS: &[(&str, &str)] = &[
     ),
     ("ground_elasticity_x", "Wall elasticity"),
     ("ground_elasticity_y", "Ground/ceiling elasticity"),
+    ("moving_tiles", "FoxNet: the same as sv_moving_tiles"),
 ];
 
 /// The parts of a line that somebody types

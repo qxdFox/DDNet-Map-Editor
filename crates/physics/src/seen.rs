@@ -155,7 +155,7 @@ impl Game {
         let freezes = [tile::FREEZE, tile::DEEP_FREEZE, tile::LIVE_FREEZE];
         Some(Freeze {
             left: (tee.freeze_ticks * 255 / all).clamp(0, 255) as u8,
-            is_inside: tiles.iter().any(|t| freezes.contains(t)),
+            is_inside: tee.quads.in_freeze || tiles.iter().any(|t| freezes.contains(t)),
         })
     }
 

@@ -186,6 +186,23 @@ in DDNet, which are only read. The sounds are those of DDNet, or your own from i
 
 Movement, weapons, and entities like lasers and draggers work exactly like in DDNet.
 
+### Moving tiles
+
+Quads can act like tiles, as on FoxNet. This needs `sv_moving_tiles 1` (or `sv_kog_qquads_enable 1`) in the server
+settings, and quad layers with exactly these names:
+
+| Layer | Its quads |
+|---|---|
+| `QFr`, `QUnFr` | Freeze and unfreeze |
+| `QHook`, `QUnHook` | Are solid and carry tees, hookable or not |
+| `QStopa` | Push tees out |
+| `QCfrm` | Teleport to the last tele checkpoint |
+| `QDeath` | Kill |
+
+`sv_moving_tiles_stop_time`, `sv_qstopa_gives_dj`, `sv_quad_freeze_path` and `sv_quad_solid_box` work as well. The
+animations follow the time of the game then, so what you see is where the quads are. The entities show these quads too,
+even those that are invisible in the design. **Tools > Check map** finds wrong names and a missing setting.
+
 In coop, everybody who tests the map plays together: you see, hook and hammer each other, with names, emotes and the
 chat. Others can go on mapping meanwhile: you see their cursors, with names when you
 stand still, and what they change gets into the test. Those who go on mapping see the

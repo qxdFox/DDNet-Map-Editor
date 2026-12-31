@@ -329,8 +329,9 @@ impl Editor {
                 visible: &|id| !unseen.contains(&id),
                 show_detail: self.doc.show_detail,
                 show_ingame: self.settings.show_ingame,
-                millis: self.doc.millis,
+                millis: self.map_millis(),
                 window: pixels.into(),
+                moving_tiles: false,
             });
             show(behind);
             self.draw_rest(&painter, &game);

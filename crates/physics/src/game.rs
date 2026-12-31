@@ -4,7 +4,9 @@ use std::f32::consts::PI;
 use crate::entities::{Entities, Event, Sound};
 use crate::math::{atan, cos, ln, round, sin};
 use crate::practice::{Emotes, Rescue};
+use crate::quads::Quads;
 use crate::spectate::{Away, Pause};
+use crate::zones::QuadState;
 use crate::{
     Collision, Core, HookState, Input, Restrictions, SIZE, Settings, SwitchTile, TEAMS,
     TICKS_PER_SECOND, Vec2, Weapon, Weapons, World, tile, vec2,
@@ -54,6 +56,7 @@ pub struct Tee {
     got_bonus: bool,
     /// Finished without any time in between, after which a solo team cannot finish anymore
     cannot_finish: bool,
+    pub(crate) quads: QuadState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +116,7 @@ impl Game {
             settings.apply_tile(collision.game_tile(i).index);
             settings.apply_tile(collision.front_tile(i).index);
         }
+        collision.quads = Quads::new(map, settings.quads);
         let mut spawns: [Vec<Vec2>; 3] = Default::default();
         for (entity, i) in collision.entities() {
             if let Some(team) = tile::SPAWNS.iter().position(|s| *s == entity) {
@@ -311,6 +315,7 @@ impl Game {
             self.take_input(id);
         }
         self.tick += 1;
+        self.tick_quads();
         self.tick_projectiles();
         self.tick_lasers();
         self.tick_pickups();
@@ -329,13 +334,16 @@ impl Game {
             self.world.tick_deferred(id);
             self.after_core(id);
         }
+        let mut starts = vec![];
         for id in self.order.clone() {
+            starts.extend(self.core(id).map(|c| (id, c.position)));
             self.world.advance(id, &self.collision);
             if let Some((tee, core)) = self.both(id) {
                 tee.position = core.position;
             }
         }
         self.remove_gone();
+        self.touch_quads(starts);
         for id in 0..self.players.len() {
             self.respawn(id);
             let zone = self.tee(id).map(|t| self.collision.tune_zone(t.position));
@@ -447,11 +455,15 @@ impl Game {
         }
         // A fast tee must not skip tiles.
         let tiles = self.collision.active_tiles_between(previous, position);
+        let last = tiles.last().copied().or(here);
         if tiles.is_empty() {
             self.touch(id, here);
         }
         for i in tiles {
             self.touch(id, Some(i));
+        }
+        if self.collision.quads.exist() {
+            self.note_tiles(id, last);
         }
         let mut from = None;
         if let Some((tee, core)) = self.both(id) {
@@ -472,6 +484,29 @@ impl Game {
                 self.events.push(event);
             }
         }
+    }
+
+    /// What the quads have to know about the tiles that a tee was on.
+    fn note_tiles(&mut self, id: usize, last: Option<usize>) {
+        let collision = self.collision.clone();
+        let Some(tee) = self.tee_mut(id) else { return };
+        let i = collision.tile_below(tee.position);
+        let here = [
+            collision.game_tile(i).index,
+            collision.front_tile(i).index,
+            collision.switch_tile(i).kind,
+        ];
+        let freezes = [tile::FREEZE, tile::DEEP_FREEZE, tile::LIVE_FREEZE];
+        let on_freeze = here.iter().any(|t| freezes.contains(t));
+        let on_unfreeze = last.is_some_and(|i| {
+            let tiles = [collision.game_tile(i), collision.front_tile(i)];
+            tiles.iter().any(|t| t.index == tile::UNFREEZE)
+        });
+        tee.quads.stands_on(on_freeze, on_unfreeze);
+    }
+
+    pub(crate) fn go_to_checkpoint(&mut self, id: usize) {
+        self.teleport(id, tile::TELE_CHECK_IN_EVIL, 0);
     }
 
     /// Far away from the map
@@ -787,7 +822,7 @@ impl Game {
         outs.get(chosen).copied()
     }
 
-    fn die(&mut self, id: usize) {
+    pub(crate) fn die(&mut self, id: usize) {
         self.order.retain(|i| *i != id);
         self.world.cores[id] = None;
         if let Some(position) = self.tee(id).map(|t| t.position) {
@@ -865,6 +900,7 @@ impl Game {
                 got_penalty: false,
                 got_bonus: false,
                 cannot_finish: false,
+                quads: QuadState::default(),
             });
         }
         self.world.cores[id] = Some(core);

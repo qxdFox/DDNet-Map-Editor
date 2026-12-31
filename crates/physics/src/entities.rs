@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
+use crate::collision::Solid;
 use crate::math::{cos, round, sin, truncate};
 use crate::{Collision, Game, SIZE, Settings, TICKS_PER_SECOND, Vec2, Weapon, tile, vec2};
 
@@ -1091,7 +1092,11 @@ impl Game {
             shot.from = *position;
             *position = to;
             let mut way = shot.direction * 4.0;
-            self.collision.move_point(position, &mut way);
+            let quad = hit.quad.and_then(|i| self.collision.quads.solid(i));
+            match quad.and_then(|q| q.bounce(shot.from, wall, shot.direction)) {
+                Some(direction) => way = direction * way.length(),
+                None => self.collision.move_point(position, &mut way),
+            }
             shot.direction = way.normalize();
             let tuning = &self.settings.tunings[shot.tune_zone as usize];
             let max_bounces = truncate(tuning.laser_bounce_num);
@@ -1417,11 +1422,19 @@ impl Collision {
                 let is_one = found.kind == teleporter && found.number != 0;
                 tele = is_one.then_some(found.number);
             }
-            if tele.is_some() || self.is_solid(position) {
+            let solid = match tele {
+                Some(_) => None,
+                None => self.solid_at(position),
+            };
+            if tele.is_some() || solid.is_some() {
                 return Some(LaserHit {
                     position,
                     before,
                     tele,
+                    quad: match solid {
+                        Some(Solid::Quad(i)) => Some(i),
+                        _ => None,
+                    },
                 });
             }
             before = position;
@@ -1507,4 +1520,6 @@ struct LaserHit {
     position: Vec2,
     before: Vec2,
     tele: Option<u8>,
+    /// The solid quad that it has hit
+    quad: Option<u32>,
 }

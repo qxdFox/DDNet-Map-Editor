@@ -2,6 +2,7 @@
 
 use crate::tiles::{TELE_CHECK, TELE_CHECK_OUT, is_valid};
 use ddmap::*;
+use physics::QuadZone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -85,6 +86,7 @@ pub fn check(map: &Map, is_standard: impl Fn(&str) -> bool) -> Vec<Finding> {
     check.teleporters();
     check.switches();
     check.layers();
+    check.moving_tiles();
     check.files(is_standard);
     check.found.sort_by_key(|f| f.severity);
     check.found
@@ -201,6 +203,39 @@ impl Check<'_> {
             };
             if is_empty {
                 self.hint(place, format!("Layer {name} is empty"));
+            }
+        }
+    }
+
+    /// Quads that act like tiles on FoxNet need the exact names, and a setting that turns them on.
+    fn moving_tiles(&mut self) {
+        let is_on = physics::Settings::new(self.map).has_moving_tiles();
+        let mut has_warned = false;
+        for group in &self.map.groups {
+            for layer in &group.layers {
+                let (place, name) = (Place::Layer(layer.id), &layer.props.name);
+                if QuadZone::of_layer(group, layer).is_none() {
+                    let is_quads = matches!(layer.content, LayerContent::Quads(_));
+                    let same = |n: &&str| n.eq_ignore_ascii_case(name);
+                    let mut names = QuadZone::NAMES.map(|(name, _)| name).into_iter();
+                    if let Some(right) = names.find(same).filter(|n| is_quads && n != name) {
+                        let text = format!("Layer {name} does nothing, it has to be {right}");
+                        self.problem(place, text);
+                    }
+                    continue;
+                }
+                if !is_on {
+                    if !std::mem::replace(&mut has_warned, true) {
+                        let text = format!("Layer {name} needs the setting sv_moving_tiles 1");
+                        self.problem(place, text);
+                    }
+                    continue;
+                }
+                let props = &group.props;
+                if props.offset != [0; 2] || props.parallax != [100; 2] {
+                    let text = format!("Quads of {name} act elsewhere, as their group moves");
+                    self.hint(place, text);
+                }
             }
         }
     }
@@ -332,6 +367,44 @@ mod tests {
         assert_eq!(texts(&map, Severity::Hint), hints);
         let found = check(&map, |_| true);
         assert_eq!(found[0].place, Place::Tile(Id(101), [8, 3]));
+    }
+
+    #[test]
+    fn moving_tiles_need_the_right_name_and_a_setting() {
+        let mut map = Map::default_map();
+        let cells = [(1, 192, 0), (2, START, 0), (3, FINISH, 0)];
+        physics(&mut map, 100, TilesKind::Front, &cells);
+        let mut add = |id: u64, name: &str, offset| {
+            let quad = Quad::new(Id(id + 2), [[0; 2]; 5]);
+            map.groups.push(Group {
+                id: Id(id),
+                props: GroupProps {
+                    offset: [offset, 0],
+                    ..GroupProps::default()
+                },
+                layers: vec![Layer {
+                    id: Id(id + 1),
+                    props: LayerProps {
+                        name: name.into(),
+                        ..LayerProps::default()
+                    },
+                    content: LayerContent::Quads(vec![quad]),
+                }],
+            });
+        };
+        add(200, "QUnfr", 0);
+        add(210, "QFr", 0);
+        add(220, "QHook", 5);
+        let wrong = "Layer QUnfr does nothing, it has to be QUnFr";
+        let missing = "Layer QFr needs the setting sv_moving_tiles 1";
+        assert_eq!(texts(&map, Severity::Problem), [wrong, missing]);
+        map.settings.push(Setting {
+            id: Id(300),
+            command: b"sv_moving_tiles 1".to_vec(),
+        });
+        assert_eq!(texts(&map, Severity::Problem), [wrong]);
+        let hint = "Quads of QHook act elsewhere, as their group moves";
+        assert_eq!(texts(&map, Severity::Hint), [hint]);
     }
 
     #[test]

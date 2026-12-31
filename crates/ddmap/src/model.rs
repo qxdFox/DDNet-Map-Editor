@@ -270,15 +270,19 @@ impl EnvPoint {
 }
 
 impl Envelope {
-    /// Value of all channels after `millis` of animation, or `None` for an empty envelope.
+    /// Value of all channels after `millis` of animation, or `None` for an empty envelope. Before its
+    /// start, it is at the last point, as in DDNet.
     pub fn eval(&self, millis: f64) -> Option<[f32; 4]> {
         let last = self.points.last()?;
         let all = |p: &EnvPoint| std::array::from_fn(|c| p.value(c));
         let millis = if last.time > 0 {
-            millis.rem_euclid(last.time as f64)
+            millis % last.time as f64
         } else {
             0.0
         };
+        if millis.is_sign_negative() {
+            return Some(all(last));
+        }
         let next = self.points.partition_point(|p| p.time as f64 <= millis);
         if next == 0 {
             return Some(all(&self.points[0]));

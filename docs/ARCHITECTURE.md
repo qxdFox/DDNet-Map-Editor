@@ -125,6 +125,10 @@ Inputs are sent for a tick in the future, early enough to arrive in time. Until 
 happen with them, so the own tee reacts at once ([together.rs](../crates/app/src/play/together.rs)). Fast input
 does the same for a few ticks more.
 
+The moving tiles of FoxNet are not from DDNet: [quads.rs](../crates/physics/src/quads.rs) knows where the quads are in a
+tick, and [zones.rs](../crates/physics/src/zones.rs) what they do to tees. Their places only depend on the tick, so
+they are not sent. Maps without them take the same path through the code as before.
+
 Everybody else in the session only gets what can be seen of the game ([seen.rs](../crates/physics/src/seen.rs)), 25
 times per second, so that mapping stays fast. [watched.rs](../crates/app/src/watched.rs) draws the tees from that, a
 moment later to move evenly, at the place of the game layer in the map.

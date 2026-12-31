@@ -149,7 +149,7 @@ impl Game {
             return false;
         };
         let at = tee.position;
-        if tee.deep_frozen || !self.collision.is_on_ground(at, SIZE) || self.is_deadly(at) {
+        if tee.deep_frozen || !self.collision.is_on_tiles(at, SIZE) || self.is_deadly(at) {
             return false;
         }
         let i = self.collision.tile_at(at);
@@ -159,6 +159,9 @@ impl Game {
             self.collision.switch_tile(i).kind,
         ];
         let freezes = [tile::FREEZE, tile::DEEP_FREEZE, tile::LIVE_FREEZE];
+        if tee.quads.in_freeze {
+            return false;
+        }
         let is_close = |p: Vec2| p.distance(at) < SIZE + 6.0;
         let mut pickups = self.entities.pickups.iter();
         !here.iter().any(|t| freezes.contains(t))

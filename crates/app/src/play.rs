@@ -278,6 +278,18 @@ impl Play {
         self.times()[0].min(1.0)
     }
 
+    /// How far the animations of the map are, if its quads are a part of the game. They are as early
+    /// as the own tee, or as the others in the free view.
+    pub(super) fn map_time(&self) -> Option<f64> {
+        let [others, own] = self.times();
+        let time = match self.is_free {
+            true => others,
+            false => own + self.fast_input[0],
+        };
+        self.game
+            .map_time((self.game.tick - 1) as f64 + time as f64)
+    }
+
     fn local_progress(&self) -> f32 {
         let left = self.next.saturating_duration_since(Instant::now());
         1.0 - (left.as_secs_f32() / TICK.as_secs_f32()).min(1.0)
@@ -1210,6 +1222,17 @@ impl Editor {
         ctx.request_repaint();
     }
 
+    /// How far the animations are in milliseconds. A game decides about that if it has moving tiles,
+    /// also while the map is edited, unless they are stopped there.
+    pub fn map_millis(&self) -> f64 {
+        let time = match &self.play {
+            Some(play) => play.map_time(),
+            None if self.doc.animate => self.doc.rest.map_time(),
+            None => None,
+        };
+        time.unwrap_or(self.doc.millis)
+    }
+
     fn toggle_entities(&mut self) {
         let entities = if self.settings.entities == 0 { 100 } else { 0 };
         self.set_entities_strength(entities);
@@ -1276,8 +1299,9 @@ impl Editor {
             show_detail: self.doc.show_detail,
             // The game draws them itself.
             show_ingame: false,
-            millis: self.doc.millis,
+            millis: self.map_millis(),
             window: pixels.into(),
+            moving_tiles: self.play.as_ref().is_some_and(|p| p.map_time().is_some()),
         };
         let opacity = [100 - entities, entities].map(|v| v as f32 / 100.0);
         let [behind, in_front] = renderer.draw_game(&scene, opacity);

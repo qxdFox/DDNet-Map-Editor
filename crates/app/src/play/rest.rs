@@ -52,6 +52,10 @@ impl Rest {
         Some(self.game.as_ref()?.ids[0])
     }
 
+    pub(super) fn map_time(&self) -> Option<f64> {
+        self.game.as_ref()?.map_time()
+    }
+
     pub fn is_together(&self) -> bool {
         self.game.as_ref().is_some_and(|p| p.together.is_some())
     }

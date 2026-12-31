@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use ddmap::*;
 use eframe::egui::Color32;
 use eframe::egui_wgpu::{CallbackTrait, RenderState, wgpu};
+use physics::QuadZone;
 use rayon::prelude::*;
 use session::Change;
 use session::tiles::{speedup_works, used_numbers};
@@ -243,6 +244,8 @@ pub struct Scene<'a> {
     pub show_ingame: bool,
     pub millis: f64,
     pub window: [f32; 2],
+    /// Whether some of the quads act like tiles, which also belong to the entities then
+    pub moving_tiles: bool,
 }
 
 impl Scene<'_> {
@@ -667,7 +670,10 @@ impl Renderer {
                     self.update_cells(layer, tiles, min, max);
                 }
                 (Some(LayerContent::Tiles(tiles)), None) => self.upload_tiles(layer, tiles),
-                (Some(LayerContent::Quads(quads)), _) => self.upload_quads(layer, quads),
+                (Some(LayerContent::Quads(quads)), _) => {
+                    self.upload_quads(layer, quads);
+                    self.remove_quads(visible_copy(layer));
+                }
                 _ => {}
             }
         }
@@ -992,6 +998,12 @@ impl Renderer {
         }
     }
 
+    fn remove_quads(&mut self, id: Id) {
+        if let Some(old) = self.map.quads.remove(&id) {
+            self.free_slots(old.slots);
+        }
+    }
+
     /// Uploads the quads of several layers, except for those that are already there.
     pub fn upload_parts(
         &mut self,
@@ -1071,6 +1083,10 @@ impl Renderer {
     /// layers.
     pub fn draw_game(&mut self, scene: &Scene, opacity: [f32; 2]) -> [Range<usize>; 2] {
         let start = self.calls.len();
+        let shows_moving = scene.moving_tiles && opacity[1] > 0.0;
+        if shows_moving {
+            self.show_invisible(scene.map);
+        }
         self.set_envelopes(scene);
         self.is_game = true;
         let mut middle = start;
@@ -1078,6 +1094,9 @@ impl Renderer {
             let (view, clip) = scene.place(group);
             for layer in &group.layers {
                 if layer.tiles().is_some_and(|t| t.kind == TilesKind::Game) {
+                    if shows_moving {
+                        self.draw_moving_tiles(scene, false, opacity[1]);
+                    }
                     middle = self.calls.len();
                 }
                 let opacity = opacity[is_physics(layer) as usize];
@@ -1091,8 +1110,55 @@ impl Renderer {
                 }
             }
         }
+        if shows_moving {
+            self.draw_moving_tiles(scene, true, opacity[1]);
+        }
         self.is_game = false;
         [start..middle, middle..self.calls.len()]
+    }
+
+    /// Makes copies of the moving tiles that nobody would see, with the color of their entity.
+    fn show_invisible(&mut self, map: &Map) {
+        let is_invisible = |quad: &Quad| quad.colors.iter().all(|c| c[3] <= 0);
+        for group in &map.groups {
+            for layer in &group.layers {
+                let (Some(zone), LayerContent::Quads(quads)) =
+                    (QuadZone::of_layer(group, layer), &layer.content)
+                else {
+                    continue;
+                };
+                let copy = visible_copy(layer.id);
+                if self.map.quads.contains_key(&copy) || !quads.iter().any(is_invisible) {
+                    continue;
+                }
+                let mut quads = quads.clone();
+                for quad in quads.iter_mut().filter(|q| is_invisible(q)) {
+                    quad.colors = [zone_color(zone); 4];
+                }
+                self.upload_quads(copy, &quads);
+            }
+        }
+    }
+
+    /// Those that are solid are in front of the tiles, as in Entity Client.
+    fn draw_moving_tiles(&mut self, scene: &Scene, solid: bool, opacity: f32) {
+        for group in &scene.map.groups {
+            let (view, clip) = scene.place(group);
+            for layer in &group.layers {
+                let zone = QuadZone::of_layer(group, layer);
+                if zone.is_none_or(|z| z.is_solid() != solid) {
+                    continue;
+                }
+                let image = layer.props.image.and_then(|id| self.map.images.get(&id));
+                let texture = image.unwrap_or(&self.blank).image.clone();
+                let copy = visible_copy(layer.id);
+                let id = match self.map.quads.contains_key(&copy) {
+                    true => copy,
+                    false => layer.id,
+                };
+                self.push_quads(id, texture, view, clip, opacity);
+            }
+        }
     }
 
     fn set_envelopes(&mut self, scene: &Scene) {
@@ -1426,6 +1492,24 @@ pub const QUAD_IMAGE: Id = Id(PATHS - 1);
 /// Id for the ways of the quads in one of several layers
 pub fn paths(index: usize) -> Id {
     Id(PATHS + index.min(MAX_BRUSHES - 1) as u64)
+}
+
+/// The quads of a layer in which all are visible
+fn visible_copy(layer: Id) -> Id {
+    Id(layer.0 ^ (1 << 62))
+}
+
+/// The color of the tile that does the same
+fn zone_color(zone: QuadZone) -> [i32; 4] {
+    match zone {
+        QuadZone::Freeze => [0, 0, 0, 122],
+        QuadZone::Unfreeze => [0, 0, 0, 61],
+        QuadZone::Death => [255, 0, 0, 128],
+        QuadZone::Stop => [37, 145, 255, 179],
+        QuadZone::Checkpoint => [176, 0, 0, 68],
+        QuadZone::Hookable => [157, 141, 102, 255],
+        QuadZone::Unhookable => [125, 126, 134, 255],
+    }
 }
 
 /// Pictures and lasers of the entities in the game

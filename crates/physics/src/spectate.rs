@@ -85,7 +85,7 @@ impl Game {
         for id in 0..self.players.len() {
             let Some(tee) = self.tee(id) else { continue };
             let at = tee.position;
-            let stands = at == tee.previous && self.collision.is_on_ground(at, SIZE);
+            let stands = at == tee.previous && self.collision.is_on_tiles(at, SIZE);
             if stands && self.pause(id) == Pause::Leaves {
                 self.send_away(id, self.tick);
                 self.events.push(Event::Gone(id, at));

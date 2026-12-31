@@ -17,6 +17,7 @@ mod math;
 mod next_map;
 mod practice;
 mod prng;
+mod quads;
 mod seen;
 mod settings;
 mod shared;
@@ -26,6 +27,7 @@ mod test_map;
 pub mod tile;
 mod tuning;
 mod weapons;
+mod zones;
 
 pub use collision::{
     Collision, DoorTile, Restrictions, Rules, SpeedupTile, SwitchTile, Tile, TypedTile,
@@ -42,6 +44,7 @@ pub use math::{Vec2, vec2};
 pub use next_map::{NextMap, playable};
 pub use practice::{Emotes, Eyes};
 pub use prng::Prng;
+pub use quads::QuadZone;
 pub use seen::{Freeze, SEEN_INTERVAL, Seen, SeenBullet, SeenLaser, SeenTee};
 pub use settings::Settings;
 pub use shared::{Act, Step};

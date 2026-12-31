@@ -1,10 +1,12 @@
 use crate::entities::SIDES;
 use crate::math::{cos, round, sin, truncate};
+use crate::quads::Quads;
 use crate::tile::{self, ROTATION_0, ROTATION_90, ROTATION_180, ROTATION_270};
 use crate::{Vec2, vec2};
 use ddmap::{Cell, LayerContent, Map, TILEFLAG_ROTATE, TILEFLAG_YFLIP, TilesKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Directions in which a tee cannot move
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,26 +112,39 @@ pub struct Hit {
     pub position: Vec2,
     /// The number of the teleporter for [`tile::TELE_IN_HOOK`]
     pub tele: u8,
+    /// The solid quad that it is
+    pub(crate) quad: Option<u32>,
 }
 
-/// The physics layers of a map, stored for fast access
+/// Something that tees cannot go into
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Solid {
+    Tile,
+    Quad(u32),
+}
+
+/// The physics layers of a map, stored for fast access. Copies are cheap.
 #[derive(Debug, Clone, Default)]
 pub struct Collision {
     pub rules: Rules,
     width: i32,
     height: i32,
-    game: Vec<Tile>,
-    front: Option<Vec<Tile>>,
-    tele: Option<Vec<TypedTile>>,
-    speedup: Option<Vec<SpeedupTile>>,
-    switch: Option<Vec<SwitchTile>>,
-    tune: Option<Vec<TypedTile>>,
-    doors: Option<Vec<DoorTile>>,
+    game: Arc<Vec<Tile>>,
+    front: Option<Arc<Vec<Tile>>>,
+    tele: Option<Arc<Vec<TypedTile>>>,
+    speedup: Option<Arc<Vec<SpeedupTile>>>,
+    switch: Option<Arc<Vec<SwitchTile>>>,
+    tune: Option<Arc<Vec<TypedTile>>>,
+    doors: Option<Arc<Vec<DoorTile>>>,
     highest_switch: u8,
     /// The middle of all exits by the number of the teleporter
-    tele_outs: BTreeMap<u8, Vec<Vec2>>,
-    tele_check_outs: BTreeMap<u8, Vec<Vec2>>,
+    tele_outs: Arc<Exits>,
+    tele_check_outs: Arc<Exits>,
+    /// What moves in a map
+    pub(crate) quads: Quads,
 }
+
+type Exits = BTreeMap<u8, Vec<Vec2>>;
 
 impl Collision {
     /// `None` if there is no game layer
@@ -156,8 +171,8 @@ impl Collision {
             }
             Some(cells)
         };
-        fn convert<T>(cells: Vec<Cell>, to: impl Fn(Cell) -> T) -> Vec<T> {
-            cells.into_iter().map(to).collect()
+        fn convert<T>(cells: Vec<Cell>, to: impl Fn(Cell) -> T) -> Arc<Vec<T>> {
+            Arc::new(cells.into_iter().map(to).collect())
         }
         let plain = |c: Cell| Tile {
             index: c.index,
@@ -203,8 +218,8 @@ impl Collision {
         let Some(switch) = &mut self.switch else {
             return;
         };
-        self.doors = Some(vec![DoorTile::default(); switch.len()]);
-        for tile in switch {
+        self.doors = Some(Arc::new(vec![DoorTile::default(); switch.len()]));
+        for tile in Arc::make_mut(switch) {
             self.highest_switch = self.highest_switch.max(tile.number);
             // Most tiles of the game layer do nothing in here.
             let known = (tile::JUMP..=tile::SUBTRACT_TIME).contains(&tile.kind)
@@ -217,10 +232,12 @@ impl Collision {
 
     fn find_exits(&mut self) {
         let width = self.width as usize;
-        for (i, tele) in self.tele.iter().flatten().enumerate() {
+        let [outs, check_outs] =
+            [&mut self.tele_outs, &mut self.tele_check_outs].map(Arc::make_mut);
+        for (i, tele) in self.tele.iter().flat_map(|t| t.iter()).enumerate() {
             let exits = match tele.kind {
-                tile::TELE_OUT => &mut self.tele_outs,
-                tile::TELE_CHECK_OUT => &mut self.tele_check_outs,
+                tile::TELE_OUT => &mut *outs,
+                tile::TELE_CHECK_OUT => &mut *check_outs,
                 _ => continue,
             };
             if tele.number != 0 {
@@ -352,7 +369,7 @@ impl Collision {
     pub fn set_door(&mut self, at: Vec2, tile: Tile, number: u8) {
         let i = self.tile_at(at);
         if let Some(doors) = &mut self.doors {
-            doors[i] = DoorTile { tile, number };
+            Arc::make_mut(doors)[i] = DoorTile { tile, number };
         }
     }
 
@@ -470,27 +487,57 @@ impl Collision {
         self.tune.as_ref().map_or(TypedTile::default(), |t| t[i])
     }
 
-    fn is_solid_pixel(&self, x: i32, y: i32) -> bool {
+    fn solid_pixel(&self, x: i32, y: i32) -> Option<Solid> {
+        if self.quads.has_solid() {
+            if let Some(quad) = self.quads.solid_at(vec2(x as f32, y as f32)) {
+                return Some(Solid::Quad(quad));
+            }
+        }
         let index = self.game[self.tile_at_pixel(x, y)].index;
-        index == tile::SOLID || index == tile::NOHOOK
+        (index == tile::SOLID || index == tile::NOHOOK).then_some(Solid::Tile)
+    }
+
+    pub(crate) fn solid_at(&self, at: Vec2) -> Option<Solid> {
+        self.solid_pixel(round(at.x), round(at.y))
     }
 
     pub fn is_solid(&self, at: Vec2) -> bool {
-        self.is_solid_pixel(round(at.x), round(at.y))
+        self.solid_at(at).is_some()
     }
 
     /// Whether one of the corners of a box is in something solid
     pub fn is_box_stuck(&self, at: Vec2, size: Vec2) -> bool {
+        self.stops_box(at, size).is_some()
+    }
+
+    /// What one of the corners of a box is in
+    pub(crate) fn stops_box(&self, at: Vec2, size: Vec2) -> Option<Solid> {
         let size = size * 0.5;
-        self.is_solid(vec2(at.x - size.x, at.y - size.y))
-            || self.is_solid(vec2(at.x + size.x, at.y - size.y))
-            || self.is_solid(vec2(at.x - size.x, at.y + size.y))
-            || self.is_solid(vec2(at.x + size.x, at.y + size.y))
+        self.solid_at(vec2(at.x - size.x, at.y - size.y))
+            .or_else(|| self.solid_at(vec2(at.x + size.x, at.y - size.y)))
+            .or_else(|| self.solid_at(vec2(at.x - size.x, at.y + size.y)))
+            .or_else(|| self.solid_at(vec2(at.x + size.x, at.y + size.y)))
+            .or_else(|| {
+                let has_box = self.quads.has_solid() && self.quads.rules().has_solid_box;
+                let quad = has_box.then(|| self.quads.solid_in_box(at, size));
+                quad.flatten().map(Solid::Quad)
+            })
     }
 
     pub fn is_on_ground(&self, at: Vec2, size: f32) -> bool {
+        self.ground(at, size).is_some()
+    }
+
+    /// Whether it stands on something that stays there
+    pub(crate) fn is_on_tiles(&self, at: Vec2, size: f32) -> bool {
+        self.ground(at, size) == Some(Solid::Tile)
+    }
+
+    fn ground(&self, at: Vec2, size: f32) -> Option<Solid> {
         let y = at.y + size / 2.0 + 5.0;
-        self.is_solid(vec2(at.x + size / 2.0, y)) || self.is_solid(vec2(at.x - size / 2.0, y))
+        self.solid_at(vec2(at.x + size / 2.0, y))
+            .or_else(|| self.solid_at(vec2(at.x - size / 2.0, y)))
+            .or_else(|| self.quads.below(at, size).map(Solid::Quad))
     }
 
     /// Moves a box until it hits something. Says whether it bounced off the ground.
@@ -501,6 +548,9 @@ impl Collision {
         size: Vec2,
         elasticity: Vec2,
     ) -> bool {
+        if self.quads.has_solid() {
+            return self.move_box_with_quads(at, velocity, size, elasticity);
+        }
         let mut bounced = false;
         let distance = velocity.length();
         if distance <= 0.00001 || distance.is_nan() {
@@ -543,6 +593,59 @@ impl Collision {
         bounced
     }
 
+    /// The same for maps with solid quads, which carry what stands on them.
+    fn move_box_with_quads(
+        &self,
+        at: &mut Vec2,
+        velocity: &mut Vec2,
+        size: Vec2,
+        elasticity: Vec2,
+    ) -> bool {
+        let carried = |at: Vec2| {
+            let quad = self.quads.below(at, size.x);
+            let feet = vec2(at.x, at.y + size.y * 0.55);
+            quad.and_then(|i| self.quads.solid(i))
+                .map_or(0.0, |quad| quad.carries(feet))
+        };
+        let mut grounded = false;
+        let distance = velocity.length();
+        let is_carried = carried(*at) != 0.0;
+        if distance.is_nan() || distance <= 0.00001 && !is_carried {
+            return false;
+        }
+        let steps = truncate(distance);
+        let fraction = 1.0 / (steps + 1) as f32;
+        let elasticity = vec2(elasticity.x.clamp(-1.0, 1.0), elasticity.y.clamp(-1.0, 1.0));
+        for _ in 0..=steps {
+            if *velocity == Vec2::ZERO && !is_carried {
+                break;
+            }
+            let old = *at;
+            let mut new = old + *velocity * fraction;
+            new.x += carried(old) * fraction;
+            if new == old {
+                break;
+            }
+            if self.is_box_stuck(new, size) {
+                let below = self.stops_box(vec2(old.x, new.y), size);
+                let beside = self.stops_box(vec2(new.x, old.y), size);
+                let is_corner = below.is_none() && beside.is_none();
+                if below.is_some() || is_corner {
+                    let bounces = elasticity.y > 0.0 || matches!(below, Some(Solid::Quad(_)));
+                    grounded |= bounces && velocity.y > 0.0;
+                    new.y = old.y;
+                    velocity.y *= -elasticity.y;
+                }
+                if beside.is_some() || is_corner {
+                    new.x = old.x;
+                    velocity.x *= -elasticity.x;
+                }
+            }
+            *at = new;
+        }
+        grounded
+    }
+
     /// Follows the hook from one position to another.
     pub fn intersect_hook(&self, from: Vec2, to: Vec2) -> Hit {
         let steps = (from.distance(to) + 1.0) as i32;
@@ -559,13 +662,19 @@ impl Collision {
                 index: 0,
                 position,
                 tele: 0,
+                quad: None,
             };
+            let solid = || self.solid_pixel(x, y);
             if tele.kind == wanted && tele.number != 0 {
                 hit.index = tile::TELE_IN_HOOK;
                 hit.tele = tele.number;
-            } else if self.is_solid_pixel(x, y) {
+            } else if let Some(solid) = solid() {
                 if !self.is_hook_through([x, y], behind, from, to) {
-                    hit.index = self.game[self.tile_at_pixel(x, y)].index;
+                    (hit.index, hit.quad) = match solid {
+                        Solid::Tile => (self.game[self.tile_at_pixel(x, y)].index, None),
+                        Solid::Quad(i) if self.quads.can_be_hooked(i) => (tile::SOLID, Some(i)),
+                        Solid::Quad(i) => (tile::NOHOOK, Some(i)),
+                    };
                 }
             } else if self.blocks_hook([x, y], from, to) {
                 hit.index = tile::NOHOOK;
@@ -578,6 +687,7 @@ impl Collision {
             index: 0,
             position: to,
             tele: 0,
+            quad: None,
         }
     }
 

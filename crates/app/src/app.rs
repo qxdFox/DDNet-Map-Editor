@@ -1004,8 +1004,13 @@ impl eframe::App for Editor {
         }
         let hold_time = std::mem::take(&mut self.hold_time);
         if (self.doc.animate || self.play.is_some()) && !hold_time {
-            self.doc.millis +=
-                ctx.input(|i| i.stable_dt).min(0.1) as f64 * 1000.0 * self.doc.animation_speed;
+            let passed = ctx.input(|i| i.stable_dt).min(0.1) as f64;
+            self.doc.millis += passed * 1000.0 * self.doc.animation_speed;
+            // Stopped ones are before the start, which has no place on the time line.
+            let millis = self.map_millis();
+            if millis >= 0.0 {
+                self.doc.millis = millis;
+            }
         }
 
         if self.is_loading() {

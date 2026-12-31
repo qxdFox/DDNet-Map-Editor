@@ -34,6 +34,11 @@ impl Vec2 {
         self * (1.0 / length)
     }
 
+    /// The closest whole numbers
+    pub(crate) fn rounded(self) -> Self {
+        vec2(round(self.x) as f32, round(self.y) as f32)
+    }
+
     pub fn mix(self, other: Self, amount: f32) -> Self {
         self + (other - self) * amount
     }

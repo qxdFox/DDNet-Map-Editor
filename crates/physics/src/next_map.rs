@@ -1,7 +1,8 @@
 //! Changing the map of a running game in a certain tick, so that everybody who plays together does it
 //! at the same time. Reading a huge map takes a while, which happens in the background before.
 
-use crate::Game;
+use crate::quads::QuadZone;
+use crate::{Game, Settings};
 use ddmap::{LayerContent, Map, TilesKind};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
@@ -46,15 +47,23 @@ impl NextMap {
 /// The part of a map that matters for the game. It is cheap to copy and to compare.
 pub fn playable(map: &Map) -> Map {
     let mut groups = map.groups.clone();
-    for group in &mut groups {
-        group
-            .layers
-            .retain(|l| matches!(&l.content, LayerContent::Tiles(t) if t.kind != TilesKind::Tiles));
+    let has_quads = Settings::new(map).has_moving_tiles();
+    for (group, old) in groups.iter_mut().zip(&map.groups) {
+        group.layers.retain(|l| match &l.content {
+            LayerContent::Tiles(t) => t.kind != TilesKind::Tiles,
+            LayerContent::Quads(_) => has_quads && QuadZone::of_layer(old, l).is_some(),
+            _ => false,
+        });
     }
     groups.retain(|g| !g.layers.is_empty());
+    let has_quads = crate::quads::layers_exist(&groups);
     Map {
         settings: map.settings.clone(),
         groups,
+        envelopes: match has_quads {
+            true => map.envelopes.clone(),
+            false => vec![],
+        },
         ..Map::default()
     }
 }

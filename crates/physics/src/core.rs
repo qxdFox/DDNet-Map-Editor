@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Width and height of a tee
 pub const SIZE: f32 = 28.0;
-const BOX: Vec2 = vec2(SIZE, SIZE);
+pub(crate) const BOX: Vec2 = vec2(SIZE, SIZE);
 /// The team of tees that are in every team at once
 pub const TEAM_SUPER: usize = MAX_PLAYERS;
 pub const TEAMS: usize = TEAM_SUPER + 1;
@@ -82,6 +82,8 @@ pub struct Core {
     pub teleports: u8,
     pub hook_state: HookState,
     pub hooked_player: Option<usize>,
+    /// The moving quad that the hook is on, and where on it
+    pub(crate) hooked_quad: Option<(u32, Vec2)>,
     /// The hook went through a teleporter.
     pub new_hook: bool,
     /// Bit 0: has jumped and still holds the button, bit 1: all jumps are used up
@@ -120,6 +122,7 @@ impl Core {
             teleports: 0,
             hook_state: HookState::Idle,
             hooked_player: None,
+            hooked_quad: None,
             new_hook: false,
             jumped: 0,
             jumped_total: 0,
@@ -175,6 +178,7 @@ impl Core {
 
     fn release_hook(&mut self, state: HookState) {
         self.hooked_player = None;
+        self.hooked_quad = None;
         self.hook_state = state;
         self.hook_position = self.position;
     }
@@ -252,7 +256,7 @@ impl Core {
             _ => {}
         }
         if self.hook_state == HookState::Grabbed {
-            self.hold_hook(world);
+            self.hold_hook(world, collision);
         }
     }
 
@@ -308,6 +312,10 @@ impl Core {
             _ => {
                 self.triggered.hook_attach_ground = true;
                 self.hook_state = HookState::Grabbed;
+                self.hooked_quad = hit.quad.and_then(|i| {
+                    let quad = collision.quads.solid(i)?;
+                    Some((i, quad.local(new)))
+                });
             }
         }
         if outs.is_empty() {
@@ -323,11 +331,18 @@ impl Core {
     }
 
     /// Gets pulled by the hook, unless it holds a player.
-    fn hold_hook(&mut self, world: &World) {
+    fn hold_hook(&mut self, world: &World, collision: &Collision) {
         if let Some(hooked) = self.hooked_player {
+            self.hooked_quad = None;
             match world.cores[hooked].as_ref() {
                 Some(other) if self.same_team(other) => self.hook_position = other.position,
                 _ => self.release_hook(HookState::Retracted),
+            }
+        }
+        if let Some((i, local)) = self.hooked_quad {
+            match collision.quads.solid(i) {
+                Some(quad) => self.hook_position = quad.global(local),
+                None => self.hooked_quad = None,
             }
         }
         if self.hooked_player.is_none() && self.hook_position.distance(self.position) > 46.0 {
@@ -488,7 +503,7 @@ impl Core {
     }
 
     /// Rounds everything to what fits into a message of the game, which also affects the physics.
-    fn quantize(&mut self) {
+    pub(crate) fn quantize(&mut self) {
         let whole = |v: Vec2| vec2(round(v.x) as f32, round(v.y) as f32);
         let fraction = |v: Vec2| {
             vec2(

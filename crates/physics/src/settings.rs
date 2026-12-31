@@ -1,3 +1,4 @@
+use crate::quads::QuadRules;
 use crate::{Tuning, tile};
 use ddmap::Map;
 
@@ -33,6 +34,8 @@ pub struct Settings {
     pub plasma_per_second: i32,
     /// Everybody is in a team of their own.
     pub forced_solo: bool,
+    /// For the moving tiles of FoxNet
+    pub(crate) quads: QuadRules,
     /// Nobody can affect others at all.
     solo_server: bool,
 }
@@ -68,6 +71,7 @@ impl Default for Settings {
             plasma_range: 700,
             plasma_per_second: 3,
             forced_solo: false,
+            quads: QuadRules::default(),
             solo_server: false,
         }
     }
@@ -95,6 +99,11 @@ impl Settings {
         new
     }
 
+    /// Whether quads can act like tiles, by the names of their layers
+    pub fn has_moving_tiles(&self) -> bool {
+        self.quads.enabled
+    }
+
     /// Commands with something that is no number are ignored, as in DDNet.
     fn apply(&mut self, words: &[&str]) -> Option<()> {
         let (name, values) = words.split_first()?;
@@ -102,6 +111,9 @@ impl Settings {
         let float = |i: usize| values.get(i)?.parse::<f32>().ok();
         let flag = || Some(int(0)? > 0);
         match name.to_ascii_lowercase().as_str() {
+            "tune" if values.first()?.eq_ignore_ascii_case("moving_tiles") => {
+                self.quads.enabled = float(1)? != 0.0;
+            }
             "tune" => {
                 self.tunings[0].set(values.first()?, float(1)?);
             }
@@ -129,6 +141,12 @@ impl Settings {
             "sv_plasma_range" => self.plasma_range = int(0)?.clamp(1, 99999),
             "sv_plasma_per_sec" => self.plasma_per_second = int(0)?.clamp(0, 50),
             "sv_solo_server" => self.solo_server = flag()?,
+            // They only turn it on.
+            "sv_moving_tiles" | "sv_kog_qquads_enable" => self.quads.enabled |= int(0)? == 1,
+            "sv_moving_tiles_stop_time" => self.quads.stopped = flag()?,
+            "sv_qstopa_gives_dj" => self.quads.stoppers_give_jump = flag()?,
+            "sv_quad_freeze_path" => self.quads.freezes_on_path = flag()?,
+            "sv_quad_solid_box" => self.quads.has_solid_box = flag()?,
             "sv_team" => self.forced_solo = int(0)? >= 3,
             _ => {}
         }

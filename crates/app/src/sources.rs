@@ -337,7 +337,7 @@ impl Editor {
             };
             let place = |s: &SoundSource| {
                 let envelope = s.pos_env.and_then(|id| map.envelope(id));
-                let millis = self.doc.millis + s.pos_env_offset as f64;
+                let millis = self.map_millis() + s.pos_env_offset as f64;
                 let offset = envelope.and_then(|e| e.eval(millis)).unwrap_or_default();
                 let at = world(s.position);
                 [at[0] + offset[0], at[1] + offset[1]]
