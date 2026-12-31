@@ -127,7 +127,9 @@ does the same for a few ticks more.
 
 The moving tiles of FoxNet are not from DDNet: [quads.rs](../crates/physics/src/quads.rs) knows where the quads are in a
 tick, and [zones.rs](../crates/physics/src/zones.rs) what they do to tees. Their places only depend on the tick, so
-they are not sent. Maps without them take the same path through the code as before.
+they are not sent. [solids.rs](../crates/physics/src/solids.rs) has the better physics for solid quads. It is
+the same code as `quad_solids.cpp` in FoxNet, so a change always has to be made in both. Maps without moving tiles take
+the same path through the code as before.
 
 Everybody else in the session only gets what can be seen of the game ([seen.rs](../crates/physics/src/seen.rs)), 25
 times per second, so that mapping stays fast. [watched.rs](../crates/app/src/watched.rs) draws the tees from that, a

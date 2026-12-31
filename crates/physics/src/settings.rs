@@ -146,6 +146,7 @@ impl Settings {
             "sv_moving_tiles_stop_time" => self.quads.stopped = flag()?,
             "sv_qstopa_gives_dj" => self.quads.stoppers_give_jump = flag()?,
             "sv_quad_freeze_path" => self.quads.freezes_on_path = flag()?,
+            "sv_quad_solid_smooth" => self.quads.smooth_solids = flag()?,
             "sv_quad_solid_box" => self.quads.has_solid_box = flag()?,
             "sv_team" => self.forced_solo = int(0)? >= 3,
             _ => {}

@@ -15,7 +15,9 @@ pub struct QuadState {
     on_freeze: bool,
     on_unfreeze: bool,
     /// Speed from a solid quad, and in which tick. It keeps that when it leaves the quad.
-    carried: Option<(Vec2, i32)>,
+    pub(crate) carried: Option<(Vec2, i32)>,
+    /// The part of its movement that is not a whole number yet
+    pub(crate) rest: Vec2,
 }
 
 impl QuadState {
@@ -116,6 +118,9 @@ impl Game {
 
     /// What solid quads do that have moved
     fn carry(&mut self, id: usize) {
+        if self.collision.quads.rules().smooth_solids {
+            return self.ride(id);
+        }
         let tick = self.tick;
         if self.push_out_of_solid(id) {
             return;
@@ -400,13 +405,13 @@ impl Game {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::quads::tests::{add_layer, envelope, quad};
     use crate::{HookState, Input, NextMap, Weapon, playable, test_map, tile};
     use ddmap::{Id, Map, Quad, Setting};
 
-    fn setting(map: &mut Map, command: &str) {
+    pub(crate) fn setting(map: &mut Map, command: &str) {
         map.settings.push(Setting {
             id: Id(8000 + map.settings.len() as u64),
             command: command.as_bytes().to_vec(),
@@ -414,7 +419,7 @@ mod tests {
     }
 
     /// A map with a floor at 1280 and one layer of quads, of which the last can move
-    fn map(name: &str, mut quads: Vec<Quad>, moves: &[(i32, [f32; 3])]) -> Map {
+    pub(crate) fn map(name: &str, mut quads: Vec<Quad>, moves: &[(i32, [f32; 3])]) -> Map {
         let mut map = test_map::map((0..50).map(|x| (x, 40, tile::SOLID)));
         setting(&mut map, "sv_moving_tiles 1");
         if !moves.is_empty() {
@@ -426,7 +431,7 @@ mod tests {
     }
 
     /// With one tee, that has just spawned
-    fn game(map: &Map, at: [f32; 2]) -> Game {
+    pub(crate) fn game(map: &Map, at: [f32; 2]) -> Game {
         let mut game = Game::new(map, [1, 2]).unwrap();
         game.add_spawn(vec2(at[0], at[1]));
         game.join(0);
@@ -435,11 +440,11 @@ mod tests {
         game
     }
 
-    fn at(game: &Game) -> Vec2 {
+    pub(crate) fn at(game: &Game) -> Vec2 {
         game.core(0).unwrap().position
     }
 
-    fn run(game: &mut Game, ticks: i32) {
+    pub(crate) fn run(game: &mut Game, ticks: i32) {
         (0..ticks).for_each(|_| game.tick());
     }
 

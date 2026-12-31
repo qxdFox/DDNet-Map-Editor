@@ -199,6 +199,9 @@ settings, and quad layers with exactly these names:
 | `QCfrm` | Teleport to the last tele checkpoint |
 | `QDeath` | Kill |
 
+`sv_quad_solid_smooth 1` gives `QHook` and `QUnHook` better physics: tees move with them in every direction, walk on
+slopes, stand on thin ones, and are never pushed through tiles. It is off by default, as older maps were made without it.
+
 `sv_moving_tiles_stop_time`, `sv_qstopa_gives_dj`, `sv_quad_freeze_path` and `sv_quad_solid_box` work as well. The
 animations follow the time of the game then, so what you see is where the quads are. The entities show these quads too,
 even those that are invisible in the design. **Tools > Check map** finds wrong names and a missing setting.

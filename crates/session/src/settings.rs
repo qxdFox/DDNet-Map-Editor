@@ -236,6 +236,12 @@ pub static COMMANDS: &[Command] = &[
         [0, 1],
         "FoxNet: whether QHook and QUnHook are tested against the whole tee (1) or only its corners (0)"
     ),
+    int!(
+        "sv_quad_solid_smooth",
+        0,
+        [0, 1],
+        "FoxNet: better physics for QHook and QUnHook, with slopes to walk on (1), or as in older maps (0)"
+    ),
     command(
         "tune",
         1,

@@ -21,6 +21,7 @@ mod quads;
 mod seen;
 mod settings;
 mod shared;
+mod solids;
 mod spectate;
 #[cfg(test)]
 mod test_map;

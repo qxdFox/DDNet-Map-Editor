@@ -69,6 +69,8 @@ pub struct QuadRules {
     pub freezes_on_path: bool,
     /// The whole tee bumps into them, and not only its corners.
     pub has_solid_box: bool,
+    /// The better physics of `solids.rs`
+    pub smooth_solids: bool,
 }
 
 impl Default for QuadRules {
@@ -79,6 +81,7 @@ impl Default for QuadRules {
             stoppers_give_jump: false,
             freezes_on_path: true,
             has_solid_box: false,
+            smooth_solids: false,
         }
     }
 }
@@ -179,6 +182,14 @@ impl Placed {
         }
         let local = self.old_turn.turn_back(at - self.old_pivot);
         self.pivot() + self.turn.turn(local) - at
+    }
+
+    /// Where a point of it was in the last tick
+    pub(crate) fn before(&self, at: Vec2) -> Vec2 {
+        match self.has_jumped {
+            true => at,
+            false => self.old_pivot + self.old_turn.turn(self.local(at)),
+        }
     }
 
     /// A point seen from the quad, which stays the same while that moves
@@ -830,13 +841,38 @@ impl Quads {
 
     /// The first solid one that any part of a tee is in. The size is from its middle to its sides.
     pub(crate) fn solid_in_box(&self, at: Vec2, size: Vec2) -> Option<u32> {
+        let at = match self.rules().smooth_solids {
+            true => at.rounded(),
+            false => at,
+        };
         let near = self.near(QuadZone::Hookable, at - size, at + size);
         let mut near = near.into_iter();
         near.find(|(_, p)| p.touches_box(at, size)).map(|(i, _)| i)
     }
 
+    /// The first solid one that a tee has stood on before everything moved
+    pub(crate) fn below_before(&self, at: Vec2, size: f32) -> Option<u32> {
+        let (zone, moving) = self.zone(QuadZone::Hookable)?;
+        // Not something beside it
+        let end = vec2(size / 2.0 - 0.1, 0.0);
+        let feet = at + vec2(0.0, size / 2.0 + 5.0);
+        let below = moving.placed.iter().position(|p| {
+            let [left, right] = [feet - end, feet + end].map(|at| at + p.motion_at(at));
+            p.touches_line(left, right)
+        });
+        below.map(|i| zone.moving[i] as u32)
+    }
+
     /// The first solid one that a tee stands on, or will after it has moved with it
     pub(crate) fn below(&self, at: Vec2, size: f32) -> Option<u32> {
+        if self.rules().smooth_solids {
+            let feet = vec2(at.x, at.y + size / 2.0 + 5.0);
+            let end = vec2(size / 2.0, 0.0);
+            let near = self.near(QuadZone::Hookable, feet - end, feet + end);
+            let mut near = near.into_iter();
+            let below = near.find(|(_, p)| p.touches_line(feet - end, feet + end));
+            return below.map(|(i, _)| i);
+        }
         let (zone, moving) = self.zone(QuadZone::Hookable)?;
         let feet = vec2(at.x, at.y + size / 2.0 + 5.0);
         let ends = |motion: Vec2| [-size / 2.0, size / 2.0].map(|x| feet + vec2(x, 0.0) + motion);
@@ -919,6 +955,7 @@ pub(crate) mod tests {
         stoppers_give_jump: false,
         freezes_on_path: true,
         has_solid_box: false,
+        smooth_solids: false,
     };
 
     #[test]

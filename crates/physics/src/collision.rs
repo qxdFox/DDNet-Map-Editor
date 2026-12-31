@@ -493,8 +493,16 @@ impl Collision {
                 return Some(Solid::Quad(quad));
             }
         }
+        self.is_solid_pixel(x, y).then_some(Solid::Tile)
+    }
+
+    fn is_solid_pixel(&self, x: i32, y: i32) -> bool {
         let index = self.game[self.tile_at_pixel(x, y)].index;
-        (index == tile::SOLID || index == tile::NOHOOK).then_some(Solid::Tile)
+        index == tile::SOLID || index == tile::NOHOOK
+    }
+
+    pub(crate) fn is_solid_tile(&self, at: Vec2) -> bool {
+        self.is_solid_pixel(round(at.x), round(at.y))
     }
 
     pub(crate) fn solid_at(&self, at: Vec2) -> Option<Solid> {
@@ -518,7 +526,9 @@ impl Collision {
             .or_else(|| self.solid_at(vec2(at.x - size.x, at.y + size.y)))
             .or_else(|| self.solid_at(vec2(at.x + size.x, at.y + size.y)))
             .or_else(|| {
-                let has_box = self.quads.has_solid() && self.quads.rules().has_solid_box;
+                let rules = self.quads.rules();
+                let is_whole = rules.has_solid_box || rules.smooth_solids;
+                let has_box = self.quads.has_solid() && is_whole;
                 let quad = has_box.then(|| self.quads.solid_in_box(at, size));
                 quad.flatten().map(Solid::Quad)
             })
@@ -548,6 +558,9 @@ impl Collision {
         size: Vec2,
         elasticity: Vec2,
     ) -> bool {
+        if self.quads.has_solid() && self.quads.rules().smooth_solids {
+            return self.move_box_smoothly(at, velocity, size, elasticity);
+        }
         if self.quads.has_solid() {
             return self.move_box_with_quads(at, velocity, size, elasticity);
         }
