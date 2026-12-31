@@ -4,9 +4,10 @@ use crate::app::Editor;
 use crate::camera::Camera;
 use crate::picks::Picks;
 use crate::render::Buffers;
-use ddmap::{Id, Map, TilesKind};
+use ddmap::{Id, Layer, LayerContent, Map, TilesKind};
 use eframe::egui::Popup;
 use session::{Change, Session};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +15,16 @@ use std::time::{Duration, Instant};
 
 /// How long a map that is not shown stays on the graphics card, for looking at another one shortly
 const KEPT: Duration = Duration::from_secs(5);
+
+/// Which layers are shown at once, without changing what is hidden with the eyes
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Shown {
+    #[default]
+    All,
+    Design,
+    /// Only the physics layers
+    Game,
+}
 
 /// An open map and how it is shown
 pub struct Document {
@@ -39,6 +50,9 @@ pub struct Document {
     pub sounds: Picks,
     /// Hidden groups and layers, only on this computer
     pub hidden: HashSet<Id>,
+    pub shown: Shown,
+    /// Sound layers cover much of the map.
+    pub show_sounds: bool,
     pub collapsed: HashSet<Id>,
     /// What is searched for in the lists of layers, images and sounds
     pub filters: [String; 3],
@@ -81,6 +95,8 @@ impl Document {
             images: Picks::default(),
             sounds: Picks::default(),
             hidden: HashSet::new(),
+            shown: Shown::All,
+            show_sounds: true,
             collapsed: HashSet::new(),
             filters: Default::default(),
             automap_references: HashMap::new(),
@@ -106,6 +122,28 @@ impl Document {
             blank: true,
             ..Self::new(Session::new(Map::default_map()), None)
         }
+    }
+
+    /// Whether the buttons for whole kinds of layers hide this one
+    pub fn is_filtered(&self, layer: &Layer) -> bool {
+        let is_physics = layer.tiles().is_some_and(|t| t.kind.is_physics());
+        let is_sound = matches!(layer.content, LayerContent::Sounds { .. });
+        let is_other = match self.shown {
+            Shown::All => false,
+            Shown::Design => is_physics,
+            Shown::Game => !is_physics,
+        };
+        is_other || is_sound && !self.show_sounds
+    }
+
+    /// All groups and layers that are not shown, for whatever reason
+    pub fn unseen(&self) -> Cow<'_, HashSet<Id>> {
+        if self.shown == Shown::All && self.show_sounds {
+            return Cow::Borrowed(&self.hidden);
+        }
+        let layers = self.session.map().layers();
+        let filtered = layers.filter(|l| self.is_filtered(l)).map(|l| l.id);
+        Cow::Owned(self.hidden.iter().copied().chain(filtered).collect())
     }
 
     pub fn select_game_layer(&mut self) {
@@ -379,7 +417,8 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ddmap::{Group, GroupProps, Layer, LayerContent, LayerProps};
+    use ddmap::{Group, GroupProps, LayerProps};
+    use session::Op;
 
     #[test]
     fn switching_keeps_the_order_of_tabs() {
@@ -395,6 +434,46 @@ mod tests {
                 assert_eq!(order, [0, 1, 2, 3]);
             }
         }
+    }
+
+    #[test]
+    fn kinds_of_layers_are_hidden_without_changing_the_eyes() {
+        let mut session = Session::new(Map::default_map());
+        let layer = |session: &mut Session, content| Layer {
+            id: session.new_id(),
+            props: LayerProps::default(),
+            content,
+        };
+        let quads = layer(&mut session, LayerContent::Quads(vec![]));
+        let content = LayerContent::Sounds {
+            sound: None,
+            sources: vec![],
+        };
+        let sounds = layer(&mut session, content);
+        let [quads_id, sounds_id] = [quads.id, sounds.id];
+        let group = Box::new(Group {
+            id: session.new_id(),
+            props: GroupProps::default(),
+            layers: vec![quads, sounds],
+        });
+        session.edit("", Op::InsertGroup { index: 0, group });
+        let mut document = Document::new(session, None);
+        let game = document.selected.unwrap();
+        document.hidden.insert(quads_id);
+        let seen = |document: &Document| {
+            let unseen = document.unseen();
+            [game, quads_id, sounds_id].map(|id| !unseen.contains(&id))
+        };
+        assert_eq!(seen(&document), [true, false, true]);
+        document.show_sounds = false;
+        assert_eq!(seen(&document), [true, false, false]);
+        document.show_sounds = true;
+        document.shown = Shown::Design;
+        assert_eq!(seen(&document), [false, false, true]);
+        document.shown = Shown::Game;
+        assert_eq!(seen(&document), [true, false, false]);
+        document.shown = Shown::All;
+        assert_eq!(seen(&document), [true, false, true]);
     }
 
     /// A document with groups of two layers each, in front of the group with the game layer

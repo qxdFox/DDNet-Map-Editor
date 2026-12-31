@@ -330,7 +330,8 @@ impl Editor {
     /// All sources of the visible layers
     pub fn draw_sources(&self, painter: &Painter, window: Rect) {
         let map = self.doc.session.map();
-        for layer in map.layers().filter(|l| !self.doc.hidden.contains(&l.id)) {
+        let unseen = self.doc.unseen();
+        for layer in map.layers().filter(|l| !unseen.contains(&l.id)) {
             let LayerContent::Sounds { sources, .. } = &layer.content else {
                 continue;
             };

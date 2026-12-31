@@ -3,6 +3,7 @@
 use crate::app::{Editor, Mode, Panel, SaveTo, TileInfo};
 use crate::assets;
 use crate::automap::Action as Automap;
+use crate::documents::Shown;
 use crate::images::fits_tiles;
 use crate::keybinds::Bind;
 use crate::proof::Mode as Proof;
@@ -691,6 +692,50 @@ impl Editor {
                 Popup::open_id(ui.ctx(), Popup::default_response_id(&response));
             }
             popup(&response, false, 130.0, |ui| self.edit_numbers(ui, kind));
+            bottom.cut_left(5.0);
+        }
+        self.show_view_buttons(ui, bottom);
+    }
+
+    /// What kinds of layers are shown, at the right edge
+    fn show_view_buttons(&mut self, ui: &Ui, bar: Rect) {
+        const SOUNDS: f32 = 25.0;
+        const KINDS: [f32; 3] = [30.0, 48.0, 40.0];
+        let width = SOUNDS + 5.0 + KINDS.iter().sum::<f32>();
+        let mut bar = bar;
+        bar.min.x = bar.min.x.max(bar.max.x - width);
+        let look = match self.doc.shown {
+            Shown::Game => Look::Disabled,
+            _ => Look::selected(self.doc.show_sounds),
+        };
+        let tooltip = "[{sound_layers}] Toggle sound layers.";
+        let sounds = Button::new(icon::MUSIC, look, tooltip);
+        let sounds = sounds.show(ui, bar.cut_left(SOUNDS), tooltip);
+        if sounds.clicked() && self.doc.shown != Shown::Game {
+            self.doc.show_sounds ^= true;
+        }
+        bar.cut_left(5.0);
+        let kinds = [
+            ("All", Shown::All, "Show all layers.", Corners::Left),
+            (
+                "Design",
+                Shown::Design,
+                "[{physics_layers}] Hide the physics layers.",
+                Corners::None,
+            ),
+            (
+                "Game",
+                Shown::Game,
+                "[{only_physics}] Show only the physics layers.",
+                Corners::Right,
+            ),
+        ];
+        for ((text, shown, tooltip, corners), width) in kinds.into_iter().zip(KINDS) {
+            let look = Look::selected(self.doc.shown == shown);
+            let button = Button::new(text, look, tooltip).corners(corners);
+            if button.show(ui, bar.cut_left(width), tooltip).clicked() {
+                self.doc.shown = shown;
+            }
         }
     }
 
@@ -750,8 +795,23 @@ impl Editor {
         }
     }
 
-    /// The eye in front of a group or layer. `siblings` are what a right click hides.
-    pub fn show_eye(&mut self, ui: &Ui, rect: Rect, id: Id, siblings: &[Id], look: Look) {
+    /// The eye in front of a group or layer. `siblings` are what a right click hides. It does nothing
+    /// if the buttons for whole kinds of layers hide this one.
+    pub fn show_eye(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        id: Id,
+        siblings: &[Id],
+        look: Look,
+        is_filtered: bool,
+    ) {
+        if is_filtered {
+            let tooltip = "Hidden with the buttons in the toolbar.";
+            let eye = Button::new(icon::EYE_SLASH, Look::Disabled, tooltip).size(8.0);
+            eye.corners(Corners::Left).show(ui, rect, ("eye", id));
+            return;
+        }
         let icon = if self.doc.hidden.contains(&id) {
             icon::EYE_SLASH
         } else {

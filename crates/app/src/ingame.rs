@@ -208,10 +208,8 @@ impl Editor {
         let map = self.doc.session.map();
         let freeze = self.entities.has_ddnet_tiles();
         let kinds = [TilesKind::Game, TilesKind::Front, TilesKind::Switch];
-        let layers = kinds.map(|k| {
-            map.physics_layer(k)
-                .filter(|l| !self.doc.hidden.contains(&l.id))
-        });
+        let unseen = self.doc.unseen();
+        let layers = kinds.map(|k| map.physics_layer(k).filter(|l| !unseen.contains(&l.id)));
         let key = (self.doc.id, freeze, layers.map(|l| l.map(|l| l.id)));
         let state = &mut self.canvas.ingame;
         let is_new = state.shown != Some(key) || changes.contains(&Change::Map);

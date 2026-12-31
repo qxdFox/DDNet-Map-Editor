@@ -261,6 +261,7 @@ impl Editor {
             document.camera = live.camera.clone();
             document.selected = live.selected;
             document.hidden = live.hidden.clone();
+            (document.shown, document.show_sounds) = (live.shown, live.show_sounds);
         }
         self.set_preview(document.id, edits);
         self.open(document);

@@ -49,7 +49,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Ctrl + S, Shift + Ctrl + S, Ctrl + O, Ctrl + N | Save, save as, open, new |
 | Shift + Ctrl + Alt + S | Save a copy, and keep working on the old file |
 | Ctrl + H, M, G, I, D | High detail, animation, grid, tile numbers, destructive brush |
-| Shift + G | Show or hide the physics layers |
+| Shift + G | Show or hide the physics layers, like **Design** at the top right. **Game** shows only them, and the note next to it hides the sound layers. |
 | Up, Down | Select another layer |
 | Ctrl + Tab, Shift + Ctrl + Tab | Go to the next or previous map |
 | Ctrl + F4, or middle click on a tab | Close the map |

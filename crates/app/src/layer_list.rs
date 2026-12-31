@@ -122,7 +122,7 @@ impl Editor {
         let id = group.id;
         let top = rect.top();
         let look = Look::selected(group.collapsed);
-        self.show_eye(ui, rect.cut_left(15.0), id, all, look);
+        self.show_eye(ui, rect.cut_left(15.0), id, all, look, false);
         let ids = group.ids();
         let active = self.doc.selected.is_some_and(|s| ids.contains(&s));
         let tooltip = "Click to select, with shift several groups. Double click to collapse, right click for options.";
@@ -170,9 +170,11 @@ impl Editor {
             return;
         };
         let label = self.layer_label(content);
+        let is_filtered = self.doc.is_filtered(content);
         let top = rect.top();
         rect.cut_left(12.0);
-        self.show_eye(ui, rect.cut_left(15.0), id, &group.ids(), Look::Normal);
+        let eye = rect.cut_left(15.0);
+        self.show_eye(ui, eye, id, &group.ids(), Look::Normal, is_filtered);
         let selected = selection.contains(&id);
         if self.reveal_selected && self.doc.selected == Some(id) {
             ui.scroll_to_rect(rect, None);

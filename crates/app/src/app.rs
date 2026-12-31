@@ -1,6 +1,7 @@
 //! State of the editor, files, shortcuts and the overall layout.
 
 use crate::documents::Document;
+use crate::documents::Shown;
 use crate::held_button::HeldButton;
 use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
@@ -11,7 +12,7 @@ use crate::render::Renderer;
 use crate::settings::{self, Settings};
 use crate::widgets::*;
 use crate::{assets, canvas, coop};
-use ddmap::{Id, Layer, Map, Quad, SoundSource};
+use ddmap::{Layer, Map, Quad, SoundSource};
 use eframe::egui::*;
 use session::Session;
 use session::brush::{Brush, Numbers};
@@ -813,6 +814,8 @@ impl Editor {
             Bind::TileInfo => toggle_info(self, TileInfo::Decimal),
             Bind::TileInfoHex => toggle_info(self, TileInfo::Hex),
             Bind::PhysicsLayers => self.toggle_physics_layers(),
+            Bind::OnlyPhysics => self.toggle_only_physics(),
+            Bind::SoundLayers => self.doc.show_sounds ^= true,
             Bind::Interface => self.show_interface ^= true,
             Bind::Play => self.toggle_play(),
             // Only while playing, see play.rs
@@ -876,18 +879,17 @@ impl Editor {
     }
 
     fn toggle_physics_layers(&mut self) {
-        let physics = self
-            .doc
-            .session
-            .map()
-            .layers()
-            .filter(|l| l.tiles().is_some_and(|t| t.kind.is_physics()));
-        let ids: Vec<Id> = physics.map(|l| l.id).collect();
-        if ids.iter().any(|id| self.doc.hidden.contains(id)) {
-            self.doc.hidden.retain(|id| !ids.contains(id));
-        } else {
-            self.doc.hidden.extend(ids);
-        }
+        self.doc.shown = match self.doc.shown {
+            Shown::Design => Shown::All,
+            _ => Shown::Design,
+        };
+    }
+
+    fn toggle_only_physics(&mut self) {
+        self.doc.shown = match self.doc.shown {
+            Shown::Game => Shown::All,
+            _ => Shown::Game,
+        };
     }
 
     /// Scales the interface with the window, so that it always has the same proportions.

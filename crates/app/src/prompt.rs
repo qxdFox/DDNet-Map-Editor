@@ -1,6 +1,7 @@
 //! The prompt (Ctrl+P): finds nearly everything the editor can do by typing a part of its name.
 
 use crate::app::{Editor, Mode, Panel, SaveTo, TileInfo};
+use crate::documents::Shown;
 use crate::proof::Mode as Proof;
 use ddmap::*;
 use eframe::egui::{
@@ -172,6 +173,32 @@ impl Editor {
             "[{high_detail}] Toggle high detail.",
             Box::new(|e| e.doc.show_detail ^= true),
         );
+        add(
+            true,
+            "Sound layers",
+            "[{sound_layers}] Toggle sound layers.",
+            Box::new(|e| e.doc.show_sounds ^= true),
+        );
+        for (name, description, shown) in [
+            ("Show all layers", "Show all layers.", Shown::All),
+            (
+                "Show design",
+                "[{physics_layers}] Hide the physics layers.",
+                Shown::Design,
+            ),
+            (
+                "Show game layers",
+                "[{only_physics}] Show only the physics layers.",
+                Shown::Game,
+            ),
+        ] {
+            add(
+                self.doc.shown != shown,
+                name,
+                description,
+                Box::new(move |e| e.doc.shown = shown),
+            );
+        }
         add(
             true,
             "Animate",

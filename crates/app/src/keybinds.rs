@@ -152,6 +152,8 @@ binds! {
         TileInfo tile_info "Tile information" "Ctrl+I"
         TileInfoHex tile_info_hex "Tile information in hex" "Ctrl+Shift+I"
         PhysicsLayers physics_layers "Show physics layers" "Shift+G"
+        OnlyPhysics only_physics "Only physics layers" ""
+        SoundLayers sound_layers "Show sound layers" ""
         Interface interface "Show interface" "Tab"
         Play play "Test the map" "F5 Ctrl+Shift+E"
         Entities entities "Entities while testing" "PageUp"

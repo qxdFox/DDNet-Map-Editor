@@ -325,10 +325,11 @@ impl Editor {
             show(renderer.draw_quads(QUAD_IMAGE, image, view, None));
         } else {
             let pixels = window.size() * ctx.pixels_per_point();
+            let unseen = self.doc.unseen();
             let [behind, in_front] = renderer.draw_map(&Scene {
                 map: self.doc.session.map(),
                 view: &|group| self.doc.camera.view(group, aspect),
-                visible: &|id| !self.doc.hidden.contains(&id),
+                visible: &|id| !unseen.contains(&id),
                 show_detail: self.doc.show_detail,
                 show_ingame: self.settings.show_ingame,
                 millis: self.doc.millis,
@@ -643,8 +644,10 @@ impl Editor {
         let aspect = window.width() / window.height();
         let doc = &self.doc;
         let groups = doc.session.map().groups.iter().rev();
+        let unseen = doc.unseen();
+        let unseen = &unseen;
         let found: Vec<Id> = groups
-            .filter(|group| !doc.hidden.contains(&group.id))
+            .filter(|group| !unseen.contains(&group.id))
             .flat_map(|group| {
                 let t = Transform {
                     view: doc.camera.view(&group.props, aspect),
@@ -653,7 +656,7 @@ impl Editor {
                 let [x, y] = tile_at(t.world(mouse));
                 let hit = move |l: &&Layer| {
                     let tile = l.tiles().and_then(|t| t.get(x, y));
-                    !doc.hidden.contains(&l.id) && tile.is_some_and(|c| c.index != 0)
+                    !unseen.contains(&l.id) && tile.is_some_and(|c| c.index != 0)
                 };
                 group.layers.iter().rev().filter(hit).map(|l| l.id)
             })
@@ -805,12 +808,13 @@ impl Editor {
         game: &Transform,
         group: &GroupProps,
     ) {
+        let unseen = self.doc.unseen();
         for layer in self
             .doc
             .session
             .map()
             .layers()
-            .filter(|l| !self.doc.hidden.contains(&l.id))
+            .filter(|l| !unseen.contains(&l.id))
         {
             if let Some(tiles) = layer.tiles().filter(|t| t.kind.is_physics()) {
                 draw_numbers(painter, game, tiles, [0, 0]);
