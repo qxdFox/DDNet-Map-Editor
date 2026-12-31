@@ -7,10 +7,6 @@ use std::sync::Arc;
 pub const DESIGN_HEIGHT: f32 = 600.0;
 
 pub mod icon {
-    pub const ROTATE_LEFT: &str = "\u{f0e2}";
-    pub const ROTATE_RIGHT: &str = "\u{f01e}";
-    pub const FLIP_X: &str = "\u{f337}";
-    pub const FLIP_Y: &str = "\u{f07d}";
     pub const TO_START: &str = "\u{f048}";
     pub const GRID: &str = "\u{f84c}";
     pub const BRUSH: &str = "\u{f55d}";
@@ -24,7 +20,6 @@ pub mod icon {
     pub const PAUSE: &str = "\u{f04c}";
     pub const STOP: &str = "\u{f04d}";
     pub const PLAY: &str = "\u{f04b}";
-    pub const REDO: &str = "\u{f2f9}";
     pub const CHEVRON_DOWN: &str = "\u{f13a}";
     pub const CIRCLE: &str = "\u{f111}";
     pub const MINUS: &str = "\u{f068}";
@@ -36,7 +31,6 @@ pub mod icon {
     pub const ARROWS_ROTATE: &str = "\u{f021}";
     pub const PLUS: &str = "\u{2b}";
     pub const XMARK: &str = "\u{f00d}";
-    pub const UNDO: &str = "\u{f2ea}";
 }
 
 #[derive(Clone, Copy, PartialEq)]

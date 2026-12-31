@@ -410,11 +410,6 @@ impl Editor {
             Mode::Sounds => return self.show_sound_controls(ui, bottom),
         }
 
-        // The buttons on the left always need this much space.
-        let mut palette = top;
-        palette.cut_left(575.0);
-        self.show_palette(ui, palette);
-
         let button = |row: &mut Rect, width, text, look, corners, tooltip| {
             let button = Button::new(text, look, tooltip).corners(corners);
             button.show(ui, row.cut_left(width), tooltip).clicked()
@@ -559,68 +554,15 @@ impl Editor {
         });
         top.cut_left(5.0);
 
-        if button(
-            &mut top,
-            20.0,
-            icon::MINUS,
-            normal,
-            Left,
-            "[{zoom_out}] Zoom out.",
-        ) {
-            self.doc.camera.zoom_by(1.331, [0.5; 2]);
-        }
         let tooltip = "Zoom to normal and remove editor offset.";
-        if button(&mut top, 25.0, icon::MAGNIFIER, normal, Middle, tooltip) {
+        if button(&mut top, 25.0, icon::MAGNIFIER, normal, All, tooltip) {
             self.doc.camera.reset_zoom();
         }
-        if button(
-            &mut top,
-            20.0,
-            icon::PLUS,
-            normal,
-            Right,
-            "[{zoom_in}] Zoom in.",
-        ) {
-            self.doc.camera.zoom_by(1.0 / 1.331, [0.5; 2]);
-        }
         top.cut_left(5.0);
 
-        let (undo, redo) = self.doc.session.history();
-        let undo = Look::enabled(undo.count() > 0);
-        let redo = Look::enabled(redo.count() > 0);
-        let tooltip = "[{undo}] Undo the last action.";
-        if button(&mut top, 25.0, icon::UNDO, undo, Left, tooltip) {
-            self.undo();
-        }
-        let tooltip = "[{redo}] Redo the last action.";
-        if button(&mut top, 25.0, icon::REDO, redo, Right, tooltip) {
-            self.redo();
-        }
-        top.cut_left(5.0);
-
-        let has_brush = match self.quads() {
-            _ if self.sources().is_some() => false,
-            Some(_) => !self.quad_brush.is_empty(),
-            None => !self.brush.is_empty(),
-        };
-        let look = Look::enabled(has_brush);
-        let tooltip = "[{flip_x}] Flip the brush horizontally.";
-        if button(&mut top, 25.0, icon::FLIP_X, look, Left, tooltip) {
-            self.transform_brush(0);
-        }
-        let tooltip = "[{flip_y}] Flip the brush vertically.";
-        if button(&mut top, 25.0, icon::FLIP_Y, look, Right, tooltip) {
-            self.transform_brush(1);
-        }
-        top.cut_left(5.0);
-
-        let tooltip = "[{rotate_left}] Rotate the brush counter-clockwise.";
-        if button(&mut top, 25.0, icon::ROTATE_LEFT, look, Left, tooltip) {
-            self.transform_brush(2);
-        }
         let text = format!("{}°", self.quarter_turns * 90);
-        let tooltip = "Rotation of the brush in degrees. Drag with the left mouse button.";
-        let amount = Button::new(&text, normal, tooltip).corners(Middle);
+        let tooltip = "[{rotate_left}, {rotate_right}] How far the brush is rotated, in degrees. Drag with the left mouse button.";
+        let amount = Button::new(&text, normal, tooltip).corners(All);
         let amount = amount.show(ui, top.cut_left(30.0), "rotation");
         if amount.dragged() {
             let key = amount.id.with("dragged");
@@ -630,10 +572,7 @@ impl Editor {
             self.quarter_turns = (self.quarter_turns as f32 + steps).clamp(1.0, 3.0) as usize;
             ui.data_mut(|d| d.insert_temp(key, moved - steps * 10.0));
         }
-        let tooltip = "[{rotate_right}] Rotate the brush clockwise.";
-        if button(&mut top, 25.0, icon::ROTATE_RIGHT, look, Right, tooltip) {
-            self.transform_brush(3);
-        }
+        top.cut_left(5.0);
 
         let look = match self.doc.camera.position == self.doc.proof.focus()
             && self.doc.camera.shift == [0.0; 2]
@@ -694,6 +633,7 @@ impl Editor {
             popup(&response, false, 130.0, |ui| self.edit_numbers(ui, kind));
             bottom.cut_left(5.0);
         }
+        self.show_palette(ui, top);
         self.show_view_buttons(ui, bottom);
     }
 

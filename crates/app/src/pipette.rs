@@ -67,11 +67,15 @@ impl Editor {
     pub fn show_palette(&mut self, ui: &mut Ui, mut row: Rect) {
         const COLOR: f32 = 20.0;
         const GAP: f32 = 2.0;
-        let count = ((row.width() - 40.0) / (COLOR + GAP)).clamp(0.0, 8.0) as usize;
-        row.min.x = row.max.x - count as f32 * (COLOR + GAP) - 32.0;
+        const PIPETTE: f32 = 30.0;
+        if row.width() < PIPETTE + GAP {
+            return;
+        }
+        let count = ((row.width() - PIPETTE - GAP) / (COLOR + GAP)).clamp(0.0, 8.0) as usize;
+        row.min.x = row.max.x - count as f32 * (COLOR + GAP) - PIPETTE - GAP;
         let tooltip = "[{pipette}] Color pipette. Pick a color from the screen by clicking on it.";
         let mut rect = row;
-        rect.max.x = rect.min.x + 30.0;
+        rect.max.x = rect.min.x + PIPETTE;
         let look = Look::selected(self.pipette.is_some());
         let button = widgets::Button::new(icon::EYE_DROPPER, look, tooltip).corners(Corners::All);
         if button.show(ui, rect, "pipette").clicked() {

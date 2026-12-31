@@ -368,6 +368,35 @@ impl Editor {
             "[{values}] Write with the tiles of a font.",
             Box::new(|e| e.start_text_mode()),
         );
+        let has_brush = match quads {
+            true => !self.quad_brush.is_empty(),
+            false => !sources && !self.brush.is_empty(),
+        };
+        for (how, name, description) in [
+            (
+                0,
+                "Flip horizontally",
+                "[{flip_x}] Flip the brush horizontally.",
+            ),
+            (
+                1,
+                "Flip vertically",
+                "[{flip_y}] Flip the brush vertically.",
+            ),
+            (
+                2,
+                "Rotate counter-clockwise",
+                "[{rotate_left}] Rotate the brush counter-clockwise.",
+            ),
+            (
+                3,
+                "Rotate clockwise",
+                "[{rotate_right}] Rotate the brush clockwise.",
+            ),
+        ] {
+            let run = move |e: &mut Editor| e.transform_brush(how);
+            add(has_brush, name, description, Box::new(run));
+        }
         add(
             true,
             "Destructive",
