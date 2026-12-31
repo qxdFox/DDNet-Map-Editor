@@ -2,6 +2,7 @@
 
 use crate::documents::Document;
 use crate::documents::Shown;
+use crate::draw_tools::TOOLS;
 use crate::held_button::HeldButton;
 use crate::held_mouse::HeldMouse;
 use crate::keybinds::{BINDS, Bind};
@@ -103,6 +104,7 @@ pub struct Editor {
 
     /// What is painted: one for each of the layers it was taken from
     pub brush: Vec<Brush>,
+    pub draw_tools: crate::draw_tools::State,
     /// Quads to be placed, relative to the mouse, for each layer. Nothing if all would be empty.
     pub quad_brush: Vec<Vec<Quad>>,
     pub source_brush: Vec<Vec<SoundSource>>,
@@ -279,6 +281,7 @@ impl Editor {
             autosaved: Instant::now(),
             renderer: Arc::new(Mutex::new(Renderer::new(state))),
             brush: vec![],
+            draw_tools: Default::default(),
             quad_brush: vec![],
             source_brush: vec![],
             player: Default::default(),
@@ -827,6 +830,15 @@ impl Editor {
             Bind::RotateLeft => self.transform_brush(2),
             Bind::RotateRight => self.transform_brush(3),
             Bind::Destructive => self.destructive ^= true,
+            Bind::ToolBrush
+            | Bind::ToolLine
+            | Bind::ToolRectangle
+            | Bind::ToolEllipse
+            | Bind::ToolFreehand
+            | Bind::ToolBucket => {
+                let info = TOOLS.iter().find(|t| t.bind == bind);
+                info.into_iter().for_each(|t| self.choose_tool(t.tool));
+            }
             Bind::Unused => self.toggle_unused(),
             Bind::Values => {
                 let tiles = self.selected_layer().and_then(Layer::tiles);
@@ -846,6 +858,7 @@ impl Editor {
         }
         if let Some(slot) = slot(Bind::Recall1).filter(|s| !self.brush_slots[*s].is_empty()) {
             self.brush.clone_from(&self.brush_slots[slot]);
+            self.draw_tools.is_placing = self.brush.iter().any(|b| b.mask.is_some());
         }
     }
 

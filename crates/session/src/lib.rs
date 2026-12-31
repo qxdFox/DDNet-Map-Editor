@@ -20,6 +20,7 @@ pub mod relay_host;
 mod secure;
 mod session;
 pub mod settings;
+pub mod shapes;
 pub mod tiles;
 pub mod typing;
 

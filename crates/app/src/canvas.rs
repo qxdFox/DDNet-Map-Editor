@@ -2,6 +2,7 @@
 
 use crate::app::{Editor, TileInfo};
 use crate::coop::peer_color;
+use crate::draw_tools::{DrawTool, draw_region};
 use crate::explanations::explain;
 use crate::keybinds::Bind;
 use crate::render::{self, BRUSH, MAX_BRUSHES, Paint, QUAD_IMAGE, Renderer, Scene, peer_brush};
@@ -12,8 +13,9 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, vec2,
 };
 use eframe::egui_wgpu::Callback;
-use session::brush::{Brush, brushes_for, grab_layers, paint};
+use session::brush::{Brush, brushes_for, paint_inside};
 use session::net::{Cursor, Tool};
+use session::shapes::{Region, Shape, line};
 use session::tiles::used_numbers;
 use std::collections::HashMap;
 
@@ -125,15 +127,6 @@ fn tiles_between(a: [f32; 2], b: [f32; 2]) -> [i32; 4] {
     [start[0], start[1], end[0] - start[0], end[1] - start[1]]
 }
 
-/// All tiles on the line between two tiles, without the first one.
-fn line(from: [i32; 2], to: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
-    let steps = (to[0] - from[0]).abs().max((to[1] - from[1]).abs());
-    (1..=steps).map(move |i| {
-        let at = |a: i32, b: i32| a + ((b - a) as f32 * i as f32 / steps as f32).round() as i32;
-        [at(from[0], to[0]), at(from[1], to[1])]
-    })
-}
-
 pub fn outline(painter: &Painter, rect: Rect, color: Color32) {
     // Exactly one pixel wide, like in DDNet.
     let pixel = 1.0 / painter.pixels_per_point();
@@ -150,17 +143,21 @@ fn tile_text(painter: &Painter, at: Pos2, text: &str, size: f32) {
     painter.text(at, Align2::LEFT_TOP, text, font, Color32::WHITE);
 }
 
+/// How selected tiles are shown
+const SELECTED: Color32 = Color32::from_rgba_premultiplied(102, 102, 102, 102);
+
 fn show_selection(painter: &Painter, t: &Transform, area: [i32; 4]) {
     let rect = t.tiles(area);
-    painter.rect_filled(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 102),
-    );
+    painter.rect_filled(rect, 0.0, SELECTED);
+    show_size(painter, t, area, rect.min + vec2(3.0, 3.0));
+}
+
+fn show_size(painter: &Painter, t: &Transform, area: [i32; 4], at: Pos2) {
+    let rect = t.tiles(area);
     let text = format!("{}⨯{}", area[2], area[3]);
     // DDNet's size on the tileset, where tiles are always big
     let size = (rect.width() / area[2] as f32 * 15.0 / TILE).max(10.0);
-    tile_text(painter, rect.min + vec2(3.0, 3.0), &text, size.min(17.0));
+    tile_text(painter, at, &text, size.min(17.0));
 }
 
 /// A quad with a whole image that fills an area
@@ -273,7 +270,7 @@ impl Editor {
             self.canvas.sources.stop_pointing();
         } else if let (true, Some(mouse)) = (on_tiles, mouse) {
             at = active.world(mouse);
-            if !picking {
+            if !picking && self.tool() == DrawTool::Brush {
                 at = self.lock_axis(&ctx, at);
             }
             self.use_tool(&response, at, picking);
@@ -348,11 +345,16 @@ impl Editor {
             self.draw_sources(&painter, window);
             self.draw_source_tool(&painter, &world, mouse.filter(|_| hovered));
         }
+        let shape = self.drawn_shape();
         self.canvas.cursor = mouse.map(|mouse| {
             let tool = match self.canvas.drag {
                 _ if picking => Tool::Pick,
-                Drag::Grab(from) => Tool::Grab(from),
-                Drag::Fill(from) => Tool::Fill(from),
+                Drag::Grab(from) if shape.is_some() => {
+                    Tool::Grab(from, shape.unwrap_or(Shape::RECTANGLE))
+                }
+                Drag::Fill(from) if shape.is_some() => {
+                    Tool::Fill(from, shape.unwrap_or(Shape::RECTANGLE))
+                }
                 _ if hovered && on_tiles => Tool::Brush,
                 _ if hovered && (on_quads || on_sources) => Tool::Quads,
                 _ => Tool::Away,
@@ -503,9 +505,18 @@ impl Editor {
                 p.secondary_pressed(),
             )
         });
+        let is_shape = matches!(self.canvas.drag, Drag::Grab(_) | Drag::Fill(_));
+        if is_shape && secondary {
+            self.canvas.drag = Drag::None;
+            return;
+        }
         if response.hovered() && secondary && !modifiers.command {
             self.brush.clear();
         }
+        let tool = match picking {
+            true => DrawTool::Brush,
+            false => self.tool(),
+        };
         if self.canvas.drag == Drag::None && is_free(response) && pressed {
             let painted = self.painted_layers();
             let fits = |(id, brush): &(Id, Option<usize>)| {
@@ -514,7 +525,12 @@ impl Editor {
                 brush.zip(tiles).is_some_and(|(b, t)| b.fits(t.kind))
             };
             let fits = painted.iter().any(fits);
-            self.canvas.drag = if modifiers.shift && !picking {
+            if tool == DrawTool::Bucket {
+                return self.use_bucket(mouse, fits || modifiers.shift);
+            }
+            self.follow_path(mouse, true);
+            let is_shape = modifiers.shift || fits && tool != DrawTool::Brush;
+            self.canvas.drag = if is_shape && !picking {
                 Drag::Fill(mouse)
             } else if fits && !picking {
                 self.doc.session.begin_group("Brush");
@@ -536,7 +552,14 @@ impl Editor {
                     self.doc.session.end_group();
                 }
             }
-            Drag::Grab(start) if !down => {
+            Drag::Grab(_) | Drag::Fill(_) if down => self.follow_path(mouse, false),
+            Drag::Grab(start) if tool != DrawTool::Brush => {
+                if let Some(region) = self.drawn_region(start, mouse, false) {
+                    self.select_region(&region);
+                }
+            }
+            Drag::Fill(start) if tool != DrawTool::Brush => self.fill_shape(start, mouse),
+            Drag::Grab(start) => {
                 let [x, y, w, h] = tiles_between(start, mouse);
                 self.brush = match picking {
                     true => {
@@ -544,21 +567,15 @@ impl Editor {
                         let picked = Brush::pick(kind, &self.numbers, x, y, w, h);
                         picked.into_iter().collect()
                     }
-                    false => {
-                        let map = self.doc.session.map();
-                        let hookthrough = self.painting_rules().hookthrough;
-                        let layers = self.tile_layers().into_iter();
-                        let layers: Vec<_> =
-                            layers.map(|l| (l.0, self.doc.tile_offset(l.0))).collect();
-                        grab_layers(map, &layers, [x, y, w, h], hookthrough)
-                    }
+                    false => self.copy_tiles([x, y, w, h], None),
                 };
+                self.draw_tools.is_placing = false;
                 self.picker_pinned = false;
             }
-            Drag::Fill(start) if !down => {
+            Drag::Fill(start) => {
                 self.doc.session.begin_group("Fill");
                 let area = tiles_between(start, mouse);
-                self.paint_area(area);
+                self.paint_area(area, None);
                 self.doc.session.end_group();
             }
             _ => {}
@@ -569,7 +586,7 @@ impl Editor {
     }
 
     /// The tile layers that are edited together
-    fn tile_layers(&self) -> Vec<(Id, TilesKind)> {
+    pub fn tile_layers(&self) -> Vec<(Id, TilesKind)> {
         let map = self.doc.session.map();
         if self.selected_layer().and_then(Layer::tiles).is_none() {
             return vec![];
@@ -592,19 +609,19 @@ impl Editor {
         self.brush.get(brush)
     }
 
-    fn paint_at(&mut self, [x, y]: [i32; 2]) {
+    pub fn paint_at(&mut self, [x, y]: [i32; 2]) {
         if let Some([w, h]) = self.brush_size() {
-            self.paint_area([x, y, w, h]);
+            self.paint_area([x, y, w, h], None);
         }
     }
 
-    fn brush_size(&self) -> Option<[i32; 2]> {
+    pub fn brush_size(&self) -> Option<[i32; 2]> {
         let tiles = &self.brush.first()?.tiles;
         Some([tiles.width as i32, tiles.height as i32])
     }
 
-    /// Fills an area of all selected layers, which is given for the first one.
-    fn paint_area(&mut self, area: [i32; 4]) {
+    /// Fills an area of all selected layers, which is given for the first one, or only a part of it.
+    pub fn paint_area(&mut self, area: [i32; 4], region: Option<&Region>) {
         let layers = self.painted_layers().into_iter();
         let brush = |i: Option<usize>| i.and_then(|i| self.brush.get(i)).cloned();
         let mut layers: Vec<_> = layers.map(|(id, b)| (id, brush(b))).collect();
@@ -626,7 +643,8 @@ impl Editor {
             let mut rules = self.painting_rules();
             rules.hookthrough &= !is_exact;
             let session = &mut self.doc.session;
-            paint(session, layer, brush.as_ref(), area, rules);
+            let is_inside = |x, y| region.is_none_or(|r| r.contains(x + dx, y + dy));
+            paint_inside(session, layer, brush.as_ref(), area, rules, is_inside);
             self.automap_changed(layer, Some(area));
             if let Some((index, true)) = self.doc.game_tiles.get(&layer) {
                 session::game_tiles::follow(&mut self.doc.session, layer, *index, area);
@@ -747,8 +765,16 @@ impl Editor {
     ) {
         let [x, y] = tile_at(mouse);
         if let Drag::Grab(start) | Drag::Fill(start) = self.canvas.drag {
-            let area = tiles_between(start, mouse);
-            show_selection(painter, t, area);
+            if picking || self.tool() == DrawTool::Brush {
+                show_selection(painter, t, tiles_between(start, mouse));
+                return;
+            }
+            let is_filled = matches!(self.canvas.drag, Drag::Fill(_));
+            if let Some(region) = self.drawn_region(start, mouse, is_filled) {
+                draw_region(painter, t, &region, SELECTED, Color32::WHITE);
+                let middle = t.tiles(region.area).center() - vec2(10.0, 7.0);
+                show_size(painter, t, region.area, middle);
+            }
             return;
         }
         if picking {
@@ -790,6 +816,11 @@ impl Editor {
             let mut tiles = brush.tiles.clone();
             tiles.kind = kind;
             draw_numbers(painter, t, &tiles, [x, y]);
+            if let Some(mask) = &brush.mask {
+                let mask = mask.moved([x, y]);
+                draw_region(painter, t, &mask, Color32::TRANSPARENT, Color32::WHITE);
+                continue;
+            }
             let area = t.tiles([x, y, size[0], size[1]]);
             let near = |r: &Rect| r.min.distance(area.min) < 0.1;
             if !outlines.iter().any(near) {
@@ -875,7 +906,15 @@ impl Editor {
                 continue;
             };
             let color = peer_color(client);
-            if let Tool::Grab(from) | Tool::Fill(from) = cursor.tool {
+            if let Tool::Grab(from, shape) | Tool::Fill(from, shape) = cursor.tool {
+                let is_filled = matches!(cursor.tool, Tool::Fill(..));
+                let size = peer.held.as_ref().filter(|_| is_filled).map(|h| h.size);
+                let size = size.unwrap_or([1; 2]).map(|v| v as i32);
+                let region = shape.region(tile_at(from), tile_at(cursor.target), size);
+                if let Some(region) = region.filter(|_| shape != Shape::RECTANGLE) {
+                    draw_region(painter, &t, &region, color.gamma_multiply(0.3), color);
+                    continue;
+                }
                 let area = tiles_between(from, cursor.target);
                 painter.rect_filled(t.tiles(area), 0.0, color.gamma_multiply(0.3));
                 outline(painter, t.tiles(area), color);
@@ -1029,17 +1068,6 @@ mod tests {
         // Another one was selected in the list.
         assert_eq!(next_layer(&layers, Some(Id(1))), Some(Id(5)));
         assert_eq!(next_layer(&[], Some(Id(1))), None);
-    }
-
-    #[test]
-    fn lines_have_no_gaps() {
-        let mut last = [3, -2];
-        for p in line([3, -2], [-20, 9]) {
-            assert!((p[0] - last[0]).abs() <= 1 && (p[1] - last[1]).abs() <= 1);
-            last = p;
-        }
-        assert_eq!(last, [-20, 9]);
-        assert_eq!(line([1, 1], [1, 1]).count(), 0);
     }
 
     #[test]

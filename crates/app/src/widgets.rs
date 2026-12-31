@@ -10,6 +10,8 @@ pub mod icon {
     pub const TO_START: &str = "\u{f048}";
     pub const GRID: &str = "\u{f84c}";
     pub const BRUSH: &str = "\u{f55d}";
+    pub const PAINTBRUSH: &str = "\u{f1fc}";
+    pub const BUCKET: &str = "\u{f576}";
     pub const EYE_DROPPER: &str = "\u{f1fb}";
     pub const EYE: &str = "\u{f06e}";
     pub const GAMEPAD: &str = "\u{f11b}";

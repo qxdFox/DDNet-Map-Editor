@@ -640,6 +640,8 @@ impl Editor {
             popup(&response, false, 130.0, |ui| self.edit_numbers(ui, kind));
             bottom.cut_left(5.0);
         }
+        self.show_draw_tools(ui, &mut top);
+        top.cut_left(5.0);
         self.show_palette(ui, top);
         self.show_view_buttons(ui, bottom);
     }
@@ -1405,10 +1407,8 @@ impl Editor {
                 }
                 false => "Left mouse button places the sources. Right click clears the brush.",
             }
-        } else if !self.brush.is_empty() {
-            "Left mouse button paints, with Shift it fills an area. Right click clears the brush."
         } else {
-            "Drag to create a brush, Space picks tiles. Right click moves your tee, with Ctrl it selects a layer."
+            self.tool_hint()
         };
         let painter = ui.painter().with_clip_rect(bar);
         let lay_out = |size| {

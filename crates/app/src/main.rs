@@ -15,6 +15,7 @@ mod console;
 mod coop;
 mod debug_info;
 mod documents;
+mod draw_tools;
 mod edge_marks;
 mod effects;
 mod entities;

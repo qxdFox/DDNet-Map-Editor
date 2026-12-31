@@ -25,6 +25,7 @@ These are the default keys. They can be changed under **Settings > More settings
 | Left mouse button | Pick up tiles as a brush, then paint with it |
 | Right mouse button | Clear the brush |
 | Shift + drag | Fill an area with the brush, or clear it without one |
+| B, L, U, O, F, G | Brush, line, rectangle, ellipse, freehand and bucket. With a brush they draw their shape, without one they select it. U or O again: only the outline. Alt (hold): straight line, square or circle |
 | Space (hold) | Pick tiles from the tileset. On a layer with quads: show its whole image |
 | Ctrl + left or middle mouse button | Move the view (with Shift: the editor offset) |
 | Wheel, `+`, `-`, Home, WASD | Zoom and move |

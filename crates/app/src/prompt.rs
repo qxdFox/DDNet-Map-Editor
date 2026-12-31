@@ -397,6 +397,11 @@ impl Editor {
             let run = move |e: &mut Editor| e.transform_brush(how);
             add(has_brush, name, description, Box::new(run));
         }
+        for info in &crate::draw_tools::TOOLS {
+            let run = |e: &mut Editor| e.choose_tool(info.tool);
+            let name = format!("Tool: {}", info.name);
+            add(kind.is_some(), &name, info.tooltip, Box::new(run));
+        }
         add(
             true,
             "Destructive",

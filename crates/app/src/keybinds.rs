@@ -176,6 +176,12 @@ binds! {
         Solo solo "Toggle solo" ""
     }
     "Brush" {
+        ToolBrush tool_brush "Brush" "B"
+        ToolLine tool_line "Line" "L"
+        ToolRectangle tool_rectangle "Rectangle, again: outline" "U"
+        ToolEllipse tool_ellipse "Ellipse, again: outline" "O"
+        ToolFreehand tool_freehand "Freehand" "F"
+        ToolBucket tool_bucket "Bucket" "G"
         PickTiles pick_tiles "Pick tiles or show quad image (hold)" "Space"
         PinPicker pin_picker "Keep tile picker open" "Ctrl+Space"
         FlipX flip_x "Flip horizontally" "N"
@@ -548,6 +554,7 @@ mod tests {
     fn tooltips_only_name_keys_that_exist() {
         let sources = [
             include_str!("panels.rs"),
+            include_str!("draw_tools.rs"),
             include_str!("more_settings.rs"),
             include_str!("prompt.rs"),
             include_str!("list_search.rs"),

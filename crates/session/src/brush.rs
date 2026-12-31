@@ -1,5 +1,6 @@
 //! Picking up, transforming and painting tiles, with the rules of the DDNet editor.
 
+use crate::shapes::Region;
 use crate::tiles::*;
 use crate::{Op, Session};
 use ddmap::*;
@@ -61,6 +62,8 @@ pub struct Brush {
     pub tiles: Tiles,
     /// The layer that it was copied from, and how many were selected then
     pub source: Option<(Id, usize)>,
+    /// Which tiles belong to it, if it is not a rectangle
+    pub mask: Option<Region>,
 }
 
 impl From<Tiles> for Brush {
@@ -68,16 +71,19 @@ impl From<Tiles> for Brush {
         Self {
             tiles,
             source: None,
+            mask: None,
         }
     }
 }
 
 /// Copies an area of several layers at once, for each of which it is given where it starts. All of
 /// the copies have the same size, and there is none of layers that do not reach into the area.
+/// `region` limits them to a shape.
 pub fn grab_layers(
     map: &Map,
     layers: &[(Id, [i32; 2])],
     [x, y, w, h]: [i32; 4],
+    region: Option<&Region>,
     hookthrough: bool,
 ) -> Vec<Brush> {
     let tiles = |id| map.layer(id).and_then(Layer::tiles);
@@ -104,10 +110,15 @@ pub fn grab_layers(
     let has_front = parts.iter().any(|p| p.1.kind == TilesKind::Front);
     let front = map.physics_layer(TilesKind::Front).and_then(Layer::tiles);
     let front = front.filter(|_| hookthrough && !has_front);
+    let mask = region.map(|r| r.cut([left, top, right - left, bottom - top]));
     let copy = |&(id, from, [dx, dy], _): &(Id, &Tiles, [i32; 2], [i32; 4])| {
         let size = [right - left, bottom - top].map(|v| v as u32);
         let front = front.filter(|_| from.kind == TilesKind::Game);
         let tiles = Tiles::from_fn(from.kind, size[0], size[1], |x, y| {
+            let is_inside = |m: &Region| m.contains(x as i32, y as i32);
+            if !mask.as_ref().is_none_or(is_inside) {
+                return Cell::default();
+            }
             let (x, y) = (left + x as i32 - dx, top + y as i32 - dy);
             let cell = from.get(x, y).unwrap_or_default();
             // As in DDNet, it is one tile of the game layer, so that painting it gives both again.
@@ -120,6 +131,7 @@ pub fn grab_layers(
         Brush {
             tiles,
             source: Some((id, layers.len())),
+            mask: mask.clone(),
         }
     };
     parts.iter().map(copy).collect()
@@ -228,6 +240,21 @@ impl Brush {
             }
             cell
         });
+        self.turn_mask(|x, y| match horizontal {
+            true => [last[0] - x, y],
+            false => [x, last[1] - y],
+        });
+    }
+
+    /// Moves the tiles of the mask, where `from` tells which one was at a new position.
+    fn turn_mask(&mut self, from: impl Fn(u32, u32) -> [u32; 2]) {
+        let size = [self.tiles.width, self.tiles.height];
+        if let Some(mask) = &mut self.mask {
+            *mask = Region::from_fn(size, |x, y| {
+                let [x, y] = from(x, y).map(|v| v as i32);
+                mask.contains(x, y)
+            });
+        }
     }
 
     pub fn flip_x(&mut self) {
@@ -240,6 +267,7 @@ impl Brush {
 
     pub fn rotate_cw(&mut self) {
         let old = &self.tiles;
+        let last = old.height - 1;
         self.tiles = Tiles::from_fn(old.kind, old.height, old.width, |x, y| {
             let from = (y as i32, (old.height - 1 - x) as i32);
             let mut cell = old.get(from.0, from.1).unwrap_or_default();
@@ -257,6 +285,7 @@ impl Brush {
             }
             cell
         });
+        self.turn_mask(|x, y| [y, last - x]);
     }
 
     pub fn rotate_ccw(&mut self) {
@@ -346,8 +375,20 @@ pub fn paint(
     session: &mut Session,
     layer: Id,
     brush: Option<&Brush>,
+    area: [i32; 4],
+    rules: Rules,
+) {
+    paint_inside(session, layer, brush, area, rules, |_, _| true);
+}
+
+/// The same for only a part of the area
+pub fn paint_inside(
+    session: &mut Session,
+    layer: Id,
+    brush: Option<&Brush>,
     [x, y, w, h]: [i32; 4],
     rules: Rules,
+    is_inside: impl Fn(i32, i32) -> bool,
 ) {
     let tiles = session.map().layer(layer).and_then(Layer::tiles);
     if !tiles.is_some_and(|t| brush.is_none_or(|b| b.fits(t.kind))) {
@@ -359,12 +400,16 @@ pub fn paint(
         ..rules
     };
     place(session, layer, [x, y, w, h], rules, |tx, ty| {
-        let Some(tiles) = brush.map(|b| &b.tiles) else {
+        if !is_inside(tx, ty) {
+            return None;
+        }
+        let Some(Brush { tiles, mask, .. }) = brush else {
             return Some(Cell::default());
         };
-        let bx = (tx - x) as u32 % tiles.width;
-        let by = (ty - y) as u32 % tiles.height;
-        tiles.get(bx as i32, by as i32)
+        let bx = ((tx - x) as u32 % tiles.width) as i32;
+        let by = ((ty - y) as u32 % tiles.height) as i32;
+        let is_part = mask.as_ref().is_none_or(|m| m.contains(bx, by));
+        tiles.get(bx, by).filter(|_| is_part)
     });
 }
 

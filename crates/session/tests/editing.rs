@@ -1,7 +1,10 @@
 use ddmap::*;
-use session::brush::{Brush, Numbers, Rules, add_physics_layer, brushes_for, grab_layers, paint};
+use session::brush::{
+    Brush, Numbers, Rules, add_physics_layer, brushes_for, grab_layers, paint, paint_inside,
+};
 use session::diff::diff;
 use session::history::{History, Recorder};
+use session::shapes::Region;
 use session::{Op, Session};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -483,7 +486,7 @@ fn special_hookthrough_is_selected_and_painted_as_one() {
     paint(&mut s, front, Some(&picked), [2, 0, 1, 1], Rules::default());
     assert_eq!(both(&s, 2), [3, 5]);
     // Selecting it in either layer gets all of it.
-    let from_game = grab_layers(s.map(), &[(GAME, [0; 2])], [1, 0, 3, 1], true).remove(0);
+    let from_game = grab_layers(s.map(), &[(GAME, [0; 2])], [1, 0, 3, 1], None, true).remove(0);
     assert_eq!(from_game.tiles.get(1, 0).unwrap().index, 5);
     assert_eq!(from_game.tiles.get(0, 0).unwrap().index, 0);
     paint(
@@ -1238,7 +1241,7 @@ fn copies_of_several_layers_stay_complete() {
     let kind = |s: &Session, id| s.map().layer(id).unwrap().tiles().unwrap().kind;
     let mut copy = |ids: &[Id], x: i32| {
         let layers: Vec<_> = ids.iter().map(|id| (*id, [0; 2])).collect();
-        let brushes = grab_layers(s.map(), &layers, [8, 8, 1, 1], true);
+        let brushes = grab_layers(s.map(), &layers, [8, 8, 1, 1], None, true);
         let kinds: Vec<_> = ids.iter().map(|id| (*id, kind(&s, *id))).collect();
         let both = ids.contains(&GAME) && ids.contains(&front);
         let rules = Rules {
@@ -1272,4 +1275,57 @@ fn copies_of_several_layers_stay_complete() {
     let layers = [(front, TilesKind::Front)];
     assert_eq!(brushes_for(&brushes, &layers), [(front, Some(1))]);
     assert_eq!(brushes_for(&[], &layers), [(front, None)]);
+}
+
+#[test]
+fn selections_that_are_no_rectangles_only_paint_their_tiles() {
+    let mut s = Session::new(Map::default_map());
+    paint(
+        &mut s,
+        GAME,
+        Some(&brush(1)),
+        [0, 0, 3, 3],
+        Rules::default(),
+    );
+    let index = |s: &Session, x, y| {
+        let tiles = s.map().layer(GAME).unwrap().tiles().unwrap();
+        tiles.get(x, y).unwrap().index
+    };
+    // The part of a corner
+    let corner = Region::new([(0, [0, 3]), (1, [0, 1])]);
+    let layers = [(GAME, [0; 2])];
+    let copy = grab_layers(s.map(), &layers, [0, 0, 3, 2], corner.as_ref(), true);
+    let mut copy = copy.into_iter().next().unwrap();
+    let shape = |brush: &Brush| {
+        let mask = brush.mask.as_ref().unwrap();
+        let [_, _, w, h] = mask.area;
+        let row = |y| (0..w).map(move |x| mask.contains(x, y) as u8);
+        (0..h).map(|y| row(y).collect()).collect::<Vec<Vec<u8>>>()
+    };
+    assert_eq!(shape(&copy), [[1, 1, 1], [1, 0, 0]]);
+    copy.rotate_cw();
+    assert_eq!(shape(&copy), [[1, 1], [0, 1], [0, 1]]);
+    copy.flip_x();
+    assert_eq!(shape(&copy), [[1, 1], [1, 0], [1, 0]]);
+    assert_eq!(copy.tiles.get(1, 1).unwrap().index, 0);
+    paint(
+        &mut s,
+        GAME,
+        Some(&brush(3)),
+        [10, 0, 2, 3],
+        Rules::default(),
+    );
+    paint(&mut s, GAME, Some(&copy), [10, 0, 2, 3], Rules::default());
+    let placed = |s: &Session| [0, 1, 2].map(|y| [index(s, 10, y), index(s, 11, y)]);
+    assert_eq!(placed(&s), [[1, 1], [1, 3], [1, 3]]);
+    // Filling a shape keeps what is around it, also when it is cleared.
+    paint_inside(
+        &mut s,
+        GAME,
+        None,
+        [10, 0, 2, 3],
+        Rules::default(),
+        |x, y| x - 10 == y,
+    );
+    assert_eq!(placed(&s), [[0, 1], [1, 0], [1, 3]]);
 }
