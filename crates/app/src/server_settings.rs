@@ -36,6 +36,8 @@ struct Suggestions {
     forced: bool,
     /// Closed until something else is typed
     closed: bool,
+    /// Where the cursor was. The input forgets it once the mouse is pressed on a suggestion.
+    cursor: usize,
     /// Where they were shown in the last frame
     area: Option<Rect>,
 }
@@ -227,8 +229,10 @@ impl Editor {
         }
 
         // What belongs at the cursor, or what is wrong
-        let cursor = output.cursor_range.map_or(0, |c| c.primary.index);
-        let cursor = byte_offset(&state.input, cursor);
+        if let Some(range) = output.cursor_range {
+            state.suggestions.cursor = range.primary.index;
+        }
+        let cursor = byte_offset(&state.input, state.suggestions.cursor);
         let line = Line::parse(&state.input);
         let hint = area.cut_top(ROW);
         if !state.input.is_empty() {
@@ -293,8 +297,7 @@ impl Editor {
                                 let name = text(3.0, word.text, Color32::WHITE);
                                 let after = name.right() - rect.left() + 10.0;
                                 text(after.max(150.0), word.help, Color32::GRAY);
-                                // The input loses the keyboard before the button is released.
-                                if response.is_pointer_button_down_on() {
+                                if response.clicked() {
                                     accepted = Some(i);
                                 }
                             }
