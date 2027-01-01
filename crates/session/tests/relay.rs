@@ -51,6 +51,7 @@ fn join(relay: &Relay, code: &str, password: &str, resume: Option<Resume>) -> Cl
         name: "guest".into(),
         password: password.into(),
         host_token: None,
+        udp: false,
     };
     let address = format!("127.0.0.1:{}/{code}", relay.port());
     Client::connect(address, login, resume, || {})
@@ -155,6 +156,7 @@ fn joining_without_a_code_explains_what_is_missing() {
         name: "guest".into(),
         password: String::new(),
         host_token: None,
+        udp: false,
     };
     let address = format!("127.0.0.1:{}", relay.port());
     assert_eq!(split_invite(&address).1, None);

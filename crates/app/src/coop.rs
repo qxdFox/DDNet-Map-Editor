@@ -238,6 +238,7 @@ impl Editor {
             name: self.settings.coop_name.clone(),
             password: self.coop_form.password.clone(),
             host_token: host.as_ref().map(Server::host_token),
+            udp: self.settings.use_udp,
         };
         let ctx = self.ctx.clone();
         self.coop = Some(Coop {
@@ -325,6 +326,9 @@ impl Editor {
                 self.coop_form.tries_key = self.settings.use_relay;
                 server.set_guest_access(self.coop_form.guests_can_edit);
                 server.set_locked(self.coop_form.locked);
+                if self.settings.use_udp {
+                    server.use_udp();
+                }
                 let address = format!("127.0.0.1:{}", server.port());
                 self.start_history(server.history());
                 // From here on, edits are collected for the server.

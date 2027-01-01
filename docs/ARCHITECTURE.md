@@ -80,6 +80,12 @@ their own version number, `HISTORY_FORMAT`.
 Tests can make a connection slower with the feature `fake-ping` of the `session` crate, which delays both
 directions unevenly. Only the tests of that crate turn it on, so it is not in the editor.
 
+While testing together, steps and inputs also go over UDP ([udp.rs](../crates/session/src/udp.rs)). There is no
+switching between the two: TCP still has everything, each datagram repeats the last few steps or inputs, and
+whatever arrives first counts. So lost packets hold up nothing, and blocked UDP changes nothing. Datagrams
+have keys of their own from the same exchange. The relay passes them on like the rest and only replaces the
+number in front, which tells it whose they are.
+
 Messages are compressed `postcard` structures over TCP
 ([net.rs](../crates/session/src/net.rs)). Equal tiles in a row are sent
 once with their number ([runs.rs](../crates/ddmap/src/runs.rs)), as big maps have over 250 million. There is no compatibility between versions yet.

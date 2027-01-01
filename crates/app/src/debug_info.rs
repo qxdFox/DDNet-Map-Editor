@@ -173,8 +173,9 @@ impl Editor {
         if let Some(coop) = self.coop.as_ref().filter(|c| c.is_connected()) {
             let ping = coop.client.latency().unwrap_or_default();
             lines.push(format!(
-                "Coop: {} people, ping {ping} ms",
-                coop.peers.len() + 1
+                "Coop: {} people, ping {ping} ms{}",
+                coop.peers.len() + 1,
+                if coop.client.uses_udp() { ", UDP" } else { "" }
             ));
         }
         lines

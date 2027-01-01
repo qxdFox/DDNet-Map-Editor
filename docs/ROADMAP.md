@@ -17,11 +17,7 @@ Done:
 - `crates/app/src/play.rs`: tees, the hook line, emotes, a free camera and keys for testing. The
   console is in `console.rs` and also works while editing.
 - `crates/session/src/arena.rs` and `crates/app/src/play/together.rs`: testing together in coop
-
-Still missing:
-
-- Perhaps a UDP channel for testing in coop. One lost packet of the TCP connection holds up all others,
-  which only matters for bad connections. The host would have to forward the port for UDP as well.
+- `crates/session/src/udp.rs`: steps and inputs of that also go over UDP, so that lost packets do not hold it up
 
 Not needed: skins, scoreboard, kill messages and other things that only make the game look nicer.
 

@@ -69,6 +69,13 @@ fn access(ui: &mut Ui, guests_can_edit: &mut bool, locked: &mut bool) -> bool {
     .inner
 }
 
+/// Both sides have to want it.
+fn udp(ui: &mut Ui, is_used: &mut bool, tooltip: &str) {
+    if checkbox(ui, is_used, "Test over UDP").hovered() {
+        set_tooltip(ui.ctx(), tooltip);
+    }
+}
+
 impl Editor {
     pub fn coop_window(&mut self) {
         self.load_relay_key();
@@ -130,6 +137,10 @@ impl Editor {
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let ready = !form.address.trim().is_empty();
             ui.add_space(3.0);
+            let tooltip =
+                "Makes testing smoother on bad connections, if the host has it on as well.";
+            udp(ui, &mut settings.use_udp, tooltip);
+            ui.add_space(3.0);
             let button = ("Join", Look::enabled(ready), "Opens the map in a new tab.");
             let clicked = button_row(ui, ROW, "start", &[button]).is_some();
             join = ready && (clicked || enter);
@@ -177,6 +188,13 @@ impl Editor {
             }
             ui.add_space(3.0);
             access(ui, &mut form.guests_can_edit, &mut form.locked);
+            let tooltip = match relayed {
+                true => "Makes testing smoother on bad connections. TCP is still used as well.",
+                false => {
+                    "Makes testing smoother on bad connections. Forward the port for UDP as well."
+                }
+            };
+            udp(ui, &mut settings.use_udp, tooltip);
             let needed = [
                 &settings.relay_address,
                 &form.relay_password,
@@ -340,12 +358,13 @@ impl Coop {
         };
         text(ui, rect, Align2::LEFT_CENTER, &state, white);
         if let Some(latency) = self.client.latency().filter(|_| self.server.is_none()) {
-            let ping = rect.cut_right(40.0);
+            let way = if self.client.uses_udp() { "UDP " } else { "" };
+            let ping = rect.cut_right(if way.is_empty() { 40.0 } else { 62.0 });
             text(
                 ui,
                 ping,
                 Align2::RIGHT_CENTER,
-                &format!("{latency} ms"),
+                &format!("{way}{latency} ms"),
                 weak,
             );
         }

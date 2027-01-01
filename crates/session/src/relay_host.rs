@@ -202,8 +202,13 @@ impl Shared {
                         std::io::Result::Ok(stream)
                     };
                     let Ok(mut stream) = connect() else { return };
-                    if matches!(read_reply(&mut stream), Ok(Reply::Ready)) {
-                        shared.accept.admit(stream, Origin::Relayed(origin));
+                    if let Ok(Reply::Ready(number)) = read_reply(&mut stream) {
+                        // An old relay does not pass on datagrams.
+                        let way = match number.0 {
+                            None | Some(0) => Way::None,
+                            Some(number) => Way::Relay(number, relay),
+                        };
+                        shared.accept.admit(stream, Origin::Relayed(origin), way);
                     }
                 });
             }

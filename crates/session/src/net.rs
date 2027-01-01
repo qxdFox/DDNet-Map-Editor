@@ -2,7 +2,7 @@
 //!
 //! [`Server`] owns its own copy of the map and defines the order of all operations. Everyone,
 //! including the person hosting, is a [`Client`] of it. Connections are encrypted, see `secure.rs`.
-//! They can also go through a relay, see `relay.rs`.
+//! They can also go through a relay, see `relay.rs`. Tests of the map use UDP as well, see `udp.rs`.
 
 use crate::Op;
 pub use crate::arena::Players;
@@ -10,9 +10,10 @@ use crate::arena::{Arena, TICK};
 use crate::history::History;
 use crate::relay::{self, split_invite};
 use crate::relay_host::{RelayHost, RelayLogin, RelayStatus};
-use crate::secure::{Exchange, Opener, Sealer, read_exactly};
+use crate::secure::{DatagramKeys, Exchange, Opener, Sealer, read_exactly};
 use crate::session::{CLIENT_SHIFT, highest_id};
 use crate::shapes::Shape;
+use crate::udp::{self, Counted, FromGuest, Inputs, Lane, Merge, Post, Recent, Route};
 use ddmap::{Id, Map, Tiles};
 use physics::{Act, Input, SEEN_INTERVAL, Seen, Step};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -23,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -83,6 +84,9 @@ pub struct Login {
     pub password: String,
     /// Set by the hosting editor, which already has the map.
     pub host_token: Option<u64>,
+    /// Whether to try UDP for testing the map. The host has to do the same.
+    #[serde(skip)]
+    pub udp: bool,
 }
 
 /// Who somebody was before the connection was lost
@@ -494,6 +498,14 @@ enum Event {
         resume: Option<Resume>,
         stream: TcpStream,
         sealer: Sealer,
+        lane: Option<Arc<Lane>>,
+    },
+    /// Over UDP
+    Inputs {
+        client: u32,
+        joins: u32,
+        first: u32,
+        inputs: Vec<(i32, [Input; 2])>,
     },
     Message {
         client: u32,
@@ -548,6 +560,7 @@ pub struct Server {
     /// Goes last, as the others hear about the end of the session through it.
     places: Arc<AtomicU32>,
     relay: Option<RelayHost>,
+    udp: Arc<OnceLock<Arc<Post>>>,
 }
 
 impl Server {
@@ -605,6 +618,7 @@ impl Server {
                 waiting: BTreeMap::new(),
                 host_token,
                 arena: None,
+                recent: Recent::default(),
                 ticks,
             }
             .run(receiver)
@@ -616,7 +630,9 @@ impl Server {
             connections: AtomicUsize::new(0),
             next_client: next_client.clone(),
             places: places.clone(),
+            udp: Arc::default(),
         });
+        let udp = accept.udp.clone();
         let accepting = accept.clone();
         std::thread::spawn(move || accepting.run(listener));
         let server = Self {
@@ -629,8 +645,19 @@ impl Server {
             next_client,
             places,
             relay: None,
+            udp,
         };
         Ok((server, accept))
+    }
+
+    /// Also uses UDP for testing the map from now on, on the port with the same number. Who cannot
+    /// be reached that way does not notice it.
+    pub fn use_udp(&self) {
+        let address = match self.relay {
+            Some(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+            None => self.address,
+        };
+        self.udp.get_or_init(|| Post::open(address));
     }
 
     /// Everything that has happened, which stays when the server is gone
@@ -702,6 +729,9 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
         let _ = self.events.send(Event::Stop);
+        if let Some(post) = self.udp.get() {
+            post.stop();
+        }
         // Wakes up the thread that waits for connections, so it notices and frees the port.
         let _ = TcpStream::connect_timeout(
             &([127, 0, 0, 1], self.port()).into(),
@@ -721,9 +751,59 @@ pub(crate) struct Accept {
     connections: AtomicUsize,
     next_client: Arc<AtomicU32>,
     places: Arc<AtomicU32>,
+    udp: Arc<OnceLock<Arc<Post>>>,
+}
+
+/// How a guest is reached over UDP
+#[derive(Clone, Copy)]
+pub(crate) enum Way {
+    None,
+    Direct(IpAddr),
+    /// With the number that the relay knows this guest by
+    Relay(u64, SocketAddr),
 }
 
 impl Accept {
+    /// The UDP connection of a guest who has logged in
+    fn open_lane(&self, client: u32, way: Way, keys: DatagramKeys) -> Option<Arc<Lane>> {
+        let post = self.udp.get()?;
+        let route = match way {
+            Way::None => return None,
+            Way::Direct(from) => Route {
+                id: keys.id,
+                from,
+                peer: None,
+            },
+            Way::Relay(id, relay) => Route {
+                id,
+                from: relay.ip(),
+                peer: Some(relay),
+            },
+        };
+        // The relay has to know where the host is.
+        let hello = postcard::to_stdvec(&udp::FromHost::Hello).ok()?;
+        let greets = route.peer.is_some();
+        let greeting = greets.then(|| Box::new(move || hello.clone()) as Box<_>);
+        let events = self.events.clone();
+        let receive = move |lane: &Lane, content: &[u8]| match postcard::from_bytes(content) {
+            Ok(FromGuest::Ping(time)) => lane.send(&udp::FromHost::Pong(time)),
+            Ok(FromGuest::Inputs {
+                joins,
+                first,
+                inputs,
+            }) => {
+                let _ = events.send(Event::Inputs {
+                    client,
+                    joins,
+                    first,
+                    inputs,
+                });
+            }
+            Err(_) => {}
+        };
+        Some(post.add(route, keys, greeting, receive))
+    }
+
     /// Tells how many guests the relay lets in, if it says so. The host is not one of them.
     pub fn set_max_guests(&self, guests: Option<u32>) {
         let places = guests.map_or(0, |n| n.saturating_add(1).min(MAX_CLIENTS as u32));
@@ -740,22 +820,30 @@ impl Accept {
                 continue;
             };
             let address = stream.peer_addr().map(|a| a.ip());
-            let origin = Origin::Address(address.unwrap_or(Ipv4Addr::UNSPECIFIED.into()));
+            let address = address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+            let origin = Origin::Address(address);
+            let way = Way::Direct(address);
             let shared = self.clone();
-            std::thread::spawn(move || shared.admit(stream, origin));
+            std::thread::spawn(move || shared.admit(stream, origin, way));
         }
     }
 
     /// Lets somebody log in and receives their messages until they leave.
-    pub(crate) fn admit(&self, stream: TcpStream, origin: Origin) {
+    pub(crate) fn admit(&self, stream: TcpStream, origin: Origin, way: Way) {
         if self.connections.fetch_add(1, Ordering::Relaxed) < MAX_CONNECTIONS {
             let client = self.next_client.fetch_add(1, Ordering::Relaxed);
-            let _ = self.serve(client, stream, origin);
+            let _ = self.serve(client, stream, origin, way);
         }
         self.connections.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn serve(&self, client: u32, mut stream: TcpStream, origin: Origin) -> io::Result<()> {
+    fn serve(
+        &self,
+        client: u32,
+        mut stream: TcpStream,
+        origin: Origin,
+        way: Way,
+    ) -> io::Result<()> {
         configure(&stream)?;
         stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
         let opening = read_plain(&mut stream)?;
@@ -769,7 +857,7 @@ impl Accept {
         let theirs = opening.map_err(|_| invalid("message is malformed"))?.5;
         let (exchange, own) = Exchange::start(&self.password, true);
         send_plain(&mut stream, &Answer::Key(own))?;
-        let (mut sealer, mut opener) = exchange.finish(&theirs, PROTOCOL)?;
+        let (mut sealer, mut opener, keys) = exchange.finish_with_datagrams(&theirs, PROTOCOL)?;
         let (login, resume) = match read_message(&mut stream, &mut opener, HELLO) {
             Ok(ToServer::Hello { login }) => (login, None),
             Ok(ToServer::Resume { login, resume }) => (login, Some(resume)),
@@ -781,13 +869,22 @@ impl Accept {
             _ => return Ok(()),
         };
         stream.set_read_timeout(Some(TIMEOUT))?;
+        let copy = stream.try_clone()?;
+        // The host itself is on the same computer.
+        let way = if login.host_token.is_some() {
+            Way::None
+        } else {
+            way
+        };
+        let lane = self.open_lane(client, way, keys);
         let _ = self.events.send(Event::Joined {
             client,
             origin,
             login,
             resume,
-            stream: stream.try_clone()?,
+            stream: copy,
             sealer,
+            lane: lane.clone(),
         });
         while let Ok(message) = read_message(&mut stream, &mut opener, FROM_CLIENT) {
             if self
@@ -799,6 +896,9 @@ impl Accept {
             }
         }
         let _ = self.events.send(Event::Left { client });
+        if let (Some(post), Some(lane)) = (self.udp.get(), lane) {
+            post.remove(&lane);
+        }
         Ok(())
     }
 }
@@ -841,6 +941,7 @@ struct Guest {
     ready: Arc<AtomicBool>,
     queue: SyncSender<Frame>,
     stream: TcpStream,
+    lane: Option<Arc<Lane>>,
 }
 
 impl Guest {
@@ -883,6 +984,17 @@ struct Member {
     origin: Origin,
     /// Milliseconds a message needs there and back
     latency: u32,
+    lane: Option<Arc<Lane>>,
+    inputs: Counted,
+    /// How many messages were sent for which [`udp::changes_game`] is true
+    changes: u32,
+}
+
+impl Member {
+    /// The UDP connection, if it works at the moment
+    fn lane(&self) -> Option<&Lane> {
+        self.lane.as_deref().filter(|l| l.works())
+    }
 }
 
 /// Somebody who has left, but may come back
@@ -914,6 +1026,8 @@ struct Room {
     host_token: u64,
     /// The game, while somebody tests the map
     arena: Option<Arena>,
+    /// Its last steps
+    recent: Recent,
     ticks: Sender<Event>,
 }
 
@@ -940,7 +1054,20 @@ impl Room {
                     resume,
                     stream,
                     sealer,
-                } => self.join((client, origin), login, resume, (stream, sealer)),
+                    lane,
+                } => self.join((client, origin), login, resume, (stream, sealer, lane)),
+                Event::Inputs {
+                    client,
+                    joins,
+                    first,
+                    inputs,
+                } => {
+                    let member = self.clients.get_mut(&client);
+                    let new = member.map(|m| m.inputs.new_ones(joins, first, inputs));
+                    for (tick, inputs) in new.into_iter().flatten() {
+                        self.play_input(client, tick, inputs);
+                    }
+                }
                 Event::Message { client, message } if self.clients.contains_key(&client) => {
                     match message {
                         // Edits of the map from before have nothing to do with this one.
@@ -997,13 +1124,17 @@ impl Room {
                                 self.broadcast(None, &ToClient::Chat { client, text });
                             }
                         }
-                        ToServer::PlayJoin { at, start } => self.join_test(client, at, start),
+                        ToServer::PlayJoin { at, start } => {
+                            if let Some(member) = self.clients.get_mut(&client) {
+                                member.inputs.join();
+                            }
+                            self.join_test(client, at, start);
+                        }
                         ToServer::PlayLeave => self.leave_test(client),
                         ToServer::PlayInput { tick, inputs } => {
-                            let arena = self.arena.as_mut();
-                            let early = arena.and_then(|a| a.input(client, tick, inputs));
-                            if let Some(early) = early {
-                                self.send_early(client, &early);
+                            let member = self.clients.get_mut(&client);
+                            if member.is_some_and(|m| m.inputs.is_new()) {
+                                self.play_input(client, tick, inputs);
                             }
                         }
                         ToServer::PlayAct { is_dummy, act } => {
@@ -1083,7 +1214,7 @@ impl Room {
         (client, origin): (u32, Origin),
         login: Login,
         resume: Option<Resume>,
-        (stream, mut sealer): (TcpStream, Sealer),
+        (stream, mut sealer, lane): (TcpStream, Sealer, Option<Arc<Lane>>),
     ) {
         let is_host = login.host_token == Some(self.host_token);
         // The client number from before the connection was lost
@@ -1136,6 +1267,7 @@ impl Room {
             ready,
             queue,
             stream,
+            lane,
         };
         if waits {
             guest.send(&ToClient::Waiting);
@@ -1160,6 +1292,7 @@ impl Room {
             ready,
             queue,
             stream,
+            lane,
         } = guest;
         let known = previous.and_then(|p| self.departed.get(&p));
         let applied = known.map_or(0, |d| d.applied);
@@ -1214,6 +1347,9 @@ impl Room {
                 is_host,
                 origin,
                 latency: 0,
+                lane,
+                inputs: Counted::default(),
+                changes: 0,
             },
         );
         if let Some(testers) = self.arena.as_ref().map(Arena::players) {
@@ -1239,6 +1375,7 @@ impl Room {
             };
             member.ready.store(false, Ordering::Relaxed);
             let frame = Frame::Welcome(Box::new(message));
+            member.changes += 1;
             if member.queue.try_send(frame).is_err() {
                 lost.push(*client);
             }
@@ -1278,6 +1415,7 @@ impl Room {
 
     fn join_test(&mut self, client: u32, at: [f32; 2], start: Option<[f32; 2]>) {
         if self.arena.is_none() {
+            self.recent = Recent::default();
             self.arena = Arena::new(&self.map, random_token(), at);
             if let Some(arena) = &self.arena {
                 let (running, events) = (Arc::downgrade(&arena.running), self.ticks.clone());
@@ -1313,6 +1451,13 @@ impl Room {
         self.broadcast(None, &ToClient::Testers(testers.unwrap_or_default()));
     }
 
+    fn play_input(&mut self, client: u32, tick: i32, inputs: [Input; 2]) {
+        let arena = self.arena.as_mut();
+        if let Some(early) = arena.and_then(|a| a.input(client, tick, inputs)) {
+            self.send_early(client, &early);
+        }
+    }
+
     /// Tells the others in the game what somebody will do.
     fn send_early(&self, from: u32, message: &ToClient) {
         let Some((arena, Ok(frame))) = self.arena.as_ref().map(|a| (a, encode(message))) else {
@@ -1324,6 +1469,23 @@ impl Room {
             member.filter(|_| id != from)
         }) {
             // Without it, they only predict a bit worse.
+            if let (
+                Some(lane),
+                ToClient::Early {
+                    place,
+                    tick,
+                    inputs,
+                },
+            ) = (member.lane(), message)
+            {
+                let (place, tick, inputs) = (*place, *tick, *inputs);
+                lane.send(&udp::FromHost::Early {
+                    place,
+                    tick,
+                    inputs,
+                });
+                continue;
+            }
             let _ = member.queue.try_send(Frame::Encoded(frame.clone()));
         }
     }
@@ -1360,16 +1522,27 @@ impl Room {
             }
         }
         let mut lost = vec![];
+        steps.iter().for_each(|s| self.recent.push(s.clone()));
         let steps = steps.into_iter().map(ToClient::Step);
         for message in change.into_iter().chain(steps) {
             let Ok(frame) = encode(&message).map(Arc::new) else {
                 continue;
             };
             for client in &clients {
-                let member = self.clients.get(client);
-                let sent = member.map(|m| m.queue.try_send(Frame::Encoded(frame.clone())));
+                let member = self.clients.get_mut(client);
+                let sent = member.map(|m| {
+                    m.changes += udp::changes_game(&message) as u32;
+                    m.queue.try_send(Frame::Encoded(frame.clone()))
+                });
                 if sent.is_none_or(|s| s.is_err()) {
                     lost.push(*client);
+                }
+            }
+        }
+        for member in clients.iter().filter_map(|id| self.clients.get(id)) {
+            if let Some(lane) = member.lane() {
+                if let Some(steps) = self.recent.message(member.changes) {
+                    lane.send(&steps);
                 }
             }
         }
@@ -1405,12 +1578,13 @@ impl Room {
 
     /// Sends something to a single client.
     fn send(&mut self, client: u32, message: &ToClient) {
-        let Some(member) = self.clients.get(&client) else {
+        let Some(member) = self.clients.get_mut(&client) else {
             return;
         };
         let Ok(frame) = encode(message) else { return };
         let frame = Frame::Encoded(Arc::new(frame));
         let sent = member.queue.try_send(frame).is_ok();
+        member.changes += (sent && udp::changes_game(message)) as u32;
         // Without the answer to an edit, their map would stay different.
         if !sent && matches!(message, ToClient::Denied { .. }) {
             self.leave(client);
@@ -1468,6 +1642,9 @@ struct Link {
     start: Instant,
     /// `u32::MAX` until it is known
     latency: AtomicU32,
+    /// It ends together with the connection.
+    lane: OnceLock<Weak<Lane>>,
+    inputs: Mutex<Inputs>,
     #[cfg(feature = "fake-ping")]
     fake_ping: AtomicU32,
 }
@@ -1479,6 +1656,29 @@ impl Link {
 
     fn latency(&self) -> Option<u32> {
         Some(self.latency.load(Ordering::Relaxed)).filter(|l| *l != u32::MAX)
+    }
+
+    fn lane(&self) -> Option<Arc<Lane>> {
+        self.lane.get()?.upgrade()
+    }
+
+    fn uses_udp(&self) -> bool {
+        self.lane().is_some_and(|l| l.works())
+    }
+
+    /// What is urgent goes over UDP as well.
+    fn hurry(&self, message: &ToServer) {
+        let mut inputs = self.inputs.lock().unwrap();
+        match message {
+            ToServer::PlayJoin { .. } => inputs.join(),
+            ToServer::PlayInput { tick, inputs: new } => {
+                let message = inputs.push(*tick, *new);
+                if let Some(lane) = self.lane() {
+                    lane.send(&message);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// How long to hold back a message: half of the fake ping, as this happens in both
@@ -1567,6 +1767,7 @@ impl Client {
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let password = login.password.clone();
+        let udp = login.udp && login.host_token.is_none();
         let hello = match resume {
             None => ToServer::Hello { login },
             Some(resume) => ToServer::Resume { login, resume },
@@ -1578,22 +1779,24 @@ impl Client {
         let link = Arc::new(Link {
             start: Instant::now(),
             latency: AtomicU32::new(u32::MAX),
+            lane: OnceLock::new(),
+            inputs: Mutex::default(),
             #[cfg(feature = "fake-ping")]
             fake_ping: AtomicU32::new(0),
         });
         let (arrivals, arrived) = channel::<(Instant, Result<ToClient, Ended>)>();
-        let reader_link = link.clone();
+        let (reader_link, ended) = (link.clone(), arrivals.clone());
         std::thread::spawn(move || {
             let result = run_client(
                 &address,
-                (hello, password),
+                (hello, password, udp),
                 outgoing,
                 &shared,
                 reader_link,
-                |message| arrivals.send((Instant::now(), Ok(message))).is_ok(),
+                move |message| arrivals.send((Instant::now(), Ok(message))).is_ok(),
             );
             if let Err(e) = result {
-                let _ = arrivals.send((Instant::now(), Err(e)));
+                let _ = ended.send((Instant::now(), Err(e)));
             }
         });
         let shared_link = link.clone();
@@ -1602,8 +1805,11 @@ impl Client {
                 let due = time + shared_link.delay();
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 if let Ok(ToClient::Pong(sent)) = message {
-                    let latency = shared_link.millis().saturating_sub(sent);
-                    shared_link.latency.store(latency, Ordering::Relaxed);
+                    // The ping over UDP is the one that matters while testing.
+                    if !shared_link.uses_udp() {
+                        let latency = shared_link.millis().saturating_sub(sent);
+                        shared_link.latency.store(latency, Ordering::Relaxed);
+                    }
                     continue;
                 }
                 if events.send(message).is_err() {
@@ -1625,6 +1831,11 @@ impl Client {
         self.link.latency()
     }
 
+    /// Whether UDP works at the moment
+    pub fn uses_udp(&self) -> bool {
+        self.link.uses_udp()
+    }
+
     /// The time for [`ToServer::Cursor`]
     pub fn millis(&self) -> u32 {
         self.link.millis()
@@ -1638,6 +1849,7 @@ impl Client {
 
     pub fn send(&self, message: ToServer) {
         if let Some(sender) = &self.sender {
+            self.link.hurry(&message);
             let _ = sender.send(message);
         }
     }
@@ -1700,11 +1912,11 @@ pub(crate) fn open_stream(address: &str, port: u16) -> Result<TcpStream, Ended> 
 
 fn run_client(
     address: &str,
-    (hello, password): (ToServer, String),
+    (hello, password, udp): (ToServer, String, bool),
     outgoing: Receiver<ToServer>,
     shared: &Mutex<Option<TcpStream>>,
     link: Arc<Link>,
-    deliver: impl Fn(ToClient) -> bool,
+    deliver: impl Fn(ToClient) -> bool + Send + Sync + 'static,
 ) -> Result<(), Ended> {
     let (address, code) = split_invite(address);
     let port = match code {
@@ -1713,8 +1925,9 @@ fn run_client(
     };
     let mut stream = open_stream(address, port)?;
     *shared.lock().unwrap() = Some(stream.try_clone().map_err(lost)?);
-    if let Some(code) = code {
-        relay::join(&mut stream, &code)?;
+    let mut number = None;
+    if let Some(code) = &code {
+        number = relay::join(&mut stream, code)?;
     }
     let (exchange, own) = Exchange::start(&password, false);
     let opening: Opening = (0, PROTOCOL, String::new(), String::new(), None, own);
@@ -1725,10 +1938,20 @@ fn run_client(
         Ok(Answer::Rejected(reason)) => return Err(Ended::Refused(reason)),
         Err(_) => return Err(lost(invalid("message is malformed"))),
     };
-    let (mut sealer, mut opener) = exchange.finish(&theirs, PROTOCOL).map_err(lost)?;
+    let finished = exchange.finish_with_datagrams(&theirs, PROTOCOL);
+    let (mut sealer, mut opener, keys) = finished.map_err(lost)?;
     let hello = encode(&hello).map_err(lost)?;
     stream.write_all(&sealer.seal(&hello)).map_err(lost)?;
 
+    let steps = Arc::new((Mutex::new(Merge::default()), deliver));
+    // An old relay does not pass on datagrams.
+    let id = if code.is_some() {
+        number
+    } else {
+        Some(keys.id)
+    };
+    let post = id.filter(|_| udp).zip(stream.peer_addr().ok());
+    let post = post.map(|(id, peer)| open_lane(id, peer, keys, &link, steps.clone()));
     let mut writer = stream.try_clone().map_err(lost)?;
     std::thread::spawn(move || {
         write_messages(&mut writer, &mut sealer, &outgoing, &link);
@@ -1747,7 +1970,9 @@ fn run_client(
                     // Preparing the map can take longer than anything after it.
                     let _ = stream.set_read_timeout(Some(SILENCE));
                 }
-                if !deliver(message) {
+                let (merge, deliver) = &*steps;
+                let mut merge = merge.lock().unwrap();
+                if merge.is_new(&message) && !deliver(message) {
                     break Ok(());
                 }
             }
@@ -1761,7 +1986,74 @@ fn run_client(
         }
     };
     let _ = stream.shutdown(Shutdown::Both);
+    if let Some(post) = post {
+        post.stop();
+    }
     result
+}
+
+/// Starts to use UDP as a guest.
+fn open_lane<D: Fn(ToClient) -> bool + Send + Sync + 'static>(
+    id: u64,
+    peer: SocketAddr,
+    keys: DatagramKeys,
+    link: &Arc<Link>,
+    steps: Arc<(Mutex<Merge>, D)>,
+) -> Arc<Post> {
+    let post = Post::towards(peer);
+    let route = Route {
+        id,
+        from: peer.ip(),
+        peer: Some(peer),
+    };
+    let (start, shared) = (link.start, Arc::downgrade(link));
+    let ping = move || {
+        postcard::to_stdvec(&FromGuest::Ping(start.elapsed().as_millis() as u32))
+            .unwrap_or_default()
+    };
+    let receive = move |lane: &Lane, content: &[u8]| {
+        let (Some(link), Ok(message)) = (shared.upgrade(), postcard::from_bytes(content)) else {
+            return;
+        };
+        match message {
+            udp::FromHost::Hello => {}
+            udp::FromHost::Pong(sent) => {
+                let latency = link.millis().saturating_sub(sent);
+                link.latency.store(latency, Ordering::Relaxed);
+            }
+            udp::FromHost::Early {
+                place,
+                tick,
+                inputs,
+            } => {
+                let early = ToClient::Early {
+                    place,
+                    tick,
+                    inputs,
+                };
+                if early.is_valid() {
+                    (steps.1)(early);
+                }
+            }
+            udp::FromHost::Steps {
+                after,
+                steps: arrived,
+            } => {
+                let mut merge = steps.0.lock().unwrap();
+                for step in merge.next(after, arrived) {
+                    (steps.1)(ToClient::Step(step));
+                }
+                drop(merge);
+                let repeated = link.inputs.lock().unwrap().repeat();
+                if let Some(inputs) = repeated {
+                    lane.send(&inputs);
+                }
+            }
+        }
+    };
+    let lane = post.add(route, keys, Some(Box::new(ping)), receive);
+    let _ = link.lane.set(Arc::downgrade(&lane));
+    post
 }
 
 /// A chat message in one line, unless there is nothing in it

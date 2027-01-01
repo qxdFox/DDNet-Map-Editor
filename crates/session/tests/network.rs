@@ -13,6 +13,7 @@ fn login(name: &str, password: &str) -> Login {
         name: name.into(),
         password: password.into(),
         host_token: None,
+        udp: false,
     }
 }
 

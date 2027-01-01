@@ -38,15 +38,38 @@ impl Exchange {
 
     /// With different passwords, this gives keys that do not fit together.
     pub fn finish(self, message: &[u8], protocol: u32) -> io::Result<(Sealer, Opener)> {
+        let (sealer, opener, _) = self.finish_with_datagrams(message, protocol)?;
+        Ok((sealer, opener))
+    }
+
+    /// The same with other keys for what is sent besides the connection
+    pub fn finish_with_datagrams(
+        self,
+        message: &[u8],
+        protocol: u32,
+    ) -> io::Result<(Sealer, Opener, DatagramKeys)> {
         let invalid = |_| io::Error::new(io::ErrorKind::InvalidData, "key exchange failed");
         let secret = self.state.finish(message).map_err(invalid)?;
         let keys = Hkdf::<Sha256>::new(Some(b"DDNet Map Editor coop"), &secret);
-        let cipher = |from_server: bool| {
-            let mut key = Key::default();
-            let info = [&protocol.to_le_bytes()[..], &[from_server as u8]];
-            let result = keys.expand_multi_info(&info, &mut key);
+        let expand = |purpose: u8, key: &mut [u8]| {
+            let info = [&protocol.to_le_bytes()[..], &[purpose]];
+            let result = keys.expand_multi_info(&info, key);
             result.expect("the length is allowed");
+        };
+        let cipher_for = |purpose: u8| {
+            let mut key = Key::default();
+            expand(purpose, &mut key);
             ChaCha20Poly1305::new(&key)
+        };
+        let cipher = |from_server: bool| cipher_for(from_server as u8);
+        let mut id = [0; 8];
+        expand(4, &mut id);
+        let datagrams = DatagramKeys {
+            id: u64::from_le_bytes(id),
+            sealer: cipher_for(2 + self.is_server as u8),
+            opener: cipher_for(2 + !self.is_server as u8),
+            sent: 0,
+            next: 0,
         };
         let sealer = Sealer {
             cipher: cipher(self.is_server),
@@ -56,7 +79,54 @@ impl Exchange {
             cipher: cipher(!self.is_server),
             count: 0,
         };
-        Ok((sealer, opener))
+        Ok((sealer, opener, datagrams))
+    }
+}
+
+/// What a datagram needs besides its content
+pub const OVERHEAD: usize = COUNT + TAG;
+const COUNT: usize = 8;
+
+/// Encrypts datagrams in both directions. They can get lost, so each of them has its number.
+pub struct DatagramKeys {
+    /// The same on both sides
+    pub id: u64,
+    sealer: ChaCha20Poly1305,
+    opener: ChaCha20Poly1305,
+    sent: u64,
+    /// The lowest number that is accepted
+    next: u64,
+}
+
+impl DatagramKeys {
+    /// Count (u64), encrypted content, tag.
+    pub fn seal(&mut self, content: &[u8]) -> Vec<u8> {
+        let mut datagram = self.sent.to_le_bytes().to_vec();
+        datagram.extend(content);
+        let nonce = nonce(&mut self.sent);
+        let tag = self
+            .sealer
+            .encrypt_in_place_detached(&nonce, &[], &mut datagram[COUNT..])
+            .expect("datagrams are small");
+        datagram.extend(tag);
+        datagram
+    }
+
+    /// Returns nothing for everything that is not from the other side, or not newer than the last
+    /// one, so that nobody can repeat them.
+    pub fn open(&mut self, datagram: &[u8]) -> Option<Vec<u8>> {
+        let (count, content) = datagram.split_first_chunk::<COUNT>()?;
+        let (content, tag) = content.split_last_chunk::<TAG>()?;
+        let mut count = u64::from_le_bytes(*count);
+        if count < self.next || count == u64::MAX {
+            return None;
+        }
+        let mut content = content.to_vec();
+        self.opener
+            .decrypt_in_place_detached(&nonce(&mut count), &[], &mut content, tag.into())
+            .ok()?;
+        self.next = count;
+        Some(content)
     }
 }
 
@@ -192,6 +262,36 @@ mod tests {
         assert!(open(&mut from_a, &first).is_some());
         assert_eq!(open(&mut from_a, &first), None);
         assert!(open(&mut from_a, &second).is_some());
+    }
+
+    #[test]
+    fn datagrams_can_get_lost_but_not_be_repeated() {
+        let (a, to_host) = Exchange::start("secret", false);
+        let (b, to_guest) = Exchange::start("secret", true);
+        let (mut stream, _, mut a) = a.finish_with_datagrams(&to_guest, 1).unwrap();
+        let (_, _, mut b) = b.finish_with_datagrams(&to_host, 1).unwrap();
+        assert_eq!(a.id, b.id);
+        let [first, second, third] = [b"1", b"2", b"3"].map(|t| a.seal(t));
+        assert_eq!(second.len(), 1 + OVERHEAD);
+        assert_eq!(b.open(&second).unwrap(), b"2");
+        // Repeated, too late, and sent back
+        assert_eq!(
+            [b.open(&second), b.open(&first), a.open(&third)],
+            [const { None }; 3]
+        );
+        for i in 0..third.len() {
+            let mut changed = third.clone();
+            changed[i] ^= 1;
+            assert_eq!(b.open(&changed), None, "byte {i}");
+        }
+        assert_eq!(b.open(&third).unwrap(), b"3");
+        assert_eq!(a.open(&b.seal(b"back")).unwrap(), b"back");
+        assert_eq!(b.open(&stream.seal(b"text")), None);
+        assert!(
+            [0, 8, 23, 24, 100]
+                .iter()
+                .all(|n| b.open(&vec![0xff; *n]).is_none())
+        );
     }
 
     #[test]

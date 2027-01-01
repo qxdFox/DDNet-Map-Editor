@@ -227,8 +227,8 @@ In coop, everybody who tests the map plays together: you see, hook and hammer ea
 chat. Others can go on mapping meanwhile: you see their cursors, with names when you
 stand still, and what they change gets into the test. Those who go on mapping see the
 tees of those who test, with their hooks and shots. Changes of the ground count a moment later, at the same time for
-all testers, so that no tee jumps because of ping. It uses the same connection as mapping, so nobody has to forward
-another port. If the connection is lost, your test goes on alone.
+all testers, so that no tee jumps because of ping. It uses the same connection as mapping, and also UDP on
+the same port if that is possible. If the connection is lost, your test goes on alone.
 
 **Settings** in that menu, or **More settings > Testing** and **Prediction**, can show the hitboxes of pickups: a tee gets
 them when its middle is inside the circle. They can also show who has the strong hook (`cl_nameplates_strong`), and the
@@ -240,7 +240,7 @@ editor, and your DDNet files are never written. Ctrl + F in that window searches
 
 One person opens the map, clicks **Coop** and hosts it. The others enter that person's address and
 join. For connections over the internet, the host has to forward the port (TCP, 8404 unless
-changed). The others receive the map from the host. Everyone has their own undo history, which never reverts what
+changed, and for smoother tests also UDP). The others receive the map from the host. Everyone has their own undo history, which never reverts what
 somebody else has painted since.
 
 - Only the map that was shown when you started hosting is shared. Its tab has a green line. You can
@@ -273,6 +273,9 @@ somebody else has painted since.
   one of the relay. Hosting through a relay always needs a password, so that the relay cannot read the map.
   With **Remember**, the relay key is kept in the password store of your system: the Credential Manager of
   Windows, the keychain of macOS, or GNOME Keyring, KWallet and the like on Linux.
+- **Test over UDP** keeps testing together smooth when the connection loses packets. The host and the guest both
+  need it on, and a host without a relay has to forward the port for UDP as well. If UDP does not work, everything
+  goes over TCP as before. Guests see **UDP** next to their ping when it works.
 - Everybody needs the same version of the editor.
 - The map is saved wherever somebody saves it. The session ends when the host leaves.
 - When the connection breaks, the editor joins again by itself. You can go on editing meanwhile, and the

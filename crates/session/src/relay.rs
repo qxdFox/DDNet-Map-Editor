@@ -9,11 +9,12 @@
 
 use crate::net::*;
 use crate::secure::{Exchange, Opener, Sealer};
+use crate::udp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -45,6 +46,8 @@ const MAX_EXTRA: usize = 256;
 /// No vowels, 0, 1, I or O: nothing to mix up, and no words
 const LETTERS: &[u8] = b"23456789BCDFGHJKLMNPQRSTVWXZ";
 const CODE_LENGTH: usize = 6;
+/// Datagrams that would have to wait longer are left out, as they also come over TCP.
+const MAX_WAIT: Duration = Duration::from_millis(40);
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
@@ -70,8 +73,8 @@ pub(crate) enum Reply {
     Rejected(String),
     /// Trying again may help.
     Unavailable(String),
-    /// From now on, everything goes to the other side.
-    Ready,
+    /// From now on, everything goes to the other side. The number is for doing the same over UDP.
+    Ready(Added<u64>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,7 +92,7 @@ pub(crate) enum ToHost {
     Created {
         code: String,
         token: u64,
-        max_guests: Added,
+        max_guests: Added<u32>,
     },
     Unavailable(String),
     /// `origin` is the same for everybody with the same address, without giving it away.
@@ -100,20 +103,20 @@ pub(crate) enum ToHost {
     Ping,
 }
 
-/// A number at the end of a message that older versions do not send, and ignore when they get it.
+/// A number at the end of a message, or 0 for none, that older versions do not send, and ignore when they get it.
 /// This way, it does not need another [`VERSION`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Added(pub Option<u32>);
+pub(crate) struct Added<T>(pub Option<T>);
 
-impl Serialize for Added {
+impl<T: Serialize + Copy + Default> Serialize for Added<T> {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         self.0.unwrap_or_default().serialize(to)
     }
 }
 
-impl<'de> Deserialize<'de> for Added {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Added<T> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        Ok(Self(u32::deserialize(from).ok()))
+        Ok(Self(T::deserialize(from).ok()))
     }
 }
 
@@ -131,12 +134,16 @@ pub(crate) fn read_reply(stream: &mut TcpStream) -> Result<Reply, Ended> {
     }
 }
 
-/// Asks the relay for the host. Afterwards, the stream is connected to it.
-pub(crate) fn join(stream: &mut TcpStream, code: &str) -> Result<(), Ended> {
+/// Asks the relay for the host. Afterwards, the stream is connected to it. Returns the number for
+/// UDP, if the relay can do that.
+pub(crate) fn join(stream: &mut TcpStream, code: &str) -> Result<Option<u64>, Ended> {
     let code = code.to_owned();
     send_request(stream, Request::Join { code })
         .map_err(|e| Ended::Lost(format!("Connection lost: {e}")))?;
-    read_reply(stream).map(|_| ())
+    match read_reply(stream)? {
+        Reply::Ready(number) => Ok(number.0.filter(|n| *n != 0)),
+        _ => Err(Ended::Refused("This is not a relay.".into())),
+    }
 }
 
 /// Splits "address/code", which is how others join through a relay.
@@ -208,6 +215,7 @@ pub struct Relay {
     address: SocketAddr,
     shared: Arc<Shared>,
     listening: Option<JoinHandle<()>>,
+    passing: Option<JoinHandle<()>>,
 }
 
 struct Shared {
@@ -221,8 +229,22 @@ struct Shared {
     /// Makes it impossible to find out addresses by trying all of them.
     secret: [u64; 4],
     pace: Pace,
+    /// Missing if the port is not free for UDP
+    udp: Option<UdpSocket>,
+    /// By their own number
+    lanes: Mutex<HashMap<u64, RelayLane>>,
     stopping: AtomicBool,
     log: Box<dyn Fn(String) + Send + Sync>,
+}
+
+/// One side of a UDP connection. The content is encrypted between the guest and the host.
+struct RelayLane {
+    /// Where its TCP connection comes from, so that nobody else can use it
+    from: IpAddr,
+    /// Known once something has arrived
+    address: Option<SocketAddr>,
+    /// The number of the other side
+    other: u64,
 }
 
 /// A session of a host
@@ -270,6 +292,24 @@ impl Drop for Visit<'_> {
     }
 }
 
+/// The UDP connections of a guest and the host, if that is possible
+struct Lanes<'a>(&'a Shared, Option<[u64; 2]>);
+
+impl Lanes<'_> {
+    fn numbers(&self) -> Option<[u64; 2]> {
+        self.1
+    }
+}
+
+impl Drop for Lanes<'_> {
+    fn drop(&mut self) {
+        let mut lanes = lock(&self.0.lanes);
+        for number in self.1.iter().flatten() {
+            lanes.remove(number);
+        }
+    }
+}
+
 struct Login<'a>(&'a Shared, IpAddr);
 
 impl Drop for Login<'_> {
@@ -285,6 +325,20 @@ struct Pace {
 }
 
 impl Pace {
+    /// Whether there is room for something that is not worth waiting for
+    fn try_take(&self, bytes: usize) -> bool {
+        if self.bytes_per_second == 0.0 {
+            return true;
+        }
+        let now = Instant::now();
+        let mut next = lock(&self.next);
+        if *next > now + MAX_WAIT {
+            return false;
+        }
+        *next = (*next).max(now) + Duration::from_secs_f64(bytes as f64 / self.bytes_per_second);
+        true
+    }
+
     fn wait(&self, bytes: usize) {
         if self.bytes_per_second == 0.0 {
             return;
@@ -324,7 +378,16 @@ impl Relay {
         }
         let listener = TcpListener::bind((config.address, config.port))?;
         let address = listener.local_addr()?;
+        let udp = UdpSocket::bind(address).and_then(|socket| {
+            socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+            Ok(socket)
+        });
+        if let Err(e) = &udp {
+            log(format!("UDP is not possible, so only TCP is used: {e}"));
+        }
         let shared = Arc::new(Shared {
+            udp: udp.ok(),
+            lanes: Mutex::default(),
             pace: Pace {
                 bytes_per_second: config.max_megabits as f64 * 1e6 / 8.0,
                 next: Mutex::new(Instant::now()),
@@ -337,12 +400,15 @@ impl Relay {
             stopping: AtomicBool::new(false),
             log: Box::new(log),
         });
+        let passing = shared.clone();
+        let passing = std::thread::spawn(move || passing.pass_datagrams());
         let accepting = shared.clone();
         let listening = std::thread::spawn(move || accepting.run(listener));
         Ok(Self {
             address,
             shared,
             listening: Some(listening),
+            passing: Some(passing),
         })
     }
 
@@ -366,6 +432,9 @@ impl Drop for Relay {
         if let Some(listening) = self.listening.take().filter(|_| woken) {
             let _ = listening.join();
         }
+        if let Some(passing) = self.passing.take() {
+            let _ = passing.join();
+        }
     }
 }
 
@@ -388,6 +457,49 @@ impl Shared {
                 }
             });
         }
+    }
+
+    /// Passes on what arrives over UDP. Only the number in front is exchanged.
+    fn pass_datagrams(&self) {
+        let Some(socket) = &self.udp else { return };
+        let mut buffer = [0; 2048];
+        while !self.stopping.load(Ordering::Relaxed) {
+            let (size, from) = match socket.recv_from(&mut buffer) {
+                Ok(received) => received,
+                Err(e) => {
+                    let harmless = [
+                        io::ErrorKind::WouldBlock,
+                        io::ErrorKind::TimedOut,
+                        // Windows: nobody has listened to an earlier datagram.
+                        io::ErrorKind::ConnectionReset,
+                    ];
+                    if !harmless.contains(&e.kind()) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    continue;
+                }
+            };
+            let Some(number) = buffer[..size].first_chunk::<{ udp::ID }>() else {
+                continue;
+            };
+            let target = self.find_target(u64::from_le_bytes(*number), from);
+            let Some((number, to)) = target.filter(|_| size <= udp::MAX_SIZE) else {
+                continue;
+            };
+            buffer[..udp::ID].copy_from_slice(&number.to_le_bytes());
+            if self.pace.try_take(size) {
+                let _ = socket.send_to(&buffer[..size], to);
+            }
+        }
+    }
+
+    /// Who gets something from this number, and with which one
+    fn find_target(&self, number: u64, from: SocketAddr) -> Option<(u64, SocketAddr)> {
+        let mut lanes = lock(&self.lanes);
+        let lane = lanes.get_mut(&number).filter(|l| l.from == from.ip())?;
+        lane.address = Some(from);
+        let other = lane.other;
+        Some((other, lanes.get(&other)?.address?))
     }
 
     fn visit(&self, address: IpAddr) -> Option<Visit<'_>> {
@@ -501,15 +613,38 @@ impl Shared {
             Some(entry) => entry.streams = streams,
             None => return Ok(()),
         }
-        for stream in [&mut host, &mut guest] {
+        let lanes = self.add_lanes([&host, &guest])?;
+        for (i, stream) in [&mut host, &mut guest].into_iter().enumerate() {
             stream.set_read_timeout(Some(GUEST_SILENCE))?;
-            send_plain(stream, &Reply::Ready)?;
+            send_plain(stream, &Reply::Ready(Added(lanes.numbers().map(|n| n[i]))))?;
         }
         std::thread::scope(|scope| {
             scope.spawn(|| self.copy(&host, &guest));
             self.copy(&guest, &host);
         });
         Ok(())
+    }
+
+    /// Lets both sides of a connection use UDP as long as the result exists.
+    fn add_lanes(&self, streams: [&TcpStream; 2]) -> io::Result<Lanes<'_>> {
+        if self.udp.is_none() {
+            return Ok(Lanes(self, None));
+        }
+        let numbers = [(); 2].map(|_| random_token().max(1));
+        let mut lanes = lock(&self.lanes);
+        for (i, stream) in streams.into_iter().enumerate() {
+            let from = stream.peer_addr()?.ip();
+            let (address, other) = (None, numbers[1 - i]);
+            lanes.insert(
+                numbers[i],
+                RelayLane {
+                    from,
+                    address,
+                    other,
+                },
+            );
+        }
+        Ok(Lanes(self, Some(numbers)))
     }
 
     fn copy(&self, mut from: &TcpStream, mut to: &TcpStream) {
@@ -698,6 +833,26 @@ fn write_control(mut stream: TcpStream, mut sealer: Sealer, messages: Receiver<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_relays_do_not_know_udp() {
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        enum Old {
+            Key(Vec<u8>),
+            Rejected(String),
+            Unavailable(String),
+            Ready,
+        }
+        let bytes = postcard::to_stdvec(&Old::Ready).unwrap();
+        assert!(matches!(
+            postcard::from_bytes(&bytes),
+            Ok(Reply::Ready(Added(None)))
+        ));
+        for number in [None, Some(u64::MAX)] {
+            let bytes = postcard::to_stdvec(&Reply::Ready(Added(number))).unwrap();
+            assert_eq!(postcard::from_bytes(&bytes), Ok(Old::Ready));
+        }
+    }
 
     #[test]
     fn hosts_and_relays_of_different_versions_fit_together() {

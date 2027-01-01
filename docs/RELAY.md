@@ -51,10 +51,13 @@ To keep it running, also after a restart of the server, save this as
     [Install]
     WantedBy=multi-user.target
 
-Then start it, and open its TCP port in the firewall, for example with `ufw`:
+Then start it, and open its port in the firewall, for example with `ufw`:
 
     sudo systemctl enable --now ddnet-map-relay
     sudo ufw allow 8405/tcp
+    sudo ufw allow 8405/udp
+
+UDP only makes testing maps together smoother. Without it, everything still works over TCP.
 
 ## Settings
 
@@ -64,7 +67,7 @@ themselves after that, unless the password has changed.
 | Name | Default | Meaning |
 |---|---|---|
 | `address` | 0.0.0.0 | Which address of the server it listens on, by default all of them (IPv4) |
-| `port` | 8405 | The TCP port |
+| `port` | 8405 | The port, for TCP and UDP |
 | `password` | random | Needed for creating sessions, at least 8 characters |
 | `max_sessions` | 10 | How many maps can be shared at the same time |
 | `max_guests` | 16 | How many guests each of them can have |
@@ -80,4 +83,4 @@ The editors in a session need the same version, but the relay rarely has to be u
 editor says so.
 
 Relays from before 30 December 2026 do not tell the editor how many guests they allow. Everything works with
-them, but the Coop window shows `2` instead of `2/8`.
+them, but the Coop window shows `2` instead of `2/8`. Those from before 2 January 2027 only pass on TCP.

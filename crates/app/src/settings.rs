@@ -56,6 +56,8 @@ pub struct Settings {
     pub show_hitboxes: bool,
     /// Next to the names of the others
     pub show_pings: bool,
+    /// Whether to test together over UDP as well, if the host and the guest both want it
+    pub use_udp: bool,
     /// Whether this has facts about the window and the map
     pub debug_details: bool,
     pub coop_name: String,
@@ -95,6 +97,7 @@ impl Default for Settings {
             debug_graph: true,
             show_hitboxes: false,
             show_pings: true,
+            use_udp: true,
             debug_details: true,
             // Not the name of the user account, as that is often a real name.
             coop_name: "nameless tee".into(),
@@ -117,7 +120,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 28] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 29] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -133,6 +136,7 @@ impl Settings {
             ("entities", Number(&mut self.entities, 0..=100)),
             ("show_hitboxes", Switch(&mut self.show_hitboxes)),
             ("show_pings", Switch(&mut self.show_pings)),
+            ("use_udp", Switch(&mut self.use_udp)),
             ("reopen_maps", Switch(&mut self.reopen_maps)),
             (
                 "autosave_minutes",

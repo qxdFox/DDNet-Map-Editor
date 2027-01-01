@@ -23,6 +23,7 @@ pub mod settings;
 pub mod shapes;
 pub mod tiles;
 pub mod typing;
+mod udp;
 
 pub use op::Op;
 pub use session::{Change, Session};
