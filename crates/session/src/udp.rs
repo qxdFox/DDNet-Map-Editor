@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// Size of a datagram that fits through every usual connection in one piece
 pub(crate) const MAX_SIZE: usize = 1200;
 pub(crate) const ID: usize = 8;
-/// How many steps or inputs are in one datagram. If more are lost in a row, TCP has to help.
+/// How many datagrams in a row have the same step or input. If all are lost, TCP has to help.
 pub(crate) const REPEATED: usize = 4;
 /// How often a lane is used at least, so that routers keep it open
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -243,32 +243,49 @@ impl Post {
     }
 }
 
-/// The last steps of the game, for those who did not get them yet
+/// The last steps of the game, for those who did not get them yet. After a short delay, the host
+/// plays several at once, so they are kept the way they were played.
 #[derive(Default)]
-pub(crate) struct Recent(VecDeque<Step>);
+pub(crate) struct Recent(VecDeque<Vec<Step>>);
 
 impl Recent {
-    pub fn push(&mut self, step: Step) {
-        self.0.push_back(step);
+    pub fn push(&mut self, steps: &[Step]) {
+        if steps.is_empty() {
+            return;
+        }
+        self.0.push_back(steps.to_vec());
         if self.0.len() > REPEATED {
             self.0.pop_front();
         }
     }
 
-    /// As many of the newest as fit
-    pub fn message(&self, after: u32) -> Option<FromHost> {
-        let mut steps = vec![];
+    /// All of the newest, and as many of those before as fit
+    pub fn messages(&self, after: u32) -> Vec<FromHost> {
         // The other parts of the message are a few bytes.
-        let mut left = MAX_SIZE - ID - OVERHEAD - 16;
-        for step in self.0.iter().rev() {
-            let size = postcard::to_stdvec(step).ok()?.len();
-            let Some(rest) = left.checked_sub(size) else {
-                break;
-            };
-            left = rest;
-            steps.insert(0, step.clone());
+        const SPACE: usize = MAX_SIZE - ID - OVERHEAD - 16;
+        let mut parts = VecDeque::from([VecDeque::new()]);
+        let mut left = SPACE;
+        let mut needed = self.0.back().map_or(0, Vec::len);
+        for step in self.0.iter().rev().flat_map(|steps| steps.iter().rev()) {
+            let size = postcard::to_stdvec(step).map_or(usize::MAX, |s| s.len());
+            if size > left {
+                // Only TCP can send what is too large for a whole datagram.
+                if needed == 0 || size > SPACE {
+                    break;
+                }
+                parts.push_front(VecDeque::new());
+                left = SPACE;
+            }
+            left -= size;
+            needed = needed.saturating_sub(1);
+            parts[0].push_front(step.clone());
         }
-        (!steps.is_empty()).then_some(FromHost::Steps { after, steps })
+        let parts = parts.into_iter().filter(|steps| !steps.is_empty());
+        let message = |steps: VecDeque<Step>| FromHost::Steps {
+            after,
+            steps: steps.into(),
+        };
+        parts.map(message).collect()
     }
 }
 
@@ -475,34 +492,65 @@ mod tests {
         assert!(sent.repeat().is_none());
     }
 
+    /// The steps in each datagram
+    fn sent(recent: &Recent) -> Vec<Vec<i32>> {
+        let steps = |message: FromHost| {
+            let bytes = postcard::to_stdvec(&message).unwrap().len();
+            assert!(bytes + ID + OVERHEAD <= MAX_SIZE);
+            match message {
+                FromHost::Steps { steps, .. } => ticks(steps),
+                _ => panic!("not steps"),
+            }
+        };
+        recent.messages(u32::MAX).into_iter().map(steps).collect()
+    }
+
+    fn large(tick: i32) -> Step {
+        let input = Input {
+            target: [-100_000, 100_000],
+            ..Default::default()
+        };
+        let inputs = (0..40).map(|id| (id, input)).collect();
+        Step {
+            inputs,
+            ..step(tick)
+        }
+    }
+
+    #[test]
+    fn steps_are_repeated_after_a_delay() {
+        let mut recent = Recent::default();
+        assert!(sent(&recent).is_empty());
+        recent.push(&[step(1)]);
+        let delayed: Vec<_> = (2..12).map(step).collect();
+        recent.push(&delayed);
+        // However many came at once, all can get lost until the last time.
+        for tick in 12..11 + REPEATED as i32 {
+            recent.push(&[step(tick)]);
+        }
+        let last = 10 + REPEATED as i32;
+        assert_eq!(sent(&recent), [(2..=last).collect::<Vec<_>>()]);
+        recent.push(&[]);
+        recent.push(&[step(last + 1)]);
+        assert_eq!(sent(&recent), [(12..=last + 1).collect::<Vec<_>>()]);
+    }
+
     #[test]
     fn messages_fit_into_datagrams() {
         let mut recent = Recent::default();
-        let size = |recent: &Recent| {
-            let message = recent.message(u32::MAX)?;
-            let FromHost::Steps { steps, .. } = &message else {
-                return None;
-            };
-            let bytes = postcard::to_stdvec(&message).unwrap().len();
-            assert!(bytes + ID + OVERHEAD <= MAX_SIZE);
-            Some(steps.len())
-        };
-        assert_eq!(size(&recent), None);
         for tick in 0..10 {
-            let input = Input {
-                target: [-100_000, 100_000],
-                ..Default::default()
-            };
-            let inputs = (0..40).map(|id| (id, input)).collect();
-            recent.push(Step {
-                inputs,
-                ..step(tick)
-            });
+            recent.push(&[large(tick)]);
         }
-        assert!(matches!(size(&recent), Some(1..REPEATED)));
-        for tick in 10..20 {
-            recent.push(step(tick));
-        }
-        assert_eq!(size(&recent), Some(REPEATED));
+        // Older ones are left out, as they were sent before.
+        let steps = sent(&recent);
+        assert_eq!(steps.len(), 1);
+        assert!((1..REPEATED).contains(&steps[0].len()));
+        // New ones are not.
+        let delayed: Vec<_> = (10..20).map(large).collect();
+        recent.push(&delayed);
+        let steps = sent(&recent);
+        assert!(steps.len() > 1);
+        let all = steps.concat();
+        assert!(all[0] <= 10 && all.is_sorted() && all.last() == Some(&19));
     }
 }

@@ -1522,7 +1522,7 @@ impl Room {
             }
         }
         let mut lost = vec![];
-        steps.iter().for_each(|s| self.recent.push(s.clone()));
+        self.recent.push(&steps);
         let steps = steps.into_iter().map(ToClient::Step);
         for message in change.into_iter().chain(steps) {
             let Ok(frame) = encode(&message).map(Arc::new) else {
@@ -1541,9 +1541,8 @@ impl Room {
         }
         for member in clients.iter().filter_map(|id| self.clients.get(id)) {
             if let Some(lane) = member.lane() {
-                if let Some(steps) = self.recent.message(member.changes) {
-                    lane.send(&steps);
-                }
+                let messages = self.recent.messages(member.changes);
+                messages.iter().for_each(|m| lane.send(m));
             }
         }
         // They can come back with the whole game.
