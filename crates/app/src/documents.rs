@@ -138,14 +138,19 @@ impl Document {
         is_other || is_sound && !self.show_sounds
     }
 
-    /// All groups and layers that are not shown, for whatever reason
+    /// All groups and layers that are not shown, for whatever reason, with the layers of hidden groups
     pub fn unseen(&self) -> Cow<'_, HashSet<Id>> {
-        if self.shown == Shown::All && self.show_sounds {
+        if self.hidden.is_empty() && self.shown == Shown::All && self.show_sounds {
             return Cow::Borrowed(&self.hidden);
         }
-        let layers = self.session.map().layers();
-        let filtered = layers.filter(|l| self.is_filtered(l)).map(|l| l.id);
-        Cow::Owned(self.hidden.iter().copied().chain(filtered).collect())
+        let groups = self.session.map().groups.iter();
+        let layers = groups.flat_map(|group| {
+            let is_hidden = self.hidden.contains(&group.id);
+            let layers = group.layers.iter();
+            layers.filter(move |l| is_hidden || self.is_filtered(l))
+        });
+        let unseen = self.hidden.iter().copied().chain(layers.map(|l| l.id));
+        Cow::Owned(unseen.collect())
     }
 
     pub fn select_game_layer(&mut self) {
@@ -476,6 +481,21 @@ mod tests {
         assert_eq!(seen(&document), [true, false, false]);
         document.shown = Shown::All;
         assert_eq!(seen(&document), [true, false, true]);
+    }
+
+    #[test]
+    fn layers_of_hidden_groups_are_not_seen() {
+        let (mut document, layers) = grouped(&[([0, 0], [100, 100]), ([0, 0], [100, 100])]);
+        let map = document.session.map();
+        let game = map.physics_layer(TilesKind::Game).unwrap().id;
+        let game_group = map.game_group().unwrap().id;
+        document.hidden.insert(game_group);
+        assert!(document.unseen().contains(&game));
+        assert!(!document.unseen().contains(&layers[0][0]));
+        // The layers keep their own eyes.
+        assert!(!document.hidden.contains(&game));
+        document.hidden.remove(&game_group);
+        assert!(!document.unseen().contains(&game));
     }
 
     /// A document with groups of two layers each, in front of the group with the game layer
