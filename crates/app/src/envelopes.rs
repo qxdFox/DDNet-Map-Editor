@@ -74,10 +74,12 @@ impl View {
             let [min, max] = range.unwrap_or([v, v]);
             Some([min.min(v), max.max(v)])
         });
-        let ranges = [
-            [0.0, end(envelope) as f64 / 1000.0],
-            range.unwrap_or([0.0, 1.0]),
-        ];
+        // A single point still needs room for the next one.
+        let end = match end(envelope) {
+            0 => 2.0,
+            end => end as f64 / 1000.0,
+        };
+        let ranges = [[0.0, end], range.unwrap_or([0.0, 1.0])];
         let zoom = [0, 1].map(|i| {
             let [min, max] = ZOOM_LIMITS[i];
             ((ranges[i][1] - ranges[i][0]) * 1.25).clamp(min, max)

@@ -28,6 +28,8 @@ pub struct Settings {
     /// Whether points of envelopes are dragged in both directions at once
     pub free_points: bool,
     pub snap_points: bool,
+    /// Whether the last point of an envelope follows the first one
+    pub close_loops: bool,
     /// Whether weapons and the like are shown as in the game
     pub show_ingame: bool,
     /// How visible the entities are while testing a map, in percent. The design fades out for them.
@@ -79,6 +81,7 @@ impl Default for Settings {
             show_paths: false,
             free_points: true,
             snap_points: true,
+            close_loops: false,
             show_ingame: false,
             entities: 0,
             reopen_maps: false,
@@ -114,7 +117,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 27] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 28] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -125,6 +128,7 @@ impl Settings {
             ("show_paths", Switch(&mut self.show_paths)),
             ("free_points", Switch(&mut self.free_points)),
             ("snap_points", Switch(&mut self.snap_points)),
+            ("close_loops", Switch(&mut self.close_loops)),
             ("show_ingame", Switch(&mut self.show_ingame)),
             ("entities", Number(&mut self.entities, 0..=100)),
             ("show_hitboxes", Switch(&mut self.show_hitboxes)),

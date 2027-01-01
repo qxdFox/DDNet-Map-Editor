@@ -245,6 +245,8 @@ pub struct Scene<'a> {
     pub millis: f64,
     /// Whether envelopes stay at their end instead of starting again
     pub holds_envelopes: bool,
+    /// Whether seamless loops start again anyway
+    pub keeps_loops: bool,
     pub window: [f32; 2],
     /// Whether some of the quads act like tiles, which also belong to the entities then
     pub moving_tiles: bool,
@@ -429,7 +431,8 @@ fn envelope(
         return default;
     };
     let millis = scene.millis + offset as f64;
-    let values = match scene.holds_envelopes {
+    let goes_on = || scene.keeps_loops && crate::motion::is_loop(envelope);
+    let values = match scene.holds_envelopes && !goes_on() {
         true => crate::envelopes::held(envelope, millis),
         false => envelope.eval(millis),
     };

@@ -1301,6 +1301,7 @@ impl Editor {
             show_ingame: false,
             millis: self.map_millis(),
             holds_envelopes: false,
+            keeps_loops: false,
             window: pixels.into(),
             moving_tiles: self.play.as_ref().is_some_and(|p| p.map_time().is_some()),
         };

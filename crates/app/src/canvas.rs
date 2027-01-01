@@ -334,6 +334,7 @@ impl Editor {
                 show_ingame: self.settings.show_ingame,
                 millis: self.map_millis(),
                 holds_envelopes: self.holds_envelopes(),
+                keeps_loops: self.settings.close_loops,
                 window: pixels.into(),
                 moving_tiles: false,
             });

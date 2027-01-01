@@ -434,6 +434,21 @@ impl Editor {
         Some(world(add(quad.points[point], offset)))
     }
 
+    /// Adds a quad if the button for it was clicked, or its key was pressed with the mouse at a place.
+    fn add_quad(&mut self, response: &Response, t: &Transform, at: Option<[f32; 2]>) {
+        if !self.canvas.is_idle() || !(std::mem::take(&mut self.canvas.quads.add) || at.is_some()) {
+            return;
+        }
+        let inside = crate::widgets::is_free(response);
+        let center = t.world(response.rect.center());
+        let quad = new_quad(
+            self.doc.session.new_id(),
+            at.filter(|_| inside).unwrap_or(center),
+        );
+        let layer = self.doc.selected.into_iter();
+        self.insert_quads("Add quad", layer.map(|l| (l, vec![quad])).collect());
+    }
+
     pub fn use_quads(&mut self, response: &Response, t: &Transform, typing: bool) {
         let ctx = &response.ctx;
         if let Some(mouse) = ctx.pointer_latest_pos() {
@@ -472,15 +487,7 @@ impl Editor {
             let clicked = inside && pressed && !modifiers.command;
             return self.use_knife(ctx, t, at, clicked, secondary, modifiers.alt);
         }
-        if self.canvas.is_idle() && (std::mem::take(&mut self.canvas.quads.add) || shortcut) {
-            let position = match shortcut && inside {
-                true => at,
-                false => t.world(response.rect.center()),
-            };
-            let quad = new_quad(self.doc.session.new_id(), position);
-            let layer = self.doc.selected.into_iter();
-            self.insert_quads("Add quad", layer.map(|l| (l, vec![quad])).collect());
-        }
+        self.add_quad(response, t, shortcut.then_some(at));
 
         if self.canvas.quads.is_idle() {
             let free = inside && self.quad_brush.is_empty() && self.canvas.is_idle();

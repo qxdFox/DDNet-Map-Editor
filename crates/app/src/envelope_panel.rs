@@ -4,6 +4,7 @@ use crate::app::Editor;
 use crate::canvas::outline;
 use crate::envelopes::*;
 use crate::keybinds::Bind;
+use crate::motion::*;
 use crate::widgets::*;
 use ddmap::{Envelope, Id};
 use eframe::egui::{
@@ -82,6 +83,8 @@ pub struct State {
     points: Vec<Selected>,
     /// A selected end of a line that shapes a bezier curve
     tangent: Option<Handle>,
+    /// The size and so on of the next motion
+    motion: Extent,
     action: Action,
     menu: Option<(Menu, Pos2)>,
 }
@@ -94,6 +97,7 @@ impl Default for State {
             active: [true; 4],
             points: vec![],
             tangent: None,
+            motion: Extent::default(),
             action: Action::None,
             menu: None,
         }
@@ -114,6 +118,7 @@ impl State {
         *self = Self {
             selected: id,
             active: self.active,
+            motion: self.motion,
             ..Self::default()
         };
     }
@@ -253,9 +258,24 @@ fn triangle(mesh: &mut Mesh, rect: Rect, color: Color32) {
 }
 
 impl Editor {
-    fn edit_envelope(&mut self, label: &str, envelope: Envelope) {
+    fn edit_envelope(&mut self, label: &str, mut envelope: Envelope) {
+        if let Some(before) = self.doc.session.map().envelope(envelope.id) {
+            self.close_loop(before, &mut envelope);
+        }
+        self.set_envelope(label, envelope);
+    }
+
+    fn set_envelope(&mut self, label: &str, envelope: Envelope) {
         let op = Op::SetEnvelope(Box::new(envelope));
         self.doc.session.edit(label, op);
+    }
+
+    /// Keeps the end of a loop at its start, if that is wanted.
+    pub fn close_loop(&self, before: &Envelope, new: &mut Envelope) {
+        let is_edited = before.points != new.points;
+        if self.settings.close_loops && is_edited && is_loop(before) {
+            close_loop(before, new);
+        }
     }
 
     /// Shows what is left if the whole envelope was moved to start at 0 again.
@@ -500,6 +520,121 @@ impl Editor {
                 self.doc.envelopes.active[i] ^= true;
             }
         }
+        bar.cut_left(15.0);
+        let tooltip = "Insert a ready-made motion. It only replaces what it is about.";
+        let button = Button::new("Motion", normal, tooltip)
+            .corners(Left)
+            .size(9.0);
+        let button = button.show(ui, bar.cut_left(45.0), "motion");
+        crate::panels::popup(&button, false, 110.0, |ui| self.motion_menu(ui, &envelope));
+        let tooltip = "Loop, length, speed and direction of the envelope.";
+        let button = Button::new("Timing", normal, tooltip)
+            .corners(Right)
+            .size(9.0);
+        let button = button.show(ui, bar.cut_left(45.0), "timing");
+        crate::panels::popup(&button, false, 110.0, |ui| self.timing_menu(ui, &envelope));
+    }
+
+    fn motion_menu(&mut self, ui: &mut Ui, envelope: &Envelope) {
+        let shape = &mut self.doc.envelopes.motion;
+        Grid::new("motion").num_columns(2).show(ui, |ui| {
+            let mut field = |name: &str, value: &mut f32, range, speed, unit| {
+                ui.label(name);
+                let field = DragValue::new(value).range(range).speed(speed);
+                ui.add(field.max_decimals(2).suffix(unit));
+                ui.end_row();
+            };
+            field("Time", &mut shape.seconds, 0.1..=600.0, 0.02, " s");
+            if envelope.channels == 3 {
+                field("Size", &mut shape.size, -1000.0..=1000.0, 0.05, " tiles");
+                field("Angle", &mut shape.angle, -360.0..=360.0, 0.5, "°");
+            }
+        });
+        ui.separator();
+        let shape = *shape;
+        ui.vertical_centered_justified(|ui| {
+            for (motion, name, tooltip, channels) in MOTIONS {
+                if !channels.contains(&envelope.channels) {
+                    continue;
+                }
+                let button = ui.button(name);
+                if button.hovered() {
+                    set_tooltip(ui.ctx(), tooltip);
+                }
+                if button.clicked() {
+                    self.replace_points(name, motion.apply(envelope, shape));
+                }
+            }
+        });
+    }
+
+    fn timing_menu(&mut self, ui: &mut Ui, envelope: &Envelope) {
+        let is_closed = envelope.points.len() < 2 || is_loop(envelope);
+        let was_closed = self.settings.close_loops && is_closed;
+        let mut close = was_closed;
+        let response = checkbox(ui, &mut close, "Seamless loop");
+        if response.hovered() {
+            set_tooltip(ui.ctx(), "Keep the last point the same as the first one.");
+        }
+        if close != was_closed {
+            self.settings.close_loops = close;
+            if close {
+                self.replace_points("Close loop", into_loop(envelope));
+            }
+        }
+        let old = end(envelope);
+        ui.horizontal(|ui| {
+            ui.label("Length");
+            let mut seconds = old as f64 / 1000.0;
+            let field = DragValue::new(&mut seconds).range(0.01..=1_000_000.0);
+            let field = ui.add_enabled(old > 0, field.speed(0.02).max_decimals(3).suffix(" s"));
+            if field.hovered() {
+                set_tooltip(
+                    ui.ctx(),
+                    "Make everything slower or faster, to take this long.",
+                );
+            }
+            if field.changed() {
+                let length = (seconds * 1000.0).round() as i32;
+                self.edit_envelope("Change length", stretch(envelope, length));
+            }
+        });
+        ui.separator();
+        let mut new = None;
+        ui.vertical_centered_justified(|ui| {
+            let mut button = |name: &'static str, tooltip, change: &dyn Fn() -> Envelope| {
+                let button = ui.button(name);
+                if button.hovered() {
+                    set_tooltip(ui.ctx(), tooltip);
+                }
+                if button.clicked() {
+                    new = Some((name, change()));
+                }
+            };
+            let tooltip =
+                "Move the points in time, so that the speed is the same everywhere. Breaks stay.";
+            button("Constant speed", tooltip, &|| constant_speed(envelope));
+            button("Reverse", "Play it backwards.", &|| reverse(envelope));
+            if envelope.channels == 3 {
+                let tooltip = "Mirror the movement horizontally.";
+                button("Mirror X", tooltip, &|| mirror(envelope, 0));
+                let tooltip = "Mirror the movement vertically.";
+                button("Mirror Y", tooltip, &|| mirror(envelope, 1));
+            }
+        });
+        if let Some((label, new)) = new {
+            self.replace_points(label, new);
+        }
+    }
+
+    /// Changes most of an envelope, and shows all of it.
+    fn replace_points(&mut self, label: &str, mut new: Envelope) {
+        if self.settings.close_loops {
+            new = into_loop(&new);
+        }
+        let state = &mut self.doc.envelopes;
+        (state.points, state.tangent, state.view) = (vec![], None, None);
+        self.set_envelope(label, new);
     }
 
     /// Everything the mouse does in the graph. Returns what is below it.
@@ -617,7 +752,7 @@ impl Editor {
                     (move_tangent(&edit.start, handle, edit.by), 0)
                 };
                 self.follow(edit.offset, offset);
-                self.continue_edit("Move envelope points", new);
+                self.continue_edit("Move envelope points", &edit.start, new);
                 if down {
                     self.doc.envelopes.action = Action::Move(handle, edit);
                 } else {
@@ -639,7 +774,7 @@ impl Editor {
                     self.follow(edit.offset, 0);
                     self.doc.session.cancel_group();
                 } else {
-                    self.continue_edit("Scale envelope points", new);
+                    self.continue_edit("Scale envelope points", &edit.start, new);
                     if pressed {
                         self.doc.session.end_group();
                     } else {
@@ -820,7 +955,8 @@ impl Editor {
     }
 
     /// Without this, only moving the mouse back would be a change that others cannot see.
-    fn continue_edit(&mut self, label: &str, new: Envelope) {
+    fn continue_edit(&mut self, label: &str, start: &Envelope, mut new: Envelope) {
+        self.close_loop(start, &mut new);
         if self.doc.session.map().envelope(new.id) != Some(&new) {
             self.edit_envelope(label, new);
         }
@@ -930,7 +1066,7 @@ impl Editor {
     /// The current time, and where that is in an envelope that has started again
     fn shown_times(&self, envelope: &Envelope) -> Vec<f64> {
         let (time, end) = (self.doc.millis, end(envelope) as f64);
-        match end > 0.0 && time > end && !self.holds_envelopes() {
+        match end > 0.0 && time > end && !self.holds(envelope) {
             true => vec![time, time % end],
             false => vec![time],
         }

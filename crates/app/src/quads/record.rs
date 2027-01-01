@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::envelopes::{end, held, new_envelope, set_key, wrapped};
+use crate::motion::is_loop;
 use crate::paths::moved;
 
 /// Degrees between the angles that a quad snaps to with Shift
@@ -82,7 +83,14 @@ impl Editor {
     /// Whether envelopes wait at their end instead of starting again. Otherwise, a quad would jump
     /// back as soon as it has a point at the current time.
     pub fn holds_envelopes(&self) -> bool {
-        self.is_recording() && !self.doc.animate && self.play.is_none()
+        let still = !self.doc.animate && self.play.is_none();
+        self.is_recording() && still
+    }
+
+    /// A seamless loop never gets longer on the map, so it can just go on.
+    pub fn holds(&self, envelope: &Envelope) -> bool {
+        let goes_on = self.settings.close_loops && is_loop(envelope);
+        self.holds_envelopes() && !goes_on
     }
 
     /// After playing, the time can be far behind the end of the envelope. New points belong to what
@@ -127,11 +135,16 @@ impl Editor {
         let (id, offset) = link(quad, channels);
         let envelope = self.doc.session.map().envelope(id?)?;
         let time = (self.doc.millis + offset as f64).max(0.0);
-        let values = match self.holds_envelopes() {
+        let holds = self.holds(envelope);
+        let values = match holds {
             true => held(envelope, time)?,
             false => envelope.eval(time)?,
         };
         let values = values.map(|v| (v * 1024.0).round() as i32);
+        let time = match holds {
+            true => time,
+            false => wrapped(time, 0, end(envelope)),
+        };
         Some((time.round() as i32, values))
     }
 
@@ -150,7 +163,9 @@ impl Editor {
             let id = self.doc.session.new_id();
             let index = self.doc.session.map().envelopes.len() as u32;
             let mut envelope = new_envelope(id, channels);
-            envelope.points.truncate(1);
+            if !self.settings.close_loops {
+                envelope.points.truncate(1);
+            }
             let envelope = Box::new(envelope);
             let mut ops = self.per_layer(|layer, mut quads| {
                 quads.retain(|q| missing.contains(&q.id));
@@ -190,7 +205,8 @@ impl Editor {
     /// Gives the envelopes a point at the current time.
     fn record(&mut self, keys: &[Key], change: impl Fn([i32; 4]) -> [i32; 4]) {
         let ops = keys.iter().map(|key| {
-            let new = set_key(&key.envelope, key.time, change(key.values));
+            let mut new = set_key(&key.envelope, key.time, change(key.values));
+            self.close_loop(&key.envelope, &mut new);
             Op::SetEnvelope(Box::new(new))
         });
         let ops: Vec<Op> = ops.collect();
@@ -277,7 +293,9 @@ impl Editor {
             state.hot = None;
             return;
         }
-        let drag = std::mem::take(&mut state.record.drag);
+        let adds = !typing && self.pressed(Bind::AddQuad);
+        self.add_quad(response, t, adds.then_some(at));
+        let drag = std::mem::take(&mut self.canvas.quads.record.drag);
         let next = match drag {
             Drag::None => {
                 let free = inside && self.canvas.is_idle();

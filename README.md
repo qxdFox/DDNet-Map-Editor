@@ -63,7 +63,8 @@ Ctrl + T on a tile layer with the image of a font starts text mode, where the ke
 until Escape is pressed. A click moves the cursor, and Ctrl + V inserts copied text.
 
 **Settings > Preview quad envelopes** shows the ways of moving quads when their layer is selected. Their points
-can be dragged on the map, and with Ctrl they are rotated. **Show ingame entities** draws weapons, shields, flags
+can be dragged on the map, and with Ctrl they are rotated. The white dots have the same time between them, so they are far apart where it is fast.
+**Show ingame entities** draws weapons, shields, flags
 and doors as they look in the game.
 
 The round button next to play (Ctrl + R) is for **recording** movements: choose a time in the envelope editor, and
@@ -85,7 +86,12 @@ On quads layers:
 | Right click | Options of the quad or corner |
 | Shift + right click a pivot | Delete the selected quads |
 
-In the envelope editor (**Envelopes** at the bottom):
+In the envelope editor (**Envelopes** at the bottom), **Motion** inserts ready-made motions like circles, swings and
+fades, which are normal points that can be changed afterwards. They only replace what they are about, so a circle can
+also spin. **Timing** has the length, constant speed, reversing and mirroring. With **Seamless loop** there, an envelope
+gets a way back to its start, and its first and last point stay the same.
+
+The mouse and keys there:
 
 | Input | Action |
 |---|---|
