@@ -199,6 +199,9 @@ binds! {
         ScaleQuads scale_quads "Scale selected quads" "E"
         PlaySound play_sound "Play or pause sound" "Space"
         ScalePoints scale_points "Scale envelope points" "S"
+        CopyPoints copy_points "Copy envelope points" "Ctrl+C"
+        PastePoints paste_points "Insert envelope points" "Ctrl+V"
+        DeletePoints delete_points "Delete envelope points" "Delete"
     }
     "Stored brushes" {
         Store1 store_1 "Store brush 1" "Ctrl+1"

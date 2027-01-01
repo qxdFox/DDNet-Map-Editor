@@ -25,6 +25,9 @@ pub struct Settings {
     pub brush_colors: bool,
     /// Whether the ways of quads with position envelopes are shown
     pub show_paths: bool,
+    /// Whether points of envelopes are dragged in both directions at once
+    pub free_points: bool,
+    pub snap_points: bool,
     /// Whether weapons and the like are shown as in the game
     pub show_ingame: bool,
     /// How visible the entities are while testing a map, in percent. The design fades out for them.
@@ -74,6 +77,8 @@ impl Default for Settings {
             select_layers: true,
             brush_colors: true,
             show_paths: false,
+            free_points: true,
+            snap_points: true,
             show_ingame: false,
             entities: 0,
             reopen_maps: false,
@@ -109,7 +114,7 @@ enum Value<'a> {
 }
 
 impl Settings {
-    fn entries(&mut self) -> [(&'static str, Value<'_>); 25] {
+    fn entries(&mut self) -> [(&'static str, Value<'_>); 27] {
         use Value::*;
         [
             ("dark_mode", Switch(&mut self.dark_mode)),
@@ -118,6 +123,8 @@ impl Settings {
             ("select_layers", Switch(&mut self.select_layers)),
             ("brush_colors", Switch(&mut self.brush_colors)),
             ("show_paths", Switch(&mut self.show_paths)),
+            ("free_points", Switch(&mut self.free_points)),
+            ("snap_points", Switch(&mut self.snap_points)),
             ("show_ingame", Switch(&mut self.show_ingame)),
             ("entities", Number(&mut self.entities, 0..=100)),
             ("show_hitboxes", Switch(&mut self.show_hitboxes)),

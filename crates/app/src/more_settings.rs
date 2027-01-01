@@ -295,6 +295,18 @@ impl Editor {
             tip(ui.add(port), "The TCP port that you host maps on.");
         });
 
+        heading(ui, "Envelopes");
+        let response = checkbox(ui, &mut settings.free_points, "Drag points freely");
+        tip(
+            response,
+            "Drag envelope points in both directions. Without this, only the value changes, or the time with shift, as in DDNet.",
+        );
+        let response = checkbox(ui, &mut settings.snap_points, "Snap points");
+        tip(
+            response,
+            "Envelope points and the time snap to the grid, to other points and to the current time. Hold alt to ignore it.",
+        );
+
         heading(ui, "Debug");
         let response = checkbox(ui, &mut settings.show_fps, "Show FPS and frame times");
         tip(

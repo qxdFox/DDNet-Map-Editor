@@ -86,13 +86,20 @@ In the envelope editor (**Envelopes** at the bottom):
 | Input | Action |
 |---|---|
 | Double click | Add a point |
-| Drag a point | Change its value; with Shift its time, with Ctrl slower |
+| Drag a point | Change its value and time; with Shift in one direction, with Ctrl slower |
+| Alt during a drag | Do not snap to the grid, to other points and to the current time |
+| Click or drag at the times at the bottom | Go to that time |
+| Ctrl + C, Ctrl + V | Copy the selected points, and insert them where the mouse is, also in other envelopes and maps |
+| Delete | Delete the selected points |
 | Click, Shift + click, drag on a free spot | Select one or several points |
 | S | Scale the selected points until the next click; with Shift their times, with Alt from their middle |
 | Right click | Options of the point, or of the curve between two points |
 | Shift + right click | Delete the point |
 | Wheel, Shift + wheel | Zoom horizontally or vertically |
 | Middle mouse button, or Ctrl + left | Move the view |
+
+With **Drag points freely** turned off in the settings, points move as in DDNet: only their value changes, or
+their time with Shift.
 
 Automapper rules are chosen in the options of a tile layer. Rule files in `editor/automap` of DDNet's
 own folder are used as well, and changes to them are noticed while the editor is open. **Create rules**

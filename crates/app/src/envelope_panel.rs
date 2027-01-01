@@ -20,6 +20,12 @@ const REACH: f32 = 200.0;
 const DRAG_START: f32 = 20.0;
 /// How close the mouse has to be to the line of the current time
 const TIME_REACH: f32 = 20.0;
+/// How close something has to be to snap
+const SNAP: f32 = 6.0;
+/// How high the times at the bottom are, where a click sets the current one
+const RULER: f32 = 12.0;
+/// How far lines of the grid are apart at least, for times and values
+const GRID: [f64; 2] = [160.0, 40.0];
 /// How much slower everything is dragged with Ctrl
 const PRECISE: f32 = 0.05;
 const COLORS: [Color32; 4] = [
@@ -55,7 +61,8 @@ enum Action {
     Move(Handle, Edit),
     /// Without a button, until the next click
     Scale(Edit),
-    Time,
+    /// The time under the mouse, before it snaps
+    Time(f64),
     /// Selecting an area, from this position
     Area(Pos2),
 }
@@ -172,6 +179,16 @@ fn time_label(millis: f64, step: f64) -> String {
 fn grid_step(steps: &[f64], points_per_unit: f64, distance: f64) -> f64 {
     let fitting = steps.iter().rev().find(|s| *s * points_per_unit < distance);
     fitting.copied().unwrap_or(steps[0])
+}
+
+/// What is free of a drag: everything, or only the direction in which it went further
+fn constrained(by: [f64; 2], per_point: [f64; 2], lock: bool) -> [f64; 2] {
+    let way = [0, 1].map(|i| (by[i] / per_point[i]).abs());
+    match lock {
+        true if way[0] > way[1] => [by[0], 0.0],
+        true => [0.0, by[1]],
+        false => by,
+    }
 }
 
 fn color_of(values: [f32; 4]) -> Color32 {
@@ -524,6 +541,10 @@ impl Editor {
             ]
         };
         let axis = if modifiers.shift { 0 } else { 1 };
+        let free = self.settings.free_points;
+        let snaps = self.settings.snap_points && !modifiers.alt && !modifiers.command;
+        // Milliseconds and 1/1024 of a value for each point on the screen
+        let per_point = moved(vec2(1.0, -1.0)).map(|v| v / speed as f64);
         let edit = |by| Edit {
             start: envelope.clone(),
             offset: view.offset[0],
@@ -553,7 +574,7 @@ impl Editor {
                     self.doc.session.begin_group("Move envelope points");
                     // Without this, it would stay behind the mouse.
                     let mut by = moved(mouse - from);
-                    if handle.part == Part::Value {
+                    if handle.part == Part::Value && !free {
                         by[1 - axis] = 0.0;
                     }
                     self.doc.envelopes.action = Action::Move(handle, edit(by));
@@ -565,9 +586,20 @@ impl Editor {
                 hot = Some(handle);
                 let by = moved(delta);
                 let (new, offset) = if handle.part == Part::Value {
-                    edit.by[axis] += by[axis];
+                    for i in (0..2).filter(|i| free || *i == axis) {
+                        edit.by[i] += by[i];
+                    }
                     let points = &self.doc.envelopes.points;
-                    move_points(&edit.start, points, &mut edit.by, shown)
+                    // The limits are for the way of the mouse, and snapping comes on top.
+                    let limited = move_points(&edit.start, points, &mut edit.by, shown);
+                    let mut by = constrained(edit.by, per_point, free && modifiers.shift);
+                    if snaps {
+                        by = self.snapped(&edit.start, handle, by, per_point);
+                    }
+                    match by == edit.by {
+                        true => limited,
+                        false => move_points(&edit.start, points, &mut by, shown),
+                    }
                 } else {
                     (0..2).for_each(|i| edit.by[i] += by[i]);
                     (move_tangent(&edit.start, handle, edit.by), 0)
@@ -606,10 +638,15 @@ impl Editor {
                 set_tooltip(ctx, text);
                 return None;
             }
-            Action::Time => {
-                self.doc.millis = (self.doc.millis + moved(delta)[0]).max(0.0);
+            Action::Time(time) => {
+                let time = time + moved(delta)[0];
+                let by = match snaps {
+                    true => self.snap_time(envelope, time, per_point[0], &[]),
+                    false => 0.0,
+                };
+                self.doc.millis = (time + by).max(0.0);
                 if down {
-                    self.doc.envelopes.action = Action::Time;
+                    self.doc.envelopes.action = Action::Time(time);
                 }
             }
             Action::Area(from) => {
@@ -632,7 +669,8 @@ impl Editor {
             }
         }
         if hovered {
-            let double_click = response.double_clicked() && hot.is_none() && !on_time;
+            let on_ruler = mouse.y > area.bottom() - RULER;
+            let double_click = response.double_clicked() && hot.is_none() && !on_time && !on_ruler;
             if double_click && !modifiers.command {
                 let time = (view.at(area, mouse)[0] * 1000.0).round() as i32;
                 if let Some((new, offset)) = add_point(envelope, time) {
@@ -647,10 +685,22 @@ impl Editor {
                 }
             }
             self.zoom_envelope(response, area, mouse, typing);
+            if !typing && self.doc.envelopes.is_idle() {
+                let time = view.at(area, mouse)[0] * 1000.0;
+                let by = match self.settings.snap_points && !modifiers.alt {
+                    true => self.snap_time(envelope, time, per_point[0], &[]),
+                    false => 0.0,
+                };
+                self.point_keys(envelope, (time + by).round() as i32);
+            }
             let text = match hot.map(|h| h.part) {
+                Some(Part::Value) if free => {
+                    "Left mouse to drag. Ctrl: precise, shift: one direction, alt: ignore grid. Shift+right click to delete."
+                }
                 Some(Part::Value) => {
                     "Envelope point. Left mouse to drag. Hold ctrl to be more precise. Hold shift to alter time. Shift+right click to delete."
                 }
+                None if on_ruler => "Click to go to this time.",
                 Some(_) => {
                     "Bezier tangent. Left mouse to drag. Hold ctrl to be more precise. Shift+right click to reset."
                 }
@@ -664,6 +714,97 @@ impl Editor {
             set_tooltip(ctx, text);
         }
         hot
+    }
+
+    /// How far a time has to move to snap. `ignored` are points that move along.
+    fn snap_time(
+        &self,
+        envelope: &Envelope,
+        time: f64,
+        per_point: f64,
+        ignored: &[Selected],
+    ) -> f64 {
+        let step = grid_step(&TIME_STEPS, 1.0 / per_point, GRID[0]);
+        let points = envelope.points.iter().enumerate();
+        let points = points.filter(|(i, _)| !ignored.iter().any(|p| p.0 == *i));
+        let targets = points.map(|(_, p)| p.time as f64);
+        let targets = targets.chain([(time / step).round() * step]);
+        // While the time itself is dragged, nothing else moves.
+        let times = match ignored.is_empty() {
+            true => vec![],
+            false => self.shown_times(envelope),
+        };
+        snap_by(time, targets.chain(times), SNAP as f64 * per_point)
+    }
+
+    /// Lets the point under the mouse snap to the grid, to other points, and to where it was in the
+    /// direction in which it hardly moves.
+    fn snapped(
+        &self,
+        start: &Envelope,
+        handle: Handle,
+        mut by: [f64; 2],
+        per_point: [f64; 2],
+    ) -> [f64; 2] {
+        let Some((time, value)) = position(start, handle) else {
+            return by;
+        };
+        let way = [0, 1].map(|i| (by[i] / per_point[i]).abs());
+        let stays = |i: usize| by[i] == 0.0 || (way[i] <= SNAP as f64 && way[1 - i] > 2.0 * way[i]);
+        let stays = [stays(0), stays(1)];
+        let points = &self.doc.envelopes.points;
+        let now = [time as f64 + by[0], value as f64 + by[1]];
+        by[0] = match stays[0] {
+            true => 0.0,
+            false => by[0] + self.snap_time(start, now[0], per_point[0], points),
+        };
+        // The steps are for whole values.
+        let step = grid_step(&VALUE_STEPS, 1024.0 / per_point[1], GRID[1]) * 1024.0;
+        let c = handle.channel;
+        let others = start.points.iter().enumerate();
+        let others = others.filter(|(i, _)| !points.contains(&(*i, c)));
+        let targets = others.map(|(_, p)| p.values[c] as f64);
+        let targets = targets.chain([(now[1] / step).round() * step]);
+        by[1] = match stays[1] {
+            true => 0.0,
+            false => by[1] + snap_by(now[1], targets, SNAP as f64 * per_point[1]),
+        };
+        by
+    }
+
+    /// Copies, inserts and deletes points.
+    fn point_keys(&mut self, envelope: &Envelope, time: i32) {
+        if self.pressed(Bind::CopyPoints) {
+            self.copy_points(envelope);
+        }
+        if self.pressed(Bind::PastePoints) && !self.copied_points.is_empty() {
+            let (new, selected) = paste_points(envelope, &self.copied_points, time);
+            self.edit_envelope("Insert envelope points", new);
+            (self.doc.envelopes.points, self.doc.envelopes.tangent) = (selected, None);
+        }
+        if self.pressed(Bind::DeletePoints) {
+            self.delete_points(envelope);
+        }
+    }
+
+    fn copy_points(&mut self, envelope: &Envelope) {
+        let copied = copy_points(envelope, &self.doc.envelopes.points);
+        if copied.is_empty() {
+            return;
+        }
+        self.copied_points = copied;
+        // Windows only tells about Ctrl+V if there is a text. Tests keep what the user has copied.
+        if cfg!(not(feature = "script")) {
+            self.ctx.copy_text("Envelope points".into());
+        }
+    }
+
+    fn delete_points(&mut self, envelope: &Envelope) {
+        let points = std::mem::take(&mut self.doc.envelopes.points);
+        if !points.is_empty() {
+            self.doc.envelopes.tangent = None;
+            self.edit_envelope("Delete envelope points", delete_points(envelope, &points));
+        }
     }
 
     /// Without this, only moving the mouse back would be a change that others cannot see.
@@ -685,6 +826,7 @@ impl Editor {
             return;
         }
         let ctx = &response.ctx;
+        let on_ruler = mouse.y > response.rect.bottom() - RULER;
         let (modifiers, pressed, middle, scale) = ctx.input(|i| {
             let middle = i.pointer.button_pressed(PointerButton::Middle);
             let scale = self.settings.keys.pressed_with_any(i, Bind::ScalePoints);
@@ -700,7 +842,13 @@ impl Editor {
             }
             _ if !pressed => Action::None,
             Some(handle) => Action::Press(handle, mouse),
-            None if on_time => Action::Time,
+            None if on_ruler => {
+                self.doc.animate = false;
+                let view = self.doc.envelopes.view;
+                let time = view.map_or(0.0, |v| v.at(response.rect, mouse)[0] * 1000.0);
+                Action::Time(time)
+            }
+            None if on_time => Action::Time(self.doc.millis),
             None => Action::Area(mouse),
         };
     }
@@ -795,7 +943,7 @@ impl Editor {
         let [left, bottom] = view.at(area, area.left_bottom());
         let [right, top] = view.at(area, area.right_top());
 
-        let step = grid_step(&VALUE_STEPS, area.height() as f64 / view.zoom[1], 40.0);
+        let step = grid_step(&VALUE_STEPS, area.height() as f64 / view.zoom[1], GRID[1]);
         for i in (bottom / step).floor() as i64..=(top / step).ceil() as i64 {
             let value = i as f64 * step;
             let y = view.screen(area, 0.0, value).y;
@@ -810,13 +958,13 @@ impl Editor {
             painter.text(at, Align2::LEFT_BOTTOM, text, font.clone(), faint);
         }
         for time in self.shown_times(envelope) {
-            let busy = matches!(state.action, Action::Time);
+            let busy = matches!(state.action, Action::Time(_));
             let color = TIME_COLOR.gamma_multiply(if busy { 0.8 } else { 0.5 });
             let width = (1.5 * scale).round().max(1.0) / scale;
             vertical(view.screen(area, time / 1000.0, 0.0).x, width, color);
         }
         let per_millisecond = area.width() as f64 / view.zoom[0] / 1000.0;
-        let step = grid_step(&TIME_STEPS, per_millisecond, 160.0);
+        let step = grid_step(&TIME_STEPS, per_millisecond, GRID[0]);
         let steps = |time: f64| time * 1000.0 / step;
         for i in steps(left).floor() as i64..=steps(right).ceil() as i64 {
             let time = i as f64 * step;
@@ -903,7 +1051,7 @@ impl Editor {
             Action::Area(from) => {
                 outline(&painter, Rect::from_two_pos(*from, mouse), Color32::WHITE);
             }
-            Action::Time => {
+            Action::Time(_) => {
                 let x = view.screen(area, self.doc.millis / 1000.0, 0.0).x;
                 let text = format!("{:.3}s", self.doc.millis / 1000.0);
                 show_tooltip(&painter, area, pos2(x, mouse.y), text);
@@ -930,8 +1078,10 @@ impl Editor {
             let value = (value - point.values[handle.channel]) as f64 / 1024.0;
             return format!("{time:.3}s  {value:.3}");
         }
-        if ui.input(|i| i.modifiers.shift) {
-            return format!("{:.3}s", time as f64 / 1000.0);
+        let seconds = format!("{:.3}s", time as f64 / 1000.0);
+        let free = self.settings.free_points;
+        if !free && ui.input(|i| i.modifiers.shift) {
+            return seconds;
         }
         let names = channel_names(envelope.channels).iter().enumerate();
         let selected = names.filter(|(c, _)| {
@@ -942,6 +1092,7 @@ impl Editor {
             let value = point.values[c] as f64 / 1024.0;
             format!("{name}  {value:.3}")
         });
+        let lines = free.then_some(seconds).into_iter().chain(lines);
         lines.collect::<Vec<_>>().join("\n")
     }
 
@@ -1053,17 +1204,8 @@ impl Editor {
                     self.edit_handle(ui, handle, envelope);
                 }
                 Menu::Points => {
-                    ui.set_width(90.0);
-                    ui.label("Project onto");
-                    // Bezier curves need more than two points.
-                    for (curve, name) in CURVES.iter().enumerate().take(5) {
-                        if ui.button(*name).clicked() {
-                            let points = &self.doc.envelopes.points;
-                            let new = project(envelope, points, curve as i32);
-                            self.edit_envelope("Project points", new);
-                            ui.close();
-                        }
-                    }
+                    ui.set_width(150.0);
+                    self.points_menu(ui, envelope);
                 }
                 Menu::Curve(point) => {
                     ui.set_width(70.0);
@@ -1079,6 +1221,57 @@ impl Editor {
         if !open {
             self.doc.envelopes.menu = None;
         }
+    }
+
+    /// What can be done with several points
+    fn points_menu(&mut self, ui: &mut Ui, envelope: &Envelope) {
+        let points = self.doc.envelopes.points.clone();
+        let mut new = None;
+        let button = |ui: &mut Ui, name: &str| {
+            let button = eframe::egui::Button::new(name).min_size(vec2(70.0, 0.0));
+            ui.add(button).clicked()
+        };
+        Grid::new("points").num_columns(2).show(ui, |ui| {
+            ui.label("Curve");
+            ui.label("Project onto");
+            ui.end_row();
+            for (curve, name) in CURVES.iter().enumerate() {
+                if button(ui, name) {
+                    new = Some(("Change curves", set_curves(envelope, &points, curve as i32)));
+                }
+                // Bezier curves need more than two points.
+                if curve < 5 && ui.push_id("onto", |ui| button(ui, name)).inner {
+                    new = Some(("Project points", project(envelope, &points, curve as i32)));
+                }
+                ui.end_row();
+            }
+        });
+        if let Some((label, new)) = new {
+            self.edit_envelope(label, new);
+            ui.close();
+        }
+        ui.separator();
+        ui.vertical_centered_justified(|ui| {
+            if ui.button("Copy").clicked() {
+                self.copy_points(envelope);
+                ui.close();
+            }
+            let repeat = ui.button("Repeat");
+            if repeat.hovered() {
+                set_tooltip(ui.ctx(), "Insert the same points again after the last one.");
+            }
+            if repeat.clicked() {
+                if let Some((new, selected)) = repeat_points(envelope, &points) {
+                    self.edit_envelope("Repeat envelope points", new);
+                    self.doc.envelopes.points = selected;
+                }
+                ui.close();
+            }
+            if ui.button("Delete").clicked() {
+                self.delete_points(envelope);
+                ui.close();
+            }
+        });
     }
 
     fn edit_handle(&mut self, ui: &mut Ui, handle: Handle, envelope: &Envelope) {
@@ -1148,6 +1341,15 @@ mod tests {
         }
         assert_eq!(grid_step(&TIME_STEPS, 0.8, 160.0), 100.0);
         assert_eq!(grid_step(&TIME_STEPS, 1e6, 160.0), 1.0);
+    }
+
+    #[test]
+    fn shift_keeps_the_longer_direction() {
+        // 10 ms and 100 of a value are one point on the screen each.
+        let constrained = |by, lock| constrained(by, [10.0, 100.0], lock);
+        assert_eq!(constrained([50.0, 200.0], true), [50.0, 0.0]);
+        assert_eq!(constrained([-50.0, -900.0], true), [0.0, -900.0]);
+        assert_eq!(constrained([50.0, 200.0], false), [50.0, 200.0]);
     }
 
     #[test]

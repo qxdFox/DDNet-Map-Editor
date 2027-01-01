@@ -111,6 +111,8 @@ pub struct Editor {
     pub player: crate::audio::Player,
     pub sound_symbol: TextureHandle,
     pub brush_slots: [Vec<Brush>; 10],
+    /// They can be inserted into the envelopes of all open maps.
+    pub copied_points: crate::envelopes::Copied,
     pub entities: crate::entities::Entities,
     /// The number to look for in teleporters, switches and tune zones, and where it was found last
     pub search: crate::numbers::Search,
@@ -289,6 +291,7 @@ impl Editor {
             player: Default::default(),
             sound_symbol: load_texture(&cc.egui_ctx, "audio_source"),
             brush_slots: Default::default(),
+            copied_points: Default::default(),
             entities: Default::default(),
             search: Default::default(),
             layer_drag: None,

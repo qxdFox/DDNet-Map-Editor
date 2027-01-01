@@ -305,6 +305,99 @@ pub fn add_point(start: &Envelope, time: i32) -> Option<(Envelope, i32)> {
     Some((new, moved))
 }
 
+/// Points that were copied. Their times start at 0.
+#[derive(Debug, Clone, Default)]
+pub struct Copied(Vec<(EnvPoint, [bool; 4])>);
+
+impl Copied {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+pub fn copy_points(envelope: &Envelope, selected: &[Selected]) -> Copied {
+    let mut copied = vec![];
+    for (i, point) in envelope.points.iter().enumerate() {
+        let channels = std::array::from_fn(|c| selected.contains(&(i, c)));
+        if channels.contains(&true) {
+            copied.push((*point, channels));
+        }
+    }
+    let first = copied.first().map_or(0, |c| c.0.time);
+    copied.iter_mut().for_each(|c| c.0.time -= first);
+    Copied(copied)
+}
+
+/// Inserts copied points, which then are the selected ones. Those that are at the same time as
+/// another one replace its values.
+pub fn paste_points(start: &Envelope, copied: &Copied, time: i32) -> (Envelope, Vec<Selected>) {
+    let mut new = start.clone();
+    let mut times = vec![];
+    for (point, channels) in &copied.0 {
+        let time = time.max(0).saturating_add(point.time);
+        // The other channels stay as they are.
+        if let Some((more, _)) = add_point(&new, time) {
+            new = more;
+        }
+        // An empty envelope starts with its first point, wherever that should be.
+        let time = time.min(end(&new));
+        let Some(target) = new.points.iter_mut().find(|p| p.time == time) else {
+            continue;
+        };
+        target.curve = point.curve;
+        for c in (0..start.channels as usize).filter(|c| channels[*c]) {
+            target.values[c] = limited(start, point.values[c] as f64);
+            (0..4).for_each(|i| target.bezier[i][c] = point.bezier[i][c]);
+            times.push((time, c));
+        }
+    }
+    let index = |time| new.points.iter().position(|p| p.time == time);
+    let selected = times.iter().filter_map(|(t, c)| Some((index(*t)?, *c)));
+    let selected = selected.collect();
+    (new, selected)
+}
+
+/// Repeats the selected points right after the last one of them. What comes later makes room.
+pub fn repeat_points(start: &Envelope, selected: &[Selected]) -> Option<(Envelope, Vec<Selected>)> {
+    let times = selected.iter().map(|(i, _)| start.points[*i].time);
+    let (first, last) = (times.clone().min()?, times.max()?);
+    if first == last {
+        return None;
+    }
+    let mut new = start.clone();
+    for point in new.points.iter_mut().filter(|p| p.time > last) {
+        point.time = point.time.saturating_add(last - first);
+    }
+    Some(paste_points(&new, &copy_points(start, selected), last))
+}
+
+pub fn delete_points(start: &Envelope, selected: &[Selected]) -> Envelope {
+    let mut new = start.clone();
+    let mut index = 0..;
+    new.points.retain(|_| {
+        index
+            .next()
+            .is_some_and(|i| !selected.iter().any(|s| s.0 == i))
+    });
+    new
+}
+
+pub fn set_curves(start: &Envelope, selected: &[Selected], curve: i32) -> Envelope {
+    let mut new = start.clone();
+    selected
+        .iter()
+        .for_each(|(i, _)| new.points[*i].curve = curve);
+    new
+}
+
+/// How far something has to move to be at the nearest target, or 0 if none is in reach
+pub fn snap_by(at: f64, targets: impl IntoIterator<Item = f64>, reach: f64) -> f64 {
+    let distances = targets.into_iter().map(|t| t - at);
+    let near = distances.filter(|d| d.abs() <= reach);
+    near.min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0)
+}
+
 /// Puts the selected points of each channel on a curve from the first to the last one of them.
 pub fn project(start: &Envelope, selected: &[Selected], curve: i32) -> Envelope {
     let mut new = start.clone();
@@ -535,6 +628,45 @@ mod tests {
         assert!(add_point(&start, 1000).is_none());
         let empty = envelope(4, &[]);
         assert_eq!(add_point(&empty, 700).unwrap().0.points.len(), 1);
+    }
+
+    #[test]
+    fn copied_points_keep_their_shape() {
+        let mut start = envelope(3, &[0, 100, 300, 50]);
+        start.points[1].curve = 4;
+        let copied = copy_points(&start, &[(2, 0), (1, 0)]);
+        let (new, selected) = paste_points(&start, &copied, 3000);
+        assert_eq!(times(&new), [0, 1000, 2000, 3000, 4000]);
+        assert_eq!(values(&new), [0, 100, 300, 100, 300]);
+        // Only the copied channel changes.
+        assert_eq!(new.points[3].values[1], 50);
+        assert_eq!((new.points[3].curve, selected), (4, vec![(3, 0), (4, 0)]));
+        // Colors have limits, and an empty envelope starts at 0.
+        let high = copy_points(&envelope(3, &[5000, 0]), &[(0, 0), (1, 0)]);
+        let (new, selected) = paste_points(&envelope(4, &[]), &high, 700);
+        assert_eq!((times(&new)[0], values(&new)[0]), (0, 1024));
+        assert!(selected.iter().all(|s| s.0 < new.points.len()));
+    }
+
+    #[test]
+    fn repeating_makes_room() {
+        let start = envelope(3, &[0, 100, 0, 700]);
+        let (new, selected) = repeat_points(&start, &[(0, 0), (1, 0), (2, 0)]).unwrap();
+        assert_eq!(times(&new), [0, 1000, 2000, 3000, 4000, 5000]);
+        assert_eq!(values(&new), [0, 100, 0, 100, 0, 700]);
+        assert_eq!(selected, [(2, 0), (3, 0), (4, 0)]);
+        assert!(repeat_points(&start, &[(1, 0), (1, 1)]).is_none());
+        let less = delete_points(&new, &selected);
+        assert_eq!(
+            (times(&less), values(&less)),
+            (vec![0, 1000, 5000], vec![0, 100, 700])
+        );
+    }
+
+    #[test]
+    fn snapping_takes_the_nearest() {
+        assert_eq!(snap_by(10.0, [0.0, 13.0, 8.0], 5.0), -2.0);
+        assert_eq!(snap_by(10.0, [0.0, 20.0], 5.0), 0.0);
     }
 
     #[test]
