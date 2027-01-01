@@ -126,6 +126,8 @@ pub struct Editor {
     pub picker_pinned: bool,
     /// The animation waits while its time is being edited.
     pub hold_time: bool,
+    /// Whether moving quads changes their envelopes, see quads/record.rs
+    pub recording: bool,
     /// When the animation went on for the last time, in seconds
     animated: f64,
     pub held_mouse: HeldMouse,
@@ -302,6 +304,7 @@ impl Editor {
             canvas: Default::default(),
             picker_pinned: false,
             hold_time: false,
+            recording: false,
             animated: 0.0,
             held_mouse: HeldMouse::default(),
             mouse_cursor: MouseCursor::new(&cc.egui_ctx),
@@ -815,6 +818,7 @@ impl Editor {
             Bind::Grid => self.doc.grid.is_on ^= true,
             Bind::HighDetail => self.doc.show_detail ^= true,
             Bind::Animate => self.doc.animate ^= true,
+            Bind::Record => self.toggle_recording(),
             Bind::TileInfo => toggle_info(self, TileInfo::Decimal),
             Bind::TileInfoHex => toggle_info(self, TileInfo::Hex),
             Bind::PhysicsLayers => self.toggle_physics_layers(),
@@ -1022,6 +1026,8 @@ impl eframe::App for Editor {
             }
         }
 
+        self.update_recording();
+
         if self.is_loading() {
             Modal::new("loading".into()).show(ctx, |ui| ui.label("Opening the map..."));
         }
@@ -1086,6 +1092,7 @@ impl eframe::App for Editor {
             return self.update_title();
         }
         self.quad_menu();
+        self.recording_menu();
         self.source_menu();
         self.coop_window();
         self.history_window();

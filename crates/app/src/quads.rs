@@ -16,6 +16,8 @@ use eframe::egui::{
 use session::Op;
 use std::collections::{HashMap, HashSet};
 
+mod record;
+
 /// Index of the pivot in the points of a quad
 const PIVOT: usize = 4;
 /// Squared distances in points: how close the mouse has to be to a point, and how far it has to
@@ -93,16 +95,17 @@ pub struct State {
     /// The button for a new quad was clicked.
     pub add: bool,
     knife: Option<Knife>,
+    pub record: record::State,
 }
 
 impl State {
     pub fn is_idle(&self) -> bool {
-        matches!(self.drag, Drag::None)
+        matches!(self.drag, Drag::None) && self.record.is_idle()
     }
 
     /// Whether the next click on the map belongs to a popup or to the knife
     pub fn is_busy(&self) -> bool {
-        self.menu.is_some() || self.knife.is_some()
+        self.menu.is_some() || self.knife.is_some() || self.record.is_busy()
     }
 
     pub fn has_selection(&self) -> bool {

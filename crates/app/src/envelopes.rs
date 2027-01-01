@@ -95,6 +95,47 @@ pub fn end(envelope: &Envelope) -> i32 {
     envelope.points.last().map_or(0, |p| p.time)
 }
 
+/// The values at a time. Behind the end, it stays there instead of starting again.
+pub fn held(envelope: &Envelope, millis: f64) -> Option<[f32; 4]> {
+    let last = envelope.points.last()?;
+    match millis >= last.time as f64 {
+        true => Some(std::array::from_fn(|c| last.values[c] as f32 / ONE as f32)),
+        false => envelope.eval(millis),
+    }
+}
+
+/// The first time at which an envelope is at the same place as now
+pub fn wrapped(millis: f64, offset: i32, end: i32) -> f64 {
+    let (offset, end) = (offset as f64, end as f64);
+    if end <= 0.0 || millis + offset <= end {
+        return millis;
+    }
+    let time = (millis + offset) % end - offset;
+    match time < 0.0 {
+        true => time + (-time / end).ceil() * end,
+        false => time,
+    }
+}
+
+/// Sets the values at a time. If there is no point yet, it gets one with the curve that it is on.
+pub fn set_key(start: &Envelope, time: i32, values: [i32; 4]) -> Envelope {
+    let mut new = start.clone();
+    if let Some((mut more, _)) = add_point(start, time.max(0)) {
+        let index = more.points.partition_point(|p| p.time < time);
+        if index > 0 && index < more.points.len() {
+            more.points[index].curve = more.points[index - 1].curve;
+        }
+        new = more;
+    }
+    let time = time.clamp(0, end(&new));
+    if let Some(point) = new.points.iter_mut().find(|p| p.time == time) {
+        for c in 0..start.channels as usize {
+            point.values[c] = limited(start, values[c] as f64);
+        }
+    }
+    new
+}
+
 /// Time and value of a handle, or `None` if it is not shown.
 pub fn position(envelope: &Envelope, handle: Handle) -> Option<(i32, i32)> {
     let c = handle.channel;
@@ -667,6 +708,40 @@ mod tests {
     fn snapping_takes_the_nearest() {
         assert_eq!(snap_by(10.0, [0.0, 13.0, 8.0], 5.0), -2.0);
         assert_eq!(snap_by(10.0, [0.0, 20.0], 5.0), 0.0);
+    }
+
+    #[test]
+    fn recording_adds_or_changes_a_point() {
+        let mut start = envelope(3, &[0, 1000]);
+        start.points[0].curve = 4;
+        let new = set_key(&start, 400, [7, 8, 9, 0]);
+        assert_eq!(
+            (times(&new), values(&new)),
+            (vec![0, 400, 1000], vec![0, 7, 1000])
+        );
+        assert_eq!(new.points[1].curve, 4);
+        // Again at the same time, and behind the end
+        let new = set_key(&new, 400, [5; 4]);
+        let new = set_key(&new, 2500, [70; 4]);
+        assert_eq!(
+            (times(&new), values(&new)),
+            (vec![0, 400, 1000, 2500], vec![0, 5, 1000, 70])
+        );
+        // There it can be seen, and does not start again.
+        assert_eq!(held(&new, 2500.0), held(&new, 9999.0));
+        assert_eq!(held(&new, 2500.0).unwrap()[0], 70.0 / 1024.0);
+        assert_eq!(values(&set_key(&envelope(4, &[]), 300, [3000; 4])), [1024]);
+    }
+
+    #[test]
+    fn times_are_found_in_the_first_run() {
+        assert_eq!(wrapped(37_200.0, 0, 1000), 200.0);
+        assert_eq!(wrapped(1000.0, 0, 1000), 1000.0);
+        assert_eq!(wrapped(700.0, 0, 0), 700.0);
+        // 37.5 s with an offset of 300 ms is at 800 ms, which is at 500 ms without it.
+        assert_eq!(wrapped(37_500.0, 300, 1000), 500.0);
+        assert_eq!(wrapped(2000.0, 300, 1000), 0.0);
+        assert_eq!(wrapped(1900.0, 300, 1000), 900.0);
     }
 
     #[test]

@@ -243,6 +243,8 @@ pub struct Scene<'a> {
     /// Whether to show what was uploaded as `INGAME`
     pub show_ingame: bool,
     pub millis: f64,
+    /// Whether envelopes stay at their end instead of starting again
+    pub holds_envelopes: bool,
     pub window: [f32; 2],
     /// Whether some of the quads act like tiles, which also belong to the entities then
     pub moving_tiles: bool,
@@ -417,11 +419,21 @@ fn normalized(color: [i32; 4]) -> [f32; 4] {
     color.map(|c| c as f32 / 255.0)
 }
 
-fn envelope(envelope: Option<&Envelope>, offset: i32, millis: f64, default: [f32; 4]) -> [f32; 4] {
+fn envelope(
+    envelope: Option<&Envelope>,
+    offset: i32,
+    scene: &Scene,
+    default: [f32; 4],
+) -> [f32; 4] {
     let Some(envelope) = envelope else {
         return default;
     };
-    let Some(values) = envelope.eval(millis + offset as f64) else {
+    let millis = scene.millis + offset as f64;
+    let values = match scene.holds_envelopes {
+        true => crate::envelopes::held(envelope, millis),
+        false => envelope.eval(millis),
+    };
+    let Some(values) = values else {
         return default;
     };
     std::array::from_fn(|c| {
@@ -1168,7 +1180,7 @@ impl Renderer {
             scene.map.envelopes.iter().map(|e| (e.id, e)).collect();
         for ((color, id, offset), slot) in &self.map.slot_keys {
             let default = if *color { [1.0; 4] } else { [0.0; 4] };
-            let mut values = envelope(envelopes.get(id).copied(), *offset, scene.millis, default);
+            let mut values = envelope(envelopes.get(id).copied(), *offset, scene, default);
             if !color {
                 values[2] = values[2].to_radians();
             }
@@ -1194,7 +1206,7 @@ impl Renderer {
         clip: Option<[f32; 4]>,
         opacity: f32,
     ) {
-        let (map, millis) = (scene.map, scene.millis);
+        let map = scene.map;
         let p = &layer.props;
         if self.map.incomplete {
             // Without its image, a layer would be white until that is ready.
@@ -1207,7 +1219,7 @@ impl Renderer {
         match &layer.content {
             LayerContent::Tiles(tiles) => {
                 let color_env = p.color_env.and_then(|id| map.envelope(id));
-                let tint = envelope(color_env, p.color_env_offset, millis, [1.0; 4]);
+                let tint = envelope(color_env, p.color_env_offset, scene, [1.0; 4]);
                 let color = normalized(p.color);
                 let mut color: [f32; 4] = std::array::from_fn(|i| color[i] * tint[i]);
                 color[3] *= opacity;

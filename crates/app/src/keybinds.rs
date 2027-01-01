@@ -197,6 +197,7 @@ binds! {
         AddQuad add_quad "Add quad or sound source" "Ctrl+Q"
         RotateQuads rotate_quads "Rotate selected quads" "R"
         ScaleQuads scale_quads "Scale selected quads" "E"
+        Record record "Record movement" "Ctrl+R"
         PlaySound play_sound "Play or pause sound" "Space"
         ScalePoints scale_points "Scale envelope points" "S"
         CopyPoints copy_points "Copy envelope points" "Ctrl+C"

@@ -1300,6 +1300,7 @@ impl Editor {
             // The game draws them itself.
             show_ingame: false,
             millis: self.map_millis(),
+            holds_envelopes: false,
             window: pixels.into(),
             moving_tiles: self.play.as_ref().is_some_and(|p| p.map_time().is_some()),
         };

@@ -57,7 +57,7 @@ fn way(envelope: &Envelope) -> Vec<[f32; 2]> {
 }
 
 /// The quad as it is at a point of its envelope
-fn moved(quad: &Quad, point: &EnvPoint, opacity: f32) -> Quad {
+pub fn moved(quad: &Quad, point: &EnvPoint, opacity: f32) -> Quad {
     let mut quad = *quad;
     let pivot = quad.points[4];
     let angle = (point.values[2] as f32 / 1024.0).to_radians();
@@ -131,6 +131,7 @@ impl Editor {
         }
         self.canvas.paths.hot = None;
         let free = self.settings.show_paths
+            && !self.is_recording()
             && self.canvas.is_idle()
             && self.quad_brush.is_empty()
             && !self.canvas.quads.is_busy()

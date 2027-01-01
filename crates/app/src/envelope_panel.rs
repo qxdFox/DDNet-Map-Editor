@@ -110,12 +110,24 @@ impl State {
         (self.action, self.menu) = (Action::None, None);
     }
 
-    fn select_envelope(&mut self, id: Option<Id>) {
+    pub fn select_envelope(&mut self, id: Option<Id>) {
         *self = Self {
             selected: id,
             active: self.active,
             ..Self::default()
         };
+    }
+
+    /// Shows the whole envelope if a point is outside of what can be seen.
+    pub fn reveal(&mut self, time: i32, values: &[i32]) {
+        let active = self.active;
+        self.view = self.view.filter(|view| {
+            let seen = |axis: usize, v: f64| {
+                (0.0..=1.0).contains(&(view.offset[axis] + v / view.zoom[axis]))
+            };
+            let mut values = values.iter().zip(active).filter(|v| v.1);
+            seen(0, time as f64 / 1000.0) && values.all(|v| seen(1, *v.0 as f64 / 1024.0))
+        });
     }
 
     fn is_selected(&self, handle: Handle) -> bool {
@@ -918,7 +930,7 @@ impl Editor {
     /// The current time, and where that is in an envelope that has started again
     fn shown_times(&self, envelope: &Envelope) -> Vec<f64> {
         let (time, end) = (self.doc.millis, end(envelope) as f64);
-        match end > 0.0 && time > end {
+        match end > 0.0 && time > end && !self.holds_envelopes() {
             true => vec![time, time % end],
             false => vec![time],
         }

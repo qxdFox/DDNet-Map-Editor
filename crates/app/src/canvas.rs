@@ -275,7 +275,10 @@ impl Editor {
             }
             self.use_tool(&response, at, picking);
         } else if on_quads {
-            self.use_quads(&response, &world, typing);
+            match self.is_recording() {
+                true => self.use_recording(&response, &world, typing),
+                false => self.use_quads(&response, &world, typing),
+            }
         } else if on_sources {
             self.use_sources(&response, &world, typing);
         }
@@ -330,6 +333,7 @@ impl Editor {
                 show_detail: self.doc.show_detail,
                 show_ingame: self.settings.show_ingame,
                 millis: self.map_millis(),
+                holds_envelopes: self.holds_envelopes(),
                 window: pixels.into(),
                 moving_tiles: false,
             });
@@ -342,7 +346,10 @@ impl Editor {
             self.draw_overlays(&painter, &world, &game, &selected_group);
             self.draw_text_cursor(&painter, &world);
             self.draw_paths(&mut renderer, &painter, &world, hovered, &mut show);
-            self.draw_quad_handles(&mut renderer, &painter, &world, &mut show);
+            match self.is_recording() {
+                true => self.draw_recording(&painter, &world),
+                false => self.draw_quad_handles(&mut renderer, &painter, &world, &mut show),
+            }
             self.draw_sources(&painter, window);
             self.draw_source_tool(&painter, &world, mouse.filter(|_| hovered));
         }
@@ -379,7 +386,7 @@ impl Editor {
         }
         if let Some(mouse) = mouse {
             if on_quads {
-                if hovered && on_map {
+                if hovered && on_map && !self.is_recording() {
                     let at = world.world(mouse);
                     self.draw_quad_tool(&mut renderer, &painter, &world, at, &mut show);
                 }

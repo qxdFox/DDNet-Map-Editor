@@ -66,6 +66,10 @@ until Escape is pressed. A click moves the cursor, and Ctrl + V inserts copied t
 can be dragged on the map, and with Ctrl they are rotated. **Show ingame entities** draws weapons, shields, flags
 and doors as they look in the game.
 
+The round button next to play (Ctrl + R) is for **recording** movements: choose a time in the envelope editor, and
+drag a quad of the selected layer to where it should be then. Its envelope gets a point for that, or a new one if there
+is none yet. Dragging a corner or pressing R rotates it, and a right click has the exact values and the color at that time.
+
 On quads layers:
 
 | Input | Action |

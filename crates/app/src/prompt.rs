@@ -205,6 +205,12 @@ impl Editor {
             "[{animate}] Toggle animation.",
             Box::new(|e| e.doc.animate ^= true),
         );
+        add(
+            true,
+            "Record movement",
+            "[{record}] Move quads on the map at the current time.",
+            Box::new(Editor::toggle_recording),
+        );
         let group = layer.and_then(|l| Some(map.groups[map.locate(l.id)?.0].id));
         if let Some(group) = group {
             for name in ["tile", "quads", "sound"] {

@@ -459,6 +459,12 @@ impl Editor {
         ) {
             self.doc.animate ^= true;
         }
+        let tooltip =
+            "[{record}] Record: moving quads on the map adds envelope points at the current time.";
+        let look = selected(self.recording);
+        if button(&mut top, 25.0, icon::CIRCLE, look, Middle, tooltip) {
+            self.toggle_recording();
+        }
         let settings = arrow(&mut top, "Change the animation settings.");
         popup(&settings, false, 110.0, |ui| {
             Grid::new("animation settings").show(ui, |ui| {
@@ -1390,6 +1396,8 @@ impl Editor {
             "Ctrl+click selects several, shift+click a range. Right click for options."
         } else if self.text_mode.is_some() {
             "Type on your keyboard to insert letters and numbers. Press Escape to end text mode."
+        } else if self.is_recording() {
+            "Recording: drag a quad to move it at this time. A corner or R rotates it."
         } else if self.quads().is_some() {
             match self.quad_brush.is_empty() {
                 true if self.canvas.quads.has_selection() => {
