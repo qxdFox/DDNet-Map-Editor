@@ -7,11 +7,14 @@ use crate::quads::rotate;
 use crate::render::{Renderer, paths};
 use crate::widgets::{is_free, line_width, set_tooltip, snap};
 use ddmap::*;
-use eframe::egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Vec2};
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Vec2};
 use session::Op;
 
 const REACH: f32 = 500.0;
 const HANDLE: f32 = 5.0;
+/// Size of the dots for the time, and how many there are at most
+const DOT: f32 = 2.0;
+const MAX_STEPS: i32 = 80;
 /// Degrees for each point that the mouse moves
 const ROTATION: f32 = 0.5;
 const LINE: Color32 = Color32::from_rgb(0, 255, 255);
@@ -54,6 +57,19 @@ fn way(envelope: &Envelope) -> Vec<[f32; 2]> {
         way.push(position(&pair[1]));
     }
     way
+}
+
+/// Where a quad is after equal times. Close together is slow, and far apart is fast.
+fn steps(envelope: &Envelope) -> Vec<[f32; 2]> {
+    let end = crate::envelopes::end(envelope);
+    let fits = |step: &i32| end / step <= MAX_STEPS;
+    let step = [50, 100, 250, 500, 1000, 5000, 30_000]
+        .into_iter()
+        .find(fits);
+    let step = step.unwrap_or(end / MAX_STEPS);
+    let times = (0..end).step_by(step.max(1) as usize);
+    let at = times.filter_map(|time| envelope.eval(time as f64));
+    at.map(|v| [v[0], v[1]]).collect()
 }
 
 /// The quad as it is at a point of its envelope
@@ -220,8 +236,10 @@ impl Editor {
 
     /// Nothing, all envelopes (`Some(None)`) or only the one that is being edited
     fn shown_paths(&self, on_map: bool) -> Option<Option<Id>> {
-        if !self.settings.show_paths || self.quads().is_none() {
-            return None;
+        self.quads()?;
+        if !self.settings.show_paths {
+            let recorded = self.doc.envelopes.selected.filter(|_| self.is_recording());
+            return recorded.map(Some);
         }
         if on_map || !self.canvas.paths.is_idle() {
             return Some(None);
@@ -263,6 +281,21 @@ impl Editor {
             let view = self.layer_transform(layer.id, t.window).unwrap_or(*t).view;
             show(renderer.draw_quads(paths(i), layer.props.image, view, None));
         }
+        let mut times = std::collections::HashMap::new();
+        let mut dots = Mesh::default();
+        let size = Vec2::splat((DOT * scale).round().max(1.0) / scale);
+        for (quad, envelope) in &quads {
+            let steps = times.entry(envelope.id).or_insert_with(|| steps(envelope));
+            let pivot = quad.points[4].map(|v| v as f32 / 1024.0);
+            for step in steps {
+                let at = t.screen([0, 1].map(|i| pivot[i] + step[i]));
+                let rect = Rect::from_min_size(snap(scale, at - size / 2.0), size);
+                if painter.clip_rect().intersects(rect) {
+                    dots.add_colored_rect(rect, Color32::WHITE);
+                }
+            }
+        }
+        painter.add(Shape::mesh(dots));
         let active = self.active_path();
         for (quad, envelope) in &quads {
             for (i, point) in envelope.points.iter().enumerate() {
@@ -315,6 +348,23 @@ mod tests {
             ([5.0, 0.0], [10.0, 0.0], [30.0, 0.0])
         );
         assert!(way.windows(2).all(|w| w[0][0] <= w[1][0]));
+    }
+
+    #[test]
+    fn dots_show_the_speed() {
+        let mut envelope = crate::envelopes::new_envelope(Id(1), 3);
+        envelope.points = vec![
+            point(0, 1, 0, 0),
+            point(1000, 1, 10, 0),
+            point(2000, 1, 100, 0),
+        ];
+        let steps = steps(&envelope);
+        assert_eq!((steps.len(), steps[1][0]), (40, 0.5));
+        assert!((steps[31][0] - steps[30][0] - 4.5).abs() < 1e-3);
+        envelope.points[2].time = 3_600_000;
+        assert!(super::steps(&envelope).len() <= MAX_STEPS as usize + 1);
+        envelope.points.truncate(1);
+        assert!(super::steps(&envelope).is_empty());
     }
 
     #[test]
