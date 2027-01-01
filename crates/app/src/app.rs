@@ -124,6 +124,8 @@ pub struct Editor {
     pub picker_pinned: bool,
     /// The animation waits while its time is being edited.
     pub hold_time: bool,
+    /// When the animation went on for the last time, in seconds
+    animated: f64,
     pub held_mouse: HeldMouse,
     pub mouse_cursor: MouseCursor,
     held_button: HeldButton,
@@ -297,6 +299,7 @@ impl Editor {
             canvas: Default::default(),
             picker_pinned: false,
             hold_time: false,
+            animated: 0.0,
             held_mouse: HeldMouse::default(),
             mouse_cursor: MouseCursor::new(&cc.egui_ctx),
             held_button: HeldButton::default(),
@@ -1003,8 +1006,11 @@ impl eframe::App for Editor {
             self.doc.select_game_layer();
         }
         let hold_time = std::mem::take(&mut self.hold_time);
+        // The real time: egui only guesses how long a frame took if it has not asked for it itself,
+        // see pace.rs
+        let now = ctx.input(|i| i.time);
+        let passed = now - std::mem::replace(&mut self.animated, now);
         if (self.doc.animate || self.play.is_some()) && !hold_time {
-            let passed = ctx.input(|i| i.stable_dt).min(0.1) as f64;
             self.doc.millis += passed * 1000.0 * self.doc.animation_speed;
             // Stopped ones are before the start, which has no place on the time line.
             let millis = self.map_millis();
