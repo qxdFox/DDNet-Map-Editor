@@ -187,6 +187,15 @@ impl Guest {
         checks
     }
 
+    /// The first datagrams can get lost. The game goes on until then, so that it is not behind later.
+    fn wait_for_udp(&mut self) {
+        wait("UDP works", || {
+            let now = self.game.tick;
+            self.follow(now + 1);
+            self.client.uses_udp()
+        });
+    }
+
     fn press(&self, direction: i32) {
         let input = Input {
             direction,
@@ -241,7 +250,7 @@ fn play_over(address: String, wire: &Wire) {
     wire.loses.store(3, Ordering::Relaxed);
     let mut guest = Guest::join(address);
     guest.follow(20);
-    wait("UDP works", || guest.client.uses_udp());
+    guest.wait_for_udp();
     let now = guest.game.tick;
     guest.follow(now + 60);
     let before = guest.x();
@@ -338,10 +347,6 @@ fn the_port_can_be_used_again_right_away() {
         server.use_udp();
         port = server.port();
         let mut guest = Guest::join(format!("127.0.0.1:{port}"));
-        wait("UDP works", || {
-            let now = guest.game.tick;
-            guest.follow(now + 1);
-            guest.client.uses_udp()
-        });
+        guest.wait_for_udp();
     }
 }
