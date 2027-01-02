@@ -79,10 +79,10 @@ On quads layers:
 | Drag a pivot (green) | Move the quad; with Shift only the pivot |
 | Drag a corner (red) | Move the corner; with Shift the texture |
 | Shift during a drag | Move along one axis |
-| Alt during a drag | Ignore the grid |
+| Alt during a drag or while scaling | Ignore the grid |
 | Click, Shift + click, Shift + drag | Select one or several quads or corners |
 | Drag on a free spot | Pick up quads as a brush, to place copies |
-| R, E | Rotate or scale the selected quads until the next click; right click cancels |
+| R, E | Rotate or scale the selected quads until the next click; right click cancels. With the grid on, scaling snaps an edge to it |
 | Right click | Options of the quad or corner |
 | Shift + right click a pivot | Delete the selected quads |
 

@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 use session::Op;
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 mod record;
 
@@ -60,11 +61,15 @@ enum Drag {
     Area([f32; 2]),
 }
 
+/// How much smaller or larger quads can get at once
+const SCALES: RangeInclusive<f64> = 0.01..=100.0;
+
 /// What moving the mouse does to each quad around its pivot
 #[derive(Clone, Copy)]
 enum Turn {
     Rotate(f32),
-    Scale(f32),
+    /// Before it snaps to the grid
+    Scale(f64),
 }
 
 /// What a drag can snap to, which does not change until it ends
@@ -170,11 +175,27 @@ pub fn rotate(point: Point, center: Point, angle: f32) -> Point {
     ]
 }
 
-fn scale(point: Point, center: Point, factor: f32) -> Point {
+fn scale(point: Point, center: Point, factor: f64) -> Point {
     [0, 1].map(|i| {
         let from_center = point[i] as f64 - center[i] as f64;
-        (center[i] as f64 + from_center * factor as f64).round() as i32
+        (center[i] as f64 + from_center * factor).round() as i32
     })
+}
+
+/// The factor closest to this one with which an edge of the quad is on a line of the grid
+fn snap_factor(points: &[Point; 5], spacing: f64, factor: f64) -> f64 {
+    let edges = bounds(&points[..PIVOT]);
+    let factors = (0..4).flat_map(|i| {
+        let center = points[PIVOT][i % 2] as f64;
+        let from_center = edges[i] as f64 - center;
+        let line = (center + from_center * factor) / spacing;
+        // An edge through the pivot does not move.
+        let factors = [line.floor(), line.ceil()].map(|l| (l * spacing - center) / from_center);
+        factors.into_iter().filter(move |_| from_center != 0.0)
+    });
+    let possible = factors.filter(|f| SCALES.contains(f));
+    let nearest = possible.min_by(|a, b| (a - factor).abs().total_cmp(&(b - factor).abs()));
+    nearest.unwrap_or(factor)
 }
 
 /// Left, top, right and bottom of points
@@ -633,14 +654,22 @@ impl Editor {
                     Turn::Rotate(angle) => Turn::Rotate(angle + by * 0.002),
                     // The same way always doubles the size.
                     Turn::Scale(factor) => {
-                        Turn::Scale((factor * (by * 0.005).exp()).clamp(0.01, 100.0))
+                        let factor = factor * (by as f64 * 0.005).exp();
+                        Turn::Scale(factor.clamp(*SCALES.start(), *SCALES.end()))
                     }
                 };
                 if secondary || self.selected_quads().next().is_none() {
                     self.doc.session.cancel_group();
                     return;
                 }
-                let (label, text) = match turn {
+                let on_grid = self.doc.grid.is_on && !modifiers.alt;
+                let shown = match turn {
+                    Turn::Scale(factor) if on_grid => {
+                        Turn::Scale(self.scale_on_grid(&points, factor))
+                    }
+                    _ => turn,
+                };
+                let (label, text) = match shown {
                     Turn::Rotate(angle) => (
                         "Rotate quads",
                         format!("Rotated by {:.1}°.", angle.to_degrees()),
@@ -652,14 +681,21 @@ impl Editor {
                 self.change_quads(label, |quad| {
                     if let Some(old) = points.get(&quad.id) {
                         for i in 0..PIVOT {
-                            quad.points[i] = match turn {
+                            quad.points[i] = match shown {
                                 Turn::Rotate(angle) => rotate(old[i], old[PIVOT], angle),
                                 Turn::Scale(factor) => scale(old[i], old[PIVOT], factor),
                             };
                         }
                     }
                 });
-                let help = "Move the mouse sideways, slower with shift. Left click to finish, right click to cancel.";
+                let help = match turn {
+                    Turn::Scale(_) if self.doc.grid.is_on => {
+                        "Move sideways, alt ignores the grid. Right click cancels."
+                    }
+                    _ => {
+                        "Move the mouse sideways, slower with shift. Left click to finish, right click to cancel."
+                    }
+                };
                 set_tooltip(ctx, &format!("{text} {help}"));
                 if pressed {
                     self.doc.session.end_group();
@@ -680,6 +716,18 @@ impl Editor {
         if dragging && !down {
             self.doc.session.end_group();
             self.canvas.quads.drag = Drag::None;
+        }
+    }
+
+    /// Several quads all get the size with which the first one fits, as each has its own pivot.
+    fn scale_on_grid(&self, old: &HashMap<Id, [Point; 5]>, factor: f64) -> f64 {
+        let mut quads = self.placed_quads();
+        let first = quads.find_map(|(_, offset, q)| Some(old.get(&q.id)?.map(|p| add(p, offset))));
+        let [_, spacing] = self.grid_distances();
+        match first {
+            // Nothing happens before the mouse was moved.
+            Some(points) if factor != 1.0 => snap_factor(&points, spacing as f64 * 1024.0, factor),
+            _ => factor,
         }
     }
 
@@ -1268,6 +1316,25 @@ mod tests {
         assert_eq!(twice.map(|p| scale(p, [10, 10], 0.5)), corners);
         // Far away from the map, it stops instead of starting on the other side.
         assert_eq!(scale([i32::MAX, 0], [0, 0], 100.0), [i32::MAX, 0]);
+    }
+
+    #[test]
+    fn scaling_snaps_an_edge_to_the_grid() {
+        let square = [[-30, -30], [30, -30], [-30, 30], [30, 30], [0, 0]];
+        assert_eq!(snap_factor(&square, 16.0, 1.0), 32.0 / 30.0);
+        assert_eq!(snap_factor(&square, 16.0, 1.5), 48.0 / 30.0);
+        // It never gets flat or turns around.
+        assert_eq!(snap_factor(&square, 16.0, 0.02), 16.0 / 30.0);
+        // Each edge has its own distance, and the closest one counts.
+        let other = [[3, 5], [43, 5], [3, 25], [43, 25], [13, 15]];
+        for factor in [0.3, 0.9, 1.3, 2.6, 7.7] {
+            let snapped = snap_factor(&other, 16.0, factor);
+            let edges = bounds(&other.map(|p| scale(p, other[PIVOT], snapped))[..PIVOT]);
+            assert!(edges.iter().any(|e| e % 16 == 0), "{factor}: {edges:?}");
+            assert!((snapped - factor).abs() < 8.1 / 30.0);
+        }
+        // Nothing can move.
+        assert_eq!(snap_factor(&[[5, 5]; 5], 16.0, 1.5), 1.5);
     }
 
     #[test]
